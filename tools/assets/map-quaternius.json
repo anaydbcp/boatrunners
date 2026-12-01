@@ -1,0 +1,377 @@
+{
+ "style": "quaternius",
+ "artist": "Quaternius (quaternius.com)",
+ "license": "CC0 1.0",
+ "shading": "flat",
+ "_notes": {
+  "palette": "sampled from Ultimate Nature / Pirate Kit / Medieval Village / Survival models (tools/assets/sample-colors.mjs); sand + water = registry defaults (no sand/water mesh in the packs)",
+  "unmapped": "rope_coil, fishing_net: no matching flat-colour Quaternius model (Fantasy Props MegaKit rope uses 3-7 MB trim textures) -> procedural fallback",
+  "character": "Animated Men Pack 'Man' (t-shirt + shorts, flat colours, 11 clips; no swim clip -> walk/idle stand-ins). Alternative kept in asset-library: Universal Base Characters + Universal Animation Library (43 clips incl. Swim_Fwd_Loop/Swim_Idle_Loop/Sitting_Idle_Loop, same skeleton; see map entry '_altCharacter'), but the free base body is an underwear 'superhero' mesh and the Peasant outfit textures are 5-14 MB.",
+  "sources": "most Ultimate Nature models are OBJ->GLB conversions (tools/assets/obj2glb.mjs); boats/props from poly.pizza (official Quaternius uploads)"
+ },
+ "palette": {
+  "sand": "#f0d9a4",
+  "grass": "#4b623e",
+  "forest": "#3a4c30",
+  "rock": "#7a7d87",
+  "karst": "#666b63",
+  "farmland": "#a19155",
+  "wood": "#885e38",
+  "wood_dark": "#57412c",
+  "thatch": "#af9857",
+  "bamboo": "#b0ae27",
+  "cloth_red": "#8b1e1f",
+  "roof_tile": "#60281d",
+  "lantern": "#a85922",
+  "skin": "#a98a66",
+  "water_shallow": "#3ccfd6",
+  "water_deep": "#185a8c"
+ },
+ "models": {
+  "tree_palm": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/PalmTree_3.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/PalmTree_4.glb"
+   }
+  ],
+  "tree_palm_bent": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/PalmTree_2.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/PalmTree_1.glb"
+   }
+  ],
+  "tree_broadleaf": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/CommonTree_1.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/CommonTree_2.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/CommonTree_4.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/CommonTree_5.glb"
+   }
+  ],
+  "tree_pine": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/PineTree_1.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/PineTree_2.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/PineTree_3.glb"
+   }
+  ],
+  "tree_dead": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/CommonTree_Dead_1.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/CommonTree_Dead_2.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Willow_Dead_1.glb"
+   }
+  ],
+  "bush": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Bush_1.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Bush_2.glb"
+   }
+  ],
+  "bush_flower": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/BushBerries_1.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/BushBerries_2.glb"
+   }
+  ],
+  "grass_tuft": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Grass.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Grass_2.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Grass_Short.glb"
+   }
+  ],
+  "flower": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Flowers.glb"
+   }
+  ],
+  "fern": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Plant_4.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Plant_1.glb"
+   }
+  ],
+  "rock_s": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_2.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_3.glb"
+   }
+  ],
+  "rock_m": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_5.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_6.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_Moss_3.glb"
+   }
+  ],
+  "rock_l": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_4.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_7.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_Moss_2.glb"
+   }
+  ],
+  "cliff_rock": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/Rock_1.glb"
+   },
+   {
+    "src": "pirate-kit/**/Rocks_38eDa0gjwZ.glb"
+   },
+   {
+    "src": "pirate-kit/**/Rocks_IFU6cm2Xow.glb"
+   }
+  ],
+  "stump": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/TreeStump.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/TreeStump_Moss.glb"
+   }
+  ],
+  "log": [
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/WoodLog.glb"
+   },
+   {
+    "src": "150-lowpoly-nature-models/GLB-converted/WoodLog_Moss.glb"
+   }
+  ],
+  "dock_plank": [
+   {
+    "src": "pirate-kit/**/Dock_MBZUZAOWew.glb"
+   },
+   {
+    "src": "pirate-kit/**/Dock_Broken_1Ve8ZBLSB0.glb"
+   }
+  ],
+  "dock_post": [
+   {
+    "src": "pirate-kit/**/Post_jnuIFJsXZJ.glb"
+   }
+  ],
+  "crate": [
+   {
+    "src": "medieval-village-pack/**/Crate_3OEFd1AWfa.glb"
+   }
+  ],
+  "barrel": [
+   {
+    "src": "pirate-kit/**/Barrel_Eko3cjAMW9.glb"
+   },
+   {
+    "src": "medieval-village-pack/**/Barrel_zjCQP1TAci.glb"
+   }
+  ],
+  "sack": [
+   {
+    "src": "medieval-village-pack/**/Bag_VRfAODZ0Xk.glb"
+   },
+   {
+    "src": "medieval-village-pack/**/Bags_gzvyAQ797z.glb"
+   },
+   {
+    "src": "medieval-village-pack/**/Bag_Open_rJuZexcuhU.glb"
+   }
+  ],
+  "fence": [
+   {
+    "src": "medieval-village-pack/**/Fence_UXmKfG81fG.glb"
+   },
+   {
+    "src": "lowpoly-farm-buildings/GLB-converted/Fence.glb",
+    "target": 3
+   }
+  ],
+  "campfire": [
+   {
+    "src": "medieval-village-pack/**/Bonfire_Azj9hJwwwG.glb"
+   },
+   {
+    "src": "survival-pack/**/Bonfire_k1e0cOzi8A.glb"
+   }
+  ],
+  "bucket": [
+   {
+    "src": "pirate-kit/**/Bucket_tKTttwROq7.glb"
+   },
+   {
+    "src": "pirate-kit/**/Bucket_of_Fish_G61jVPof0G.glb"
+   }
+  ],
+  "chest": [
+   {
+    "src": "pirate-kit/**/Chest_Closed_AngpV0HxD8.glb"
+   }
+  ],
+  "signpost": [
+   {
+    "src": "props-search/**/Sign_lGC5MHYT85.glb"
+   },
+   {
+    "src": "props-search/**/Sign_Kg1kxfrItG.glb",
+    "target": 1.4
+   }
+  ],
+  "hut": [
+   {
+    "src": "props-search/**/Hut_4MJWbyd6vw.glb"
+   },
+   {
+    "src": "props-search/**/Hut_I0IzdnH2iN.glb"
+   }
+  ],
+  "house_small": [
+   {
+    "src": "medieval-village-pack/**/Fantasy_House_BH2XHWUNmF.glb"
+   },
+   {
+    "src": "medieval-village-pack/**/Fantasy_House_dcPho4SUA3.glb"
+   }
+  ],
+  "house_large": [
+   {
+    "src": "medieval-village-pack/**/Fantasy_Inn_x3ZcGn3jr4.glb"
+   },
+   {
+    "src": "medieval-village-pack/**/Fantasy_House_he3p42mUTH.glb",
+    "target": 6
+   }
+  ],
+  "tower": [
+   {
+    "src": "ultimate-fantasy-rts/**/Watch_Tower_cMxuj2gt7D.glb"
+   },
+   {
+    "src": "ultimate-fantasy-rts/**/Small_Watch_Tower_CygapExMf5.glb",
+    "target": 8
+   },
+   {
+    "src": "medieval-village-pack/**/Bell_Tower_ux44tbeQvj.glb"
+   }
+  ],
+  "market_stall": [
+   {
+    "src": "medieval-village-pack/**/Market_Stand_DGIM5HGISb.glb"
+   },
+   {
+    "src": "medieval-village-pack/**/Market_Stand_hts7l0NZxW.glb"
+   }
+  ],
+  "well": [
+   {
+    "src": "medieval-village-pack/**/Well_QlqncKYxXb.glb"
+   },
+   {
+    "src": "lowpoly-farm-buildings/GLB-converted/Well.glb"
+   }
+  ],
+  "windmill": [
+   {
+    "src": "ultimate-fantasy-rts/**/Windmill_WUbU1Nct2W.glb"
+   },
+   {
+    "src": "medieval-village-pack/**/Mill_89dsFYAoX1.glb"
+   }
+  ],
+  "boat_rowboat": [
+   {
+    "src": "boats-and-ships/**/Boat_OknDJkGeJ8.glb"
+   },
+   {
+    "src": "boats-and-ships/**/Boat_5UEl54KsuC.glb"
+   }
+  ],
+  "boat_sailboat": [
+   {
+    "src": "boats-and-ships/**/Sail_Boat_BgSZXwmm7k.glb"
+   },
+   {
+    "src": "boats-and-ships/**/Small_Ship_W2vMzztgIi.glb"
+   }
+  ],
+  "boat_ship": [
+   {
+    "src": "boats-and-ships/**/Ship_mEQj2wZ3GC.glb"
+   },
+   {
+    "src": "boats-and-ships/**/Sail_Ship_cIzO4MBPqI.glb"
+   }
+  ]
+ },
+ "character": {
+  "src": "animated-men-pack/**/Man_HMnuH5geEG.glb",
+  "height": 1.8,
+  "animations": {
+   "idle": "HumanArmature|Man_Idle",
+   "walk": "HumanArmature|Man_Walk",
+   "run": "HumanArmature|Man_Run",
+   "jump": "HumanArmature|Man_Jump",
+   "fall": "HumanArmature|Man_RunningJump",
+   "swim": "HumanArmature|Man_Walk",
+   "swim_idle": "HumanArmature|Man_Idle",
+   "sit": "HumanArmature|Man_Sitting",
+   "paddle": "HumanArmature|Man_Sitting"
+  }
+ },
+ "_altCharacter": {
+  "src": "universal-base-characters/**/Godot - UE/Superhero_Male_FullBody.gltf",
+  "baseColorOnly": true,
+  "animSources": [
+   {
+    "src": "universal-animation-library/**/UAL1_Standard.glb"
+   }
+  ],
+  "animations": {
+   "idle": "Idle_Loop",
+   "walk": "Walk_Loop",
+   "run": "Jog_Fwd_Loop",
+   "jump": "Jump_Start",
+   "fall": "Jump_Loop",
+   "swim": "Swim_Fwd_Loop",
+   "swim_idle": "Swim_Idle_Loop",
+   "sit": "Sitting_Idle_Loop",
+   "paddle": "Driving_Loop"
+  }
+ }
+}

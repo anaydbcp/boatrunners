@@ -1,0 +1,457 @@
+{
+ "style": "kaykit",
+ "artist": "Kay Lousberg (KayKit, kaylousberg.com)",
+ "license": "CC0 1.0",
+ "shading": "gradient",
+ "_notes": {
+  "palette": "sampled from Forest Nature / Medieval Hexagon / Mini-Game Variety texture atlases (tools/assets/sample-colors.mjs); water from hex_water tile",
+  "unmapped": "tree_palm, tree_palm_bent, boat_rowboat, boat_sailboat, boat_ship, bush_flower, fishing_net, signpost: the free KayKit packs have no palms, boats or fitting signpost -> procedural fallback",
+  "character": "Adventurers 2.0 'Ranger' + clips merged from Character Animations 1.1 (Rig_Medium General/MovementBasic/MovementAdvanced/Simulation/Tools)",
+  "sources": "official GitHub repos (KayKit-Game-Assets) + free tiers on kaylousberg.itch.io",
+  "composed": "campfire = Resource Bits logs + Forest rocks (see compose)"
+ },
+ "palette": {
+  "sand": "#daae7e",
+  "grass": "#6cb13d",
+  "forest": "#3c903a",
+  "rock": "#768085",
+  "karst": "#828c91",
+  "farmland": "#b8bd32",
+  "wood": "#a3624a",
+  "wood_dark": "#8b4a37",
+  "thatch": "#c8855f",
+  "bamboo": "#7fbe3e",
+  "cloth_red": "#bf202d",
+  "roof_tile": "#9b5a45",
+  "lantern": "#e04347",
+  "skin": "#f4b58e",
+  "water_shallow": "#2583c1",
+  "water_deep": "#1f3c86"
+ },
+ "compose": {
+  "campfire": [
+   {
+    "src": "resource-bits/**/Wood_Log_B.gltf",
+    "t": [
+     0,
+     0.17,
+     0
+    ],
+    "rotY": 0,
+    "s": 0.6
+   },
+   {
+    "src": "resource-bits/**/Wood_Log_B.gltf",
+    "t": [
+     0,
+     0.29000000000000004,
+     0
+    ],
+    "rotY": 60,
+    "s": 0.6
+   },
+   {
+    "src": "resource-bits/**/Wood_Log_B.gltf",
+    "t": [
+     0,
+     0.41000000000000003,
+     0
+    ],
+    "rotY": 120,
+    "s": 0.6
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     0.62,
+     0.12,
+     0.0
+    ],
+    "rotY": 0,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     0.475,
+     0.12,
+     0.399
+    ],
+    "rotY": 47,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     0.108,
+     0.12,
+     0.611
+    ],
+    "rotY": 94,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     -0.31,
+     0.12,
+     0.537
+    ],
+    "rotY": 141,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     -0.583,
+     0.12,
+     0.212
+    ],
+    "rotY": 188,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     -0.583,
+     0.12,
+     -0.212
+    ],
+    "rotY": 235,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     -0.31,
+     0.12,
+     -0.537
+    ],
+    "rotY": 282,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     0.108,
+     0.12,
+     -0.611
+    ],
+    "rotY": 329,
+    "s": 0.07
+   },
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf",
+    "t": [
+     0.475,
+     0.12,
+     -0.399
+    ],
+    "rotY": 16,
+    "s": 0.07
+   }
+  ]
+ },
+ "models": {
+  "tree_broadleaf": [
+   {
+    "src": "forest-nature/**/Tree_1_A_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Tree_1_B_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Tree_3_A_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Tree_2_A_Color1.gltf",
+    "target": 5
+   }
+  ],
+  "tree_pine": [
+   {
+    "src": "forest-nature/**/Tree_4_A_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Tree_4_B_Color1.gltf"
+   },
+   {
+    "src": "medieval-hexagon/**/tree_single_A.gltf"
+   }
+  ],
+  "tree_dead": [
+   {
+    "src": "forest-nature/**/Tree_Bare_1_A_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Tree_Bare_2_A_Color1.gltf"
+   },
+   {
+    "src": "halloween-bits/**/tree_dead_large.gltf"
+   }
+  ],
+  "bush": [
+   {
+    "src": "forest-nature/**/Bush_1_A_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Bush_2_A_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Bush_3_A_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Bush_4_A_Color1.gltf"
+   }
+  ],
+  "grass_tuft": [
+   {
+    "src": "forest-nature/**/Grass_1_D_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Grass_2_C_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Grass_2_D_Color1.gltf"
+   }
+  ],
+  "flower": [
+   {
+    "src": "mixed-bag-1/**/flax_flower_A.gltf"
+   },
+   {
+    "src": "mixed-bag-1/**/flax_flower_B.gltf"
+   }
+  ],
+  "fern": [
+   {
+    "src": "forest-nature/**/Grass_1_B_Color1.gltf"
+   },
+   {
+    "src": "medieval-hexagon/**/waterplant_A.gltf"
+   }
+  ],
+  "rock_s": [
+   {
+    "src": "forest-nature/**/Rock_3_R_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Rock_3_K_Color1.gltf"
+   }
+  ],
+  "rock_m": [
+   {
+    "src": "forest-nature/**/Rock_3_E_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Rock_3_J_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Rock_2_D_Color1.gltf"
+   }
+  ],
+  "rock_l": [
+   {
+    "src": "forest-nature/**/Rock_2_B_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Rock_2_F_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Rock_2_H_Color1.gltf"
+   }
+  ],
+  "cliff_rock": [
+   {
+    "src": "forest-nature/**/Rock_1_K_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Rock_1_E_Color1.gltf"
+   },
+   {
+    "src": "forest-nature/**/Rock_1_Q_Color1.gltf"
+   }
+  ],
+  "stump": [
+   {
+    "src": "medieval-hexagon/**/tree_single_B_cut.gltf"
+   }
+  ],
+  "log": [
+   {
+    "src": "resource-bits/**/Wood_Log_A.gltf"
+   },
+   {
+    "src": "resource-bits/**/Wood_Log_B.gltf"
+   }
+  ],
+  "dock_plank": [
+   {
+    "src": "dungeon-remastered/**/floor_wood_large.gltf.glb"
+   },
+   {
+    "src": "resource-bits/**/Pallet_Wood.gltf"
+   }
+  ],
+  "dock_post": [
+   {
+    "src": "halloween-bits/**/post.gltf"
+   }
+  ],
+  "crate": [
+   {
+    "src": "medieval-hexagon/**/crate_A_big.gltf"
+   },
+   {
+    "src": "dungeon-remastered/**/box_large.gltf.glb"
+   },
+   {
+    "src": "medieval-hexagon/**/crate_B_big.gltf"
+   }
+  ],
+  "barrel": [
+   {
+    "src": "medieval-hexagon/**/barrel.gltf"
+   },
+   {
+    "src": "dungeon-remastered/**/barrel_large.gltf.glb"
+   }
+  ],
+  "sack": [
+   {
+    "src": "medieval-hexagon/**/sack.gltf"
+   },
+   {
+    "src": "resource-bits/**/Textiles_A.gltf",
+    "target": 0.5
+   }
+  ],
+  "fence": [
+   {
+    "src": "medieval-hexagon/**/fence_wood_straight.gltf",
+    "target": 1.4,
+    "fit": "height"
+   }
+  ],
+  "rope_coil": [
+   {
+    "src": "rpg-tools-bits/**/rope_bundle_A.gltf"
+   },
+   {
+    "src": "rpg-tools-bits/**/rope_bundle_B.gltf"
+   }
+  ],
+  "bucket": [
+   {
+    "src": "medieval-hexagon/**/bucket_water.gltf"
+   },
+   {
+    "src": "rpg-tools-bits/**/bucket_metal.gltf"
+   },
+   {
+    "src": "medieval-hexagon/**/bucket_empty.gltf"
+   }
+  ],
+  "chest": [
+   {
+    "src": "dungeon-remastered/**/chest.glb"
+   }
+  ],
+  "hut": [
+   {
+    "src": "medieval-builder-pack/**/house.gltf.glb"
+   },
+   {
+    "src": "medieval-builder-pack/**/lumbermill.gltf.glb",
+    "target": 4.5
+   }
+  ],
+  "house_small": [
+   {
+    "src": "medieval-hexagon/**/building_home_A_green.gltf"
+   },
+   {
+    "src": "medieval-hexagon/**/building_home_A_red.gltf"
+   }
+  ],
+  "house_large": [
+   {
+    "src": "medieval-hexagon/**/building_home_B_green.gltf"
+   },
+   {
+    "src": "medieval-hexagon/**/building_home_B_red.gltf"
+   }
+  ],
+  "tower": [
+   {
+    "src": "medieval-hexagon/**/building_tower_A_green.gltf"
+   },
+   {
+    "src": "medieval-builder-pack/**/watchtower.gltf.glb"
+   }
+  ],
+  "market_stall": [
+   {
+    "src": "medieval-hexagon/**/building_market_green.gltf",
+    "target": 4
+   },
+   {
+    "src": "medieval-builder-pack/**/market.gltf.glb",
+    "target": 4
+   }
+  ],
+  "well": [
+   {
+    "src": "medieval-hexagon/**/building_well_green.gltf"
+   },
+   {
+    "src": "medieval-builder-pack/**/well.gltf.glb"
+   }
+  ],
+  "windmill": [
+   {
+    "src": "medieval-hexagon/**/building_windmill_green.gltf"
+   },
+   {
+    "src": "medieval-builder-pack/**/mill.gltf.glb"
+   }
+  ],
+  "campfire": [
+   {
+    "src": "_composed/campfire.glb"
+   }
+  ]
+ },
+ "character": {
+  "src": "adventurers/**/Characters/gltf/Ranger.glb",
+  "height": 1.8,
+  "animSources": [
+   {
+    "src": "character-animations/**/Rig_Medium/Rig_Medium_General.glb"
+   },
+   {
+    "src": "character-animations/**/Rig_Medium/Rig_Medium_MovementBasic.glb"
+   },
+   {
+    "src": "character-animations/**/Rig_Medium/Rig_Medium_MovementAdvanced.glb"
+   },
+   {
+    "src": "character-animations/**/Rig_Medium/Rig_Medium_Simulation.glb"
+   },
+   {
+    "src": "character-animations/**/Rig_Medium/Rig_Medium_Tools.glb"
+   }
+  ],
+  "animations": {
+   "idle": "Idle_A",
+   "walk": "Walking_A",
+   "run": "Running_A",
+   "jump": "Jump_Start",
+   "fall": "Jump_Idle",
+   "swim": "Crawling",
+   "swim_idle": "Idle_B",
+   "sit": "Sit_Floor_Idle",
+   "paddle": "Sit_Chair_Idle"
+  }
+ }
+}

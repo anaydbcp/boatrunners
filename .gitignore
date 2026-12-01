@@ -1,0 +1,12 @@
+node_modules/
+dist/
+asset-library/
+tools/worldgen/cache/
+server/node_modules/
+server/.wrangler/
+.env.local
+.DS_Store
+
+
+# iCloud Drive conflict copies (this folder lives in synced Documents)
+* [0-9].*

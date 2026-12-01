@@ -1,0 +1,250 @@
+import * as THREE from "three";
+import type RAPIER from "@dimforge/rapier3d-compat";
+import { RAPIER as R, type Physics } from "../engine/physics";
+import { BIOME, buildIsland, sampleField, sampleHeight, type IslandData } from "./island";
+import type { Water } from "./Water";
+
+const TILE = 128; // metres per tile
+const LODS = [{ d: 140, step: 1 }, { d: 420, step: 2 }, { d: 1e9, step: 4 }];
+const COLLIDER_DIST = 140;
+
+// Quaternius-like stylised palette (matches the Stylized Nature MegaKit greens)
+const COLORS: Record<number, THREE.Color> = {
+  [BIOME.SEA]: new THREE.Color("#c9b27a"),
+  [BIOME.SAND]: new THREE.Color("#d9bf86"),
+  [BIOME.GRASS]: new THREE.Color("#5e8a36"),
+  [BIOME.FOREST]: new THREE.Color("#4a7a2c"),
+  [BIOME.ROCK]: new THREE.Color("#857d6c"),
+  [BIOME.PATH]: new THREE.Color("#b8925f"),
+  [BIOME.FIELD]: new THREE.Color("#8e8a45"),
+  [BIOME.CRATER]: new THREE.Color("#6a9a3e"),
+};
+
+interface Tile {
+  tx: number;
+  tz: number;
+  mesh: THREE.Mesh | null;
+  step: number;
+  body: RAPIER.RigidBody | null;
+}
+
+/** Single-island terrain: generated heightfield rendered as LOD tiles, trimesh colliders near the player. */
+export class Terrain {
+  readonly data: IslandData;
+  readonly group = new THREE.Group();
+  private tiles: Tile[] = [];
+  private mat: THREE.MeshStandardMaterial;
+  private colors: Float32Array;
+
+  constructor(
+    scene: THREE.Scene,
+    private physics: Physics,
+    water: Water,
+  ) {
+    const t0 = performance.now();
+    this.data = buildIsland();
+    console.info(`[terrain] island generated in ${Math.round(performance.now() - t0)} ms`);
+    this.colors = this.bakeColors();
+    this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
+    this.mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vTerrWorld;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvTerrWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+      sh.fragmentShader = sh.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+varying vec3 vTerrWorld;
+float tHash(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+float tNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(tHash(i),tHash(i+vec2(1,0)),f.x), mix(tHash(i+vec2(0,1)),tHash(i+vec2(1,1)),f.x), f.y); }`,
+        )
+        .replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+float tn = tNoise(vTerrWorld.xz * 0.35) * 0.55 + tNoise(vTerrWorld.xz * 1.7) * 0.3 + tNoise(vTerrWorld.xz * 0.05) * 0.4;
+diffuseColor.rgb *= 0.8 + tn * 0.32;
+// wet sand darkening near the waterline
+diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
+        );
+    };
+    const { min, size } = { min: this.data.min, size: (this.data.n - 1) * this.data.step };
+    for (let tz = 0; tz < size / TILE; tz++)
+      for (let tx = 0; tx < size / TILE; tx++) this.tiles.push({ tx, tz, mesh: null, step: 0, body: null });
+    this.group.name = "terrain";
+    scene.add(this.group);
+    this.origin = min;
+    // static water depth texture over the whole domain (2 m texels)
+    const res = 512;
+    const cell = size / res;
+    const dep = new Float32Array(res * res);
+    for (let j = 0; j < res; j++) for (let i = 0; i < res; i++) dep[j * res + i] = this.heightAt(min + (i + 0.5) * cell, min + (j + 0.5) * cell);
+    const tex = new THREE.DataTexture(dep, res, res, THREE.RedFormat, THREE.FloatType);
+    tex.magFilter = tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    water.setDepthWindow(tex, min, min, size);
+  }
+  private origin: number;
+
+  heightAt(x: number, z: number) {
+    return sampleHeight(this.data, x, z);
+  }
+  biomeAt(x: number, z: number) {
+    return sampleField(this.data, this.data.biome, x, z);
+  }
+  coastAt(x: number, z: number) {
+    return sampleField(this.data, this.data.coast, x, z);
+  }
+  slopeAt(x: number, z: number) {
+    const e = 1;
+    return Math.hypot(this.heightAt(x + e, z) - this.heightAt(x - e, z), this.heightAt(x, z + e) - this.heightAt(x, z - e)) / (2 * e);
+  }
+  normalAt(x: number, z: number, out = new THREE.Vector3()) {
+    const e = 1;
+    return out.set(this.heightAt(x - e, z) - this.heightAt(x + e, z), 2 * e, this.heightAt(x, z - e) - this.heightAt(x, z + e)).normalize();
+  }
+
+  private bakeColors(): Float32Array {
+    const d = this.data;
+    const out = new Float32Array(d.n * d.n * 3);
+    const c = new THREE.Color();
+    const sand = COLORS[BIOME.SAND], grass = COLORS[BIOME.GRASS], rock = COLORS[BIOME.ROCK];
+    for (let k = 0; k < d.n * d.n; k++) {
+      const b = d.biome[k];
+      const h = d.heights[k];
+      c.copy(COLORS[b] ?? grass);
+      if (b === BIOME.SEA) c.lerp(sand, Math.max(0, Math.min(1, 1 + h * 0.15))).multiplyScalar(Math.max(0.55, 1 + h * 0.02));
+      if (b === BIOME.GRASS || b === BIOME.FOREST) {
+        // blend toward sand near the beach, toward rock on steeper ground, lighter on hilltops
+        c.lerp(sand, 1 - Math.min(1, Math.max(0, (d.coast[k] - 10) / 8)));
+        c.offsetHSL(0, 0, Math.min(0.06, Math.max(-0.04, (h - 8) * 0.004)));
+        c.lerp(COLORS[BIOME.FOREST], d.forest[k] * 0.5);
+        c.offsetHSL(0, -0.14, -0.03);
+      }
+      if (b === BIOME.ROCK) c.lerp(rock, 1);
+      if (b === BIOME.CRATER || b === BIOME.FIELD) c.offsetHSL(0, -0.12, -0.02);
+      out[k * 3] = c.r;
+      out[k * 3 + 1] = c.g;
+      out[k * 3 + 2] = c.b;
+    }
+    return out;
+  }
+
+  update(cam: THREE.Vector3, player: THREE.Vector3, budget = 2) {
+    let builds = 0;
+    for (const t of this.tiles) {
+      const dCam = this.rectDist(cam.x, cam.z, t);
+      const step = LODS.find((l) => dCam < l.d)!.step;
+      if (step !== t.step && builds < budget) {
+        this.buildMesh(t, step);
+        builds++;
+      }
+      const dP = this.rectDist(player.x, player.z, t);
+      if (dP < COLLIDER_DIST && !t.body) this.buildCollider(t);
+      else if (dP > COLLIDER_DIST + 40 && t.body) {
+        this.physics.world.removeRigidBody(t.body);
+        t.body = null;
+      }
+    }
+  }
+
+  /** Build every tile + colliders around a point immediately (before spawning). */
+  prime(at: THREE.Vector3) {
+    this.update(at, at, 1000);
+  }
+
+  private rectDist(x: number, z: number, t: Tile) {
+    const x0 = this.origin + t.tx * TILE, z0 = this.origin + t.tz * TILE;
+    const dx = Math.max(x0 - x, 0, x - (x0 + TILE));
+    const dz = Math.max(z0 - z, 0, z - (z0 + TILE));
+    return Math.hypot(dx, dz);
+  }
+
+  private buildMesh(t: Tile, step: number) {
+    const d = this.data;
+    const per = TILE / d.step; // samples per tile edge (cells)
+    const n = per / step + 1;
+    const i0 = t.tx * per, j0 = t.tz * per;
+    const vcount = n * n + 4 * n;
+    const pos = new Float32Array(vcount * 3);
+    const col = new Float32Array(vcount * 3);
+    let v = 0;
+    const put = (i: number, j: number, drop: number) => {
+      const k = (j0 + j * step) * d.n + (i0 + i * step);
+      pos[v * 3] = i * step * d.step;
+      pos[v * 3 + 1] = d.heights[k] - drop;
+      pos[v * 3 + 2] = j * step * d.step;
+      col[v * 3] = this.colors[k * 3];
+      col[v * 3 + 1] = this.colors[k * 3 + 1];
+      col[v * 3 + 2] = this.colors[k * 3 + 2];
+      v++;
+    };
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) put(i, j, 0);
+    const skirt = v;
+    for (let s = 0; s < n; s++) put(s, 0, 4);
+    for (let s = 0; s < n; s++) put(s, n - 1, 4);
+    for (let s = 0; s < n; s++) put(0, s, 4);
+    for (let s = 0; s < n; s++) put(n - 1, s, 4);
+    const idx: number[] = [];
+    for (let j = 0; j < n - 1; j++)
+      for (let i = 0; i < n - 1; i++) {
+        const a = j * n + i, b = a + 1, c = a + n, e = c + 1;
+        idx.push(a, c, e, a, e, b);
+      }
+    const g = (i: number, j: number) => j * n + i;
+    for (let s = 0; s < n - 1; s++) {
+      let k = skirt + s; // top edge j=0
+      idx.push(g(s, 0), g(s + 1, 0), k + 1, g(s, 0), k + 1, k);
+      k = skirt + n + s; // bottom edge
+      idx.push(g(s, n - 1), k, k + 1, g(s, n - 1), k + 1, g(s + 1, n - 1));
+      k = skirt + 2 * n + s; // left edge
+      idx.push(g(0, s), k, k + 1, g(0, s), k + 1, g(0, s + 1));
+      k = skirt + 3 * n + s; // right edge
+      idx.push(g(n - 1, s), g(n - 1, s + 1), k + 1, g(n - 1, s), k + 1, k);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    if (t.mesh) {
+      t.mesh.geometry.dispose();
+      t.mesh.geometry = geo;
+    } else {
+      t.mesh = new THREE.Mesh(geo, this.mat);
+      t.mesh.position.set(this.origin + t.tx * TILE, 0, this.origin + t.tz * TILE);
+      t.mesh.receiveShadow = true;
+      t.mesh.castShadow = true;
+      t.mesh.matrixAutoUpdate = false;
+      t.mesh.updateMatrix();
+      this.group.add(t.mesh);
+    }
+    t.step = step;
+  }
+
+  private buildCollider(t: Tile) {
+    const d = this.data;
+    const per = TILE / d.step;
+    const n = per + 1;
+    const i0 = t.tx * per, j0 = t.tz * per;
+    const vtx = new Float32Array(n * n * 3);
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++) {
+        const k = j * n + i;
+        vtx[k * 3] = this.origin + (i0 + i) * d.step;
+        vtx[k * 3 + 1] = d.heights[(j0 + j) * d.n + i0 + i];
+        vtx[k * 3 + 2] = this.origin + (j0 + j) * d.step;
+      }
+    const ind = new Uint32Array((n - 1) * (n - 1) * 6);
+    let p = 0;
+    for (let j = 0; j < n - 1; j++)
+      for (let i = 0; i < n - 1; i++) {
+        const a = j * n + i, b = a + 1, c = a + n, e = c + 1;
+        ind.set([a, c, e, a, e, b], p);
+        p += 6;
+      }
+    t.body = this.physics.world.createRigidBody(R.RigidBodyDesc.fixed());
+    this.physics.world.createCollider(R.ColliderDesc.trimesh(vtx, ind).setFriction(0.9), t.body);
+  }
+}

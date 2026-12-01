@@ -1,0 +1,235 @@
+import * as THREE from "three";
+import type RAPIER from "@dimforge/rapier3d-compat";
+import { RAPIER as R, type Physics } from "../engine/physics";
+import type { Input } from "../engine/input";
+import type { BoatKind, BoatState, Quat, Vec3 } from "../../shared/protocol";
+import { waveHeight, waveNormal } from "../world/waves";
+import type { HeightSource } from "../world/HeightSource";
+import { SnapshotBuffer } from "../net/interp";
+
+export interface BoatSpec {
+  kind: BoatKind;
+  label: string;
+  radius: number; // hull radius / half-beam
+  halfHeight: number;
+  /** box hull half-extents (overrides the cylinder) */
+  box?: [number, number, number];
+  /** extra drag against sideways motion (keel) */
+  lateralDrag?: number;
+  density: number;
+  buoyancyPoints: [number, number, number][]; // local
+  buoyancyK: number; // N per metre of submersion per point
+  pointDamping: number;
+  dragLin: number;
+  dragQuad: number;
+  angDrag: number;
+  thrust: number;
+  reverse: number;
+  turnTorque: number;
+  boostMul: number;
+  seat: [number, number, number]; // local rider feet position
+  build(): THREE.Object3D;
+}
+
+export type BoatMode = "idle" | "local" | "remote";
+
+/** A physical boat. Driver simulates it (dynamic body); everyone else interpolates network snapshots. */
+export class Boat {
+  readonly id: string;
+  readonly owner: string;
+  driver: string | null;
+  readonly group = new THREE.Group();
+  readonly body: RAPIER.RigidBody;
+  mode: BoatMode = "idle";
+  private rest = { x: 0, y: 0, z: 0, yaw: 0 };
+  private snaps = new SnapshotBuffer();
+  private prevP = new THREE.Vector3();
+  private prevQ = new THREE.Quaternion();
+  private curP = new THREE.Vector3();
+  private curQ = new THREE.Quaternion();
+  throttle = 0;
+  turn = 0;
+  speed = 0;
+
+  constructor(
+    state: BoatState,
+    readonly spec: BoatSpec,
+    private physics: Physics,
+    private world: HeightSource,
+  ) {
+    this.id = state.id;
+    this.owner = state.owner;
+    this.driver = state.driver;
+    this.group.add(spec.build());
+    this.group.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
+    const [x, y, z] = state.p;
+    const q = state.q;
+    this.body = physics.world.createRigidBody(
+      R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y, z).setRotation({ x: q[0], y: q[1], z: q[2], w: q[3] }).setAngularDamping(1.2).setCcdEnabled(true),
+    );
+    const shape = spec.box
+      ? R.ColliderDesc.cuboid(spec.box[0], spec.box[1], spec.box[2]).setTranslation(0, spec.box[1], 0)
+      : R.ColliderDesc.cylinder(spec.halfHeight, spec.radius).setTranslation(0, spec.halfHeight, 0);
+    physics.world.createCollider(shape.setDensity(spec.density).setFriction(0.6), this.body);
+    this.setRest(state.p, state.q);
+    this.curP.set(x, y, z);
+    this.curQ.set(q[0], q[1], q[2], q[3]);
+    this.prevP.copy(this.curP);
+    this.prevQ.copy(this.curQ);
+  }
+
+  private setRest(p: Vec3, q: Quat) {
+    const e = new THREE.Euler().setFromQuaternion(new THREE.Quaternion(q[0], q[1], q[2], q[3]), "YXZ");
+    this.rest = { x: p[0], y: p[1], z: p[2], yaw: e.y };
+  }
+
+  setMode(mode: BoatMode) {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    if (mode === "local") {
+      this.body.setBodyType(R.RigidBodyType.Dynamic, true);
+      this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    } else {
+      this.body.setBodyType(R.RigidBodyType.KinematicPositionBased, true);
+      if (mode === "idle") {
+        const t = this.body.translation(), r = this.body.rotation();
+        this.setRest([t.x, t.y, t.z], [r.x, r.y, r.z, r.w]);
+      }
+      this.snaps.clear();
+    }
+  }
+
+  /** Network update for a boat someone else drives (or a resting transform). */
+  applyNetwork(state: BoatState, now: number) {
+    this.driver = state.driver;
+    if (this.mode === "remote") this.snaps.push(now, state.p, state.q);
+    else if (this.mode === "idle") this.setRest(state.p, state.q);
+  }
+
+  /** Fixed step. Only the local driver passes input. */
+  step(dt: number, t: number, input: Input | null) {
+    this.prevP.copy(this.curP);
+    this.prevQ.copy(this.curQ);
+    if (this.mode === "local") this.stepDynamic(dt, t, input);
+    else if (this.mode === "idle") this.stepIdle(t);
+    const tr = this.body.translation(), ro = this.body.rotation();
+    this.curP.set(tr.x, tr.y, tr.z);
+    this.curQ.set(ro.x, ro.y, ro.z, ro.w);
+  }
+
+  private stepIdle(t: number) {
+    const { x, z, yaw } = this.rest;
+    const surf = waveHeight(x, z, t);
+    const ground = this.world.heightAt(x, z);
+    const y = Math.max(surf - 0.17, ground);
+    const n = waveNormal(x, z, t);
+    const tilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(n[0], n[1], n[2]));
+    const q = tilt.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw));
+    this.body.setNextKinematicTranslation({ x, y, z });
+    this.body.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+  }
+
+  private stepDynamic(dt: number, t: number, input: Input | null) {
+    const s = this.spec;
+    const b = this.body;
+    b.resetForces(true);
+    b.resetTorques(true);
+    const pos = b.translation();
+    const rot = b.rotation();
+    const q = new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w);
+    const lin = b.linvel();
+    const ang = b.angvel();
+    const com = new THREE.Vector3(pos.x, pos.y, pos.z);
+    let submerged = 0;
+    const tmp = new THREE.Vector3();
+    for (const lp of s.buoyancyPoints) {
+      tmp.set(lp[0], lp[1], lp[2]).applyQuaternion(q).add(com);
+      const depth = waveHeight(tmp.x, tmp.z, t) - tmp.y;
+      if (depth <= 0) continue;
+      submerged++;
+      // point velocity = v + w x r
+      const r = tmp.clone().sub(com);
+      const vy = lin.y + (ang.z * r.x - ang.x * r.z);
+      const f = s.buoyancyK * Math.min(depth, 0.7) - vy * s.pointDamping;
+      b.addForceAtPoint({ x: 0, y: f, z: 0 }, { x: tmp.x, y: tmp.y, z: tmp.z }, true);
+    }
+    const wet = submerged / s.buoyancyPoints.length;
+    // water drag on horizontal velocity
+    const hv = Math.hypot(lin.x, lin.z);
+    if (wet > 0) {
+      const k = (s.dragLin + s.dragQuad * hv) * wet;
+      b.addForce({ x: -lin.x * k, y: 0, z: -lin.z * k }, true);
+      b.addTorque({ x: 0, y: -ang.y * s.angDrag * wet, z: 0 }, true);
+    }
+    this.speed = hv;
+    if (wet > 0 && s.lateralDrag) {
+      const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+      f.y = 0;
+      f.normalize();
+      const along = lin.x * f.x + lin.z * f.z;
+      const lx = lin.x - f.x * along, lz = lin.z - f.z * along;
+      b.addForce({ x: -lx * s.lateralDrag * wet, y: 0, z: -lz * s.lateralDrag * wet }, true);
+    }
+    // paddling
+    let throttle = 0, turn = 0;
+    if (input) {
+      const ax = input.moveAxis();
+      throttle = ax.y;
+      turn = -ax.x;
+    }
+    this.throttle = throttle;
+    this.turn = turn;
+    // in the water: paddle; aground: push off with the paddle (weaker) so you can't get stranded
+    const grip = wet > 0.2 ? 1 : 0.7;
+    if (throttle !== 0 || turn !== 0) {
+      const boost = input && (input.isDown("ShiftLeft") || input.pad.lb) ? s.boostMul : 1;
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+      fwd.y = 0;
+      fwd.normalize();
+      const thrust = (throttle > 0 ? s.thrust : s.reverse) * throttle * boost * grip;
+      b.addForce({ x: fwd.x * thrust, y: 0, z: fwd.z * thrust }, true);
+      b.addTorque({ x: 0, y: turn * s.turnTorque * boost * grip, z: 0 }, true);
+    }
+    // keep upright-ish (self-righting, basket boats are stable when loaded)
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+    const corr = new THREE.Vector3().crossVectors(up, new THREE.Vector3(0, 1, 0)).multiplyScalar(260);
+    b.addTorque({ x: corr.x - ang.x * 30, y: 0, z: corr.z - ang.z * 30 }, true);
+  }
+
+  /** Render-time update (interpolation + visuals). */
+  update(alpha: number, renderNow: number) {
+    if (this.mode === "remote") {
+      const s = this.snaps.sample(renderNow - 120);
+      if (s) {
+        this.body.setNextKinematicTranslation({ x: s.p[0], y: s.p[1], z: s.p[2] });
+        this.body.setNextKinematicRotation({ x: s.q[0], y: s.q[1], z: s.q[2], w: s.q[3] });
+        this.group.position.set(s.p[0], s.p[1], s.p[2]);
+        this.group.quaternion.set(s.q[0], s.q[1], s.q[2], s.q[3]);
+        return;
+      }
+    }
+    this.group.position.lerpVectors(this.prevP, this.curP, alpha);
+    this.group.quaternion.slerpQuaternions(this.prevQ, this.curQ, alpha);
+  }
+
+  /** World-space feet position for the rider (render-interpolated). */
+  seatWorld(out = new THREE.Vector3()) {
+    return out.set(...this.spec.seat).applyQuaternion(this.group.quaternion).add(this.group.position);
+  }
+
+  get yaw() {
+    return new THREE.Euler().setFromQuaternion(this.group.quaternion, "YXZ").y;
+  }
+
+  netState(): { p: Vec3; q: Quat } {
+    const t = this.body.translation(), r = this.body.rotation();
+    const f = (n: number) => Math.round(n * 1000) / 1000;
+    return { p: [f(t.x), f(t.y), f(t.z)], q: [f(r.x), f(r.y), f(r.z), f(r.w)] };
+  }
+
+  dispose() {
+    this.physics.world.removeRigidBody(this.body);
+    this.group.removeFromParent();
+  }
+}

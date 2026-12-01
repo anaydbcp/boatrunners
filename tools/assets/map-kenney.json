@@ -1,0 +1,798 @@
+{
+ "style": "kenney",
+ "artist": "Kenney (kenney.nl)",
+ "license": "CC0 1.0",
+ "shading": "flat",
+ "_notes": {
+  "palette": "sampled from pirate/fantasy-town/castle/mini-characters colormaps via tools/assets/sample-colors.mjs; farmland = grass/sand mix; water = registry default (Kenney kits have no water mesh)",
+  "unmapped": "rope_coil, fishing_net: no Kenney model -> procedural fallback",
+  "composed": "house_small/house_large/windmill/well are assembled from Fantasy Town Kit modular pieces (see compose)"
+ },
+ "palette": {
+  "sand": "#e5ac86",
+  "grass": "#4bb580",
+  "forest": "#3c9d74",
+  "rock": "#75788d",
+  "karst": "#83889e",
+  "farmland": "#98b083",
+  "wood": "#cb7753",
+  "wood_dark": "#865542",
+  "thatch": "#e4aa84",
+  "bamboo": "#5ac487",
+  "cloth_red": "#cc4b5c",
+  "roof_tile": "#b66545",
+  "lantern": "#ed535a",
+  "skin": "#f2bf99",
+  "water_shallow": "#4fd1c9",
+  "water_deep": "#1d5a86"
+ },
+ "compose": {
+  "house_small": [
+   {
+    "src": "fantasy-town-kit/**/wall-wood.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-door.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood.glb",
+    "t": [
+     1,
+     0,
+     0
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-small.glb",
+    "t": [
+     1,
+     0,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     1,
+     0,
+     0
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-gable-end.glb",
+    "t": [
+     0,
+     1,
+     0
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-gable-end.glb",
+    "t": [
+     1,
+     1,
+     0
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/chimney.glb",
+    "t": [
+     1,
+     1.1,
+     -0.2
+    ],
+    "rotY": 0
+   }
+  ],
+  "house_large": [
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood.glb",
+    "t": [
+     2,
+     0,
+     0
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood.glb",
+    "t": [
+     0,
+     0,
+     1
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     2,
+     0,
+     1
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     0,
+     0,
+     1
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood.glb",
+    "t": [
+     1,
+     0,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-door.glb",
+    "t": [
+     1,
+     0,
+     1
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     2,
+     0,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-shutters.glb",
+    "t": [
+     2,
+     0,
+     1
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-glass.glb",
+    "t": [
+     0,
+     1,
+     0
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-small.glb",
+    "t": [
+     2,
+     1,
+     0
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-small.glb",
+    "t": [
+     0,
+     1,
+     1
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-glass.glb",
+    "t": [
+     2,
+     1,
+     1
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-glass.glb",
+    "t": [
+     0,
+     1,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-glass.glb",
+    "t": [
+     0,
+     1,
+     1
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-small.glb",
+    "t": [
+     1,
+     1,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-glass.glb",
+    "t": [
+     1,
+     1,
+     1
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-glass.glb",
+    "t": [
+     2,
+     1,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-wood-window-glass.glb",
+    "t": [
+     2,
+     1,
+     1
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-corner.glb",
+    "t": [
+     0,
+     2,
+     0
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-corner.glb",
+    "t": [
+     0,
+     2,
+     1
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-corner.glb",
+    "t": [
+     2,
+     2,
+     0
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-corner.glb",
+    "t": [
+     2,
+     2,
+     1
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/roof.glb",
+    "t": [
+     1,
+     2,
+     0
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/roof.glb",
+    "t": [
+     1,
+     2,
+     1
+    ],
+    "rotY": 90
+   }
+  ],
+  "windmill": [
+   {
+    "src": "fantasy-town-kit/**/wall.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/wall.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/wall.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-door.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall.glb",
+    "t": [
+     0,
+     1,
+     0
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-window-small.glb",
+    "t": [
+     0,
+     1,
+     0
+    ],
+    "rotY": 180
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-window-small.glb",
+    "t": [
+     0,
+     1,
+     0
+    ],
+    "rotY": 90
+   },
+   {
+    "src": "fantasy-town-kit/**/wall-window-small.glb",
+    "t": [
+     0,
+     1,
+     0
+    ],
+    "rotY": -90
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-high-point.glb",
+    "t": [
+     0,
+     2,
+     0
+    ],
+    "rotY": 0
+   },
+   {
+    "src": "fantasy-town-kit/**/windmill.glb",
+    "t": [
+     0.62,
+     2.1,
+     0
+    ],
+    "rotY": 0
+   }
+  ],
+  "well": [
+   {
+    "src": "fantasy-town-kit/**/fountain-round.glb",
+    "t": [
+     0,
+     0,
+     0
+    ],
+    "s": [
+     0.55,
+     2.6,
+     0.55
+    ]
+   },
+   {
+    "src": "fantasy-town-kit/**/pillar-wood.glb",
+    "t": [
+     0.45,
+     0,
+     0
+    ],
+    "s": [
+     1,
+     1.7,
+     1
+    ]
+   },
+   {
+    "src": "fantasy-town-kit/**/pillar-wood.glb",
+    "t": [
+     -0.45,
+     0,
+     0
+    ],
+    "s": [
+     1,
+     1.7,
+     1
+    ]
+   },
+   {
+    "src": "fantasy-town-kit/**/roof-gable.glb",
+    "t": [
+     0,
+     1.65,
+     0
+    ],
+    "s": [
+     1.1,
+     0.9,
+     1.1
+    ]
+   }
+  ]
+ },
+ "models": {
+  "tree_palm": [
+   {
+    "src": "pirate-kit/**/palm-straight.glb"
+   },
+   {
+    "src": "pirate-kit/**/palm-detailed-straight.glb"
+   }
+  ],
+  "tree_palm_bent": [
+   {
+    "src": "pirate-kit/**/palm-bend.glb"
+   },
+   {
+    "src": "pirate-kit/**/palm-detailed-bend.glb"
+   }
+  ],
+  "tree_broadleaf": [
+   {
+    "src": "city-kit-suburban/**/tree-large.glb"
+   },
+   {
+    "src": "city-kit-suburban/**/tree-small.glb",
+    "target": 5.5
+   },
+   {
+    "src": "fantasy-town-kit/**/tree-high-round.glb"
+   }
+  ],
+  "tree_pine": [
+   {
+    "src": "fantasy-town-kit/**/tree.glb"
+   },
+   {
+    "src": "fantasy-town-kit/**/tree-high.glb"
+   },
+   {
+    "src": "graveyard-kit/**/pine.glb"
+   },
+   {
+    "src": "fantasy-town-kit/**/tree-crooked.glb"
+   }
+  ],
+  "tree_dead": [
+   {
+    "src": "graveyard-kit/**/trunk-long.glb",
+    "target": 3.5
+   }
+  ],
+  "bush": [
+   {
+    "src": "pirate-kit/**/grass.glb"
+   },
+   {
+    "src": "survival-kit/**/grass-large.glb"
+   }
+  ],
+  "bush_flower": [
+   {
+    "src": "platformer-kit/**/flowers-tall.glb"
+   }
+  ],
+  "grass_tuft": [
+   {
+    "src": "survival-kit/**/grass.glb"
+   },
+   {
+    "src": "pirate-kit/**/grass-patch.glb"
+   }
+  ],
+  "flower": [
+   {
+    "src": "platformer-kit/**/flowers.glb",
+    "target": 0.3
+   }
+  ],
+  "fern": [
+   {
+    "src": "pirate-kit/**/grass-plant.glb"
+   },
+   {
+    "src": "mini-forest/**/plant.glb"
+   }
+  ],
+  "rock_s": [
+   {
+    "src": "survival-kit/**/rock-c.glb"
+   },
+   {
+    "src": "castle-kit/**/rocks-small.glb"
+   }
+  ],
+  "rock_m": [
+   {
+    "src": "survival-kit/**/rock-a.glb"
+   },
+   {
+    "src": "survival-kit/**/rock-b.glb"
+   },
+   {
+    "src": "survival-kit/**/rock-sand-a.glb"
+   }
+  ],
+  "rock_l": [
+   {
+    "src": "pirate-kit/**/rocks-a.glb"
+   },
+   {
+    "src": "pirate-kit/**/rocks-c.glb"
+   },
+   {
+    "src": "pirate-kit/**/rocks-sand-b.glb"
+   }
+  ],
+  "cliff_rock": [
+   {
+    "src": "pirate-kit/**/rocks-b.glb"
+   },
+   {
+    "src": "mini-forest/**/rocks-high.glb"
+   }
+  ],
+  "stump": [
+   {
+    "src": "survival-kit/**/tree-trunk.glb"
+   },
+   {
+    "src": "castle-kit/**/tree-trunk.glb"
+   },
+   {
+    "src": "graveyard-kit/**/trunk.glb"
+   }
+  ],
+  "log": [
+   {
+    "src": "survival-kit/**/tree-log.glb"
+   },
+   {
+    "src": "castle-kit/**/tree-log.glb"
+   }
+  ],
+  "dock_plank": [
+   {
+    "src": "pirate-kit/**/platform.glb"
+   },
+   {
+    "src": "pirate-kit/**/platform-planks.glb"
+   }
+  ],
+  "dock_post": [
+   {
+    "src": "fantasy-town-kit/**/pillar-wood.glb"
+   }
+  ],
+  "crate": [
+   {
+    "src": "pirate-kit/**/crate.glb"
+   },
+   {
+    "src": "pirate-kit/**/crate-bottles.glb"
+   }
+  ],
+  "barrel": [
+   {
+    "src": "pirate-kit/**/barrel.glb"
+   }
+  ],
+  "sack": [
+   {
+    "src": "food-kit/**/bag.glb"
+   },
+   {
+    "src": "food-kit/**/bag-flat.glb",
+    "target": 0.4
+   }
+  ],
+  "fence": [
+   {
+    "src": "fantasy-town-kit/**/fence.glb",
+    "target": 1.0,
+    "fit": "height"
+   },
+   {
+    "src": "fantasy-town-kit/**/fence-broken.glb",
+    "target": 1.0,
+    "fit": "height"
+   }
+  ],
+  "campfire": [
+   {
+    "src": "survival-kit/**/campfire-pit.glb"
+   }
+  ],
+  "bucket": [
+   {
+    "src": "survival-kit/**/bucket.glb"
+   }
+  ],
+  "chest": [
+   {
+    "src": "pirate-kit/**/chest.glb"
+   }
+  ],
+  "signpost": [
+   {
+    "src": "survival-kit/**/signpost.glb"
+   },
+   {
+    "src": "survival-kit/**/signpost-single.glb"
+   }
+  ],
+  "hut": [
+   {
+    "src": "pirate-kit/**/structure-roof.glb"
+   },
+   {
+    "src": "pirate-kit/**/structure.glb",
+    "target": 3.5
+   }
+  ],
+  "house_small": [
+   {
+    "src": "_composed/house_small.glb"
+   }
+  ],
+  "house_large": [
+   {
+    "src": "_composed/house_large.glb"
+   }
+  ],
+  "tower": [
+   {
+    "src": "pirate-kit/**/tower-complete-small.glb"
+   },
+   {
+    "src": "pirate-kit/**/tower-complete-large.glb"
+   }
+  ],
+  "market_stall": [
+   {
+    "src": "fantasy-town-kit/**/stall-red.glb"
+   },
+   {
+    "src": "fantasy-town-kit/**/stall-green.glb"
+   }
+  ],
+  "well": [
+   {
+    "src": "_composed/well.glb"
+   }
+  ],
+  "windmill": [
+   {
+    "src": "_composed/windmill.glb"
+   }
+  ],
+  "boat_rowboat": [
+   {
+    "src": "pirate-kit/**/boat-row-small.glb",
+    "rotY": 3.14159265,
+    "bowAxis": "z"
+   },
+   {
+    "src": "pirate-kit/**/boat-row-large.glb",
+    "bowAxis": "z"
+   }
+  ],
+  "boat_sailboat": [
+   {
+    "src": "pirate-kit/**/ship-small.glb"
+   },
+   {
+    "src": "watercraft-kit/**/boat-sail-a.glb"
+   }
+  ],
+  "boat_ship": [
+   {
+    "src": "pirate-kit/**/ship-large.glb"
+   },
+   {
+    "src": "pirate-kit/**/ship-medium.glb"
+   },
+   {
+    "src": "pirate-kit/**/ship-pirate-large.glb"
+   }
+  ]
+ },
+ "character": {
+  "src": "mini-characters/**/character-male-a.glb",
+  "height": 1.8,
+  "animations": {
+   "idle": "idle",
+   "walk": "walk",
+   "run": "sprint",
+   "jump": "jump",
+   "fall": "fall",
+   "swim": "walk",
+   "swim_idle": "idle",
+   "sit": "sit",
+   "paddle": "drive"
+  }
+ }
+}

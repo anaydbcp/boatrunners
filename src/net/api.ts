@@ -1,0 +1,24 @@
+import type { CreateWorldReq, JoinWorldReq, PlayerIdentity, WorldSummary } from "../../shared/protocol";
+
+export const SERVER_URL: string = (import.meta.env.VITE_SERVER_URL as string | undefined) ?? "http://localhost:8787";
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${SERVER_URL}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
+  return data as T;
+}
+
+export const api = {
+  create: (req: CreateWorldReq) => post<{ world: WorldSummary }>("/worlds", req).then((r) => r.world),
+  join: (req: JoinWorldReq) => post<{ world: WorldSummary }>("/worlds/join", req).then((r) => r.world),
+  mine: (player: PlayerIdentity) => post<{ worlds: WorldSummary[] }>("/worlds/mine", { player }).then((r) => r.worlds),
+  revoke: (worldId: string, player: PlayerIdentity, targetId: string) =>
+    post<{ world: WorldSummary }>(`/worlds/${worldId}/revoke`, { player, targetId }).then((r) => r.world),
+  wsUrl: (worldId: string, p: PlayerIdentity) =>
+    `${SERVER_URL.replace(/^http/, "ws")}/worlds/${worldId}/ws?pid=${encodeURIComponent(p.id)}&secret=${p.secret}&name=${encodeURIComponent(p.name)}`,
+};

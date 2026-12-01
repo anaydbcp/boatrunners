@@ -1,0 +1,35 @@
+{
+  "name": "boatrunners",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n web,srv -c cyan,magenta \"vite\" \"npm --prefix server run dev\"",
+    "dev:web": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "typecheck": "tsc --noEmit -p .",
+    "preview": "vite preview",
+    "assets:manifest": "node tools/assets/build-manifest.mjs",
+    "world:bake": "node --max-old-space-size=8192 tools/worldgen/bake.mjs",
+    "world:fetch": "node tools/worldgen/fetch-places.mjs && node tools/worldgen/fetch-elevation.mjs",
+    "world:preview": "node tools/worldgen/preview.mjs",
+    "assets:q": "node tools/assets/build-q.mjs",
+    "assets:character": "node tools/assets/build-character.mjs",
+    "assets:q:verify": "node tools/assets/verify-q.mjs --all"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "@types/three": "^0.187.0",
+    "concurrently": "^10.0.7",
+    "pngjs": "^7.0.0",
+    "sharp": "^0.35.6",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}
