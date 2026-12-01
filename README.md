@@ -23,7 +23,7 @@ Open http://localhost:5173. A second player needs a different origin (separate i
 - Add `?tod=0.4` to the URL to pin the time of day.
 
 ## Controls
-WASD move · Shift sprint/row hard · Space jump/swim up · C dive · E board/leave boat · T chat · Esc menu · F3 coords
+WASD move · Shift sprint/row hard · Space jump/swim up · E board/leave boat · T chat · Esc menu · F3 coords
 
 ## Deploy
 - Server: `cd server && npx wrangler login && npm run deploy` → put the workers.dev URL in `.env.production` as `VITE_SERVER_URL`.

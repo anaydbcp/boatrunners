@@ -168,9 +168,18 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
     const vcount = n * n + 4 * n;
     const pos = new Float32Array(vcount * 3);
     const col = new Float32Array(vcount * 3);
+    const nor = new Float32Array(vcount * 3);
     let v = 0;
+    const H = (gi: number, gj: number) => d.heights[Math.min(d.n - 1, Math.max(0, gj)) * d.n + Math.min(d.n - 1, Math.max(0, gi))];
     const put = (i: number, j: number, drop: number) => {
-      const k = (j0 + j * step) * d.n + (i0 + i * step);
+      const gi = i0 + i * step, gj = j0 + j * step;
+      const k = gj * d.n + gi;
+      // normals from the global heightfield (fixed 2-sample spacing) so tile edges match exactly at every LOD
+      const nx = H(gi - 2, gj) - H(gi + 2, gj), nz = H(gi, gj - 2) - H(gi, gj + 2), ny = 4 * d.step;
+      const inv = 1 / Math.hypot(nx, ny, nz);
+      nor[v * 3] = nx * inv;
+      nor[v * 3 + 1] = ny * inv;
+      nor[v * 3 + 2] = nz * inv;
       pos[v * 3] = i * step * d.step;
       pos[v * 3 + 1] = d.heights[k] - drop;
       pos[v * 3 + 2] = j * step * d.step;
@@ -205,8 +214,8 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
     geo.setIndex(idx);
-    geo.computeVertexNormals();
     geo.computeBoundingSphere();
     if (t.mesh) {
       t.mesh.geometry.dispose();

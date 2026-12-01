@@ -84,10 +84,6 @@ h3 { font-size: 14px; letter-spacing: 0.02em; margin-top: 14px; }
 .banner-sub { color: var(--accent-2); font-weight: 600; }
 .prompt { position: absolute; bottom: 22%; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); padding: 8px 16px; border-radius: 999px; opacity: 0; transition: opacity 0.2s; }
 .prompt.show { opacity: 1; }
-.breath { position: absolute; bottom: 16%; left: 50%; transform: translateX(-50%); width: 200px; height: 8px; border-radius: 99px; background: rgba(0,0,0,.4); opacity: 0; transition: opacity .3s; }
-.breath.show { opacity: 1; }
-.breath-fill { height: 100%; border-radius: 99px; background: var(--sea); }
-.breath-fill.low { background: var(--danger); }
 .online { position: absolute; top: 14px; right: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; font-size: 13px; max-width: 220px; }
 .online-title { font-weight: 800; margin-bottom: 4px; }
 .member { display: flex; align-items: center; gap: 6px; }

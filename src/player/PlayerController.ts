@@ -14,9 +14,8 @@ const CENTER = HALF + RADIUS; // feet -> capsule centre
 const WALK = 4.2, SPRINT = 7.4, SWIM = 2.4, SWIM_FAST = 3.6;
 const GRAVITY = -22;
 const JUMP_V = 7.2;
-export const BREATH_MAX = 20; // seconds underwater
 
-/** Third-person kinematic character: walk / sprint / jump / swim / dive; boat mode handled by Boat. */
+/** Third-person kinematic character: walk / sprint / jump / swim (at the surface); boat mode handled by Boat. */
 export class PlayerController {
   readonly body: RAPIER.RigidBody;
   readonly collider: RAPIER.Collider;
@@ -30,10 +29,7 @@ export class PlayerController {
   vy = 0;
   grounded = false;
   speed = 0;
-  breath = BREATH_MAX;
   anim: AnimState = "idle";
-  diving = false;
-  onDrown?: () => void;
 
   constructor(
     private physics: Physics,
@@ -95,15 +91,12 @@ export class PlayerController {
       }
       this.vy += GRAVITY * dt;
       dy = this.vy * dt;
-      this.diving = false;
     } else {
       const spd = sprint ? SWIM_FAST : SWIM;
       dx = wx * spd * dt;
       dz = wz * spd * dt;
-      this.diving = input.isDown("KeyC") || input.isDown("ControlLeft") || input.pad.b;
       const floatY = surface - 1.3; // head just above water
-      if (this.diving) this.vy = -2.2;
-      else if (input.isDown("Space") || input.pad.a) this.vy = Math.min(3, (floatY + 0.35 - this.pos.y) * 4 + 1);
+      if (input.isDown("Space") || input.pad.a) this.vy = Math.min(3, (floatY + 0.35 - this.pos.y) * 4 + 1);
       else this.vy = THREE.MathUtils.clamp((floatY - this.pos.y) * 3, -2.5, 2.5);
       dy = this.vy * dt;
     }
@@ -134,15 +127,6 @@ export class PlayerController {
     }
     this.speed = (Math.hypot(mv.x, mv.z) / dt) || 0;
 
-    // breath / drowning
-    const headY = this.pos.y + 1.65;
-    if (headY < surface - 0.05) {
-      this.breath -= dt;
-      if (this.breath <= 0) {
-        this.breath = BREATH_MAX;
-        this.onDrown?.();
-      }
-    } else this.breath = Math.min(BREATH_MAX, this.breath + dt * 5);
 
     // animation state
     if (this.mode === "swim") this.anim = this.speed > 0.4 ? "swim" : "swim_idle";

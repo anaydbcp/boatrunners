@@ -1,4 +1,4 @@
-// In-game HUD: compass, location banner, interaction prompt, breath, online list, chat, toasts, debug coords.
+// In-game HUD: compass, location banner, interaction prompt, online list, chat, toasts, debug coords.
 import type { WorldSummary } from "../../shared/protocol";
 
 const DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
@@ -9,8 +9,6 @@ export class Hud {
   private strip: HTMLElement;
   private banner: HTMLElement;
   private prompt: HTMLElement;
-  private breath: HTMLElement;
-  private breathFill: HTMLElement;
   private online: HTMLElement;
   private chatLog: HTMLElement;
   private chatInput: HTMLInputElement;
@@ -30,21 +28,18 @@ export class Hud {
       <div class="compass"><div class="compass-strip"></div><div class="compass-needle"></div></div>
       <div class="banner"><div class="banner-name"></div><div class="banner-sub"></div></div>
       <div class="prompt"></div>
-      <div class="breath"><div class="breath-fill"></div></div>
       <div class="online"></div>
       <div class="chat"><div class="chat-log"></div><input class="chat-input" maxlength="200" placeholder="Say something… (Enter to send, Esc to cancel)"/></div>
       <div class="toasts"></div>
       <div class="debug"></div>
       <div class="net-status"></div>
-      <div class="hint">WASD move · Shift sprint · Space jump · E board/leave boat · C dive · T chat · Esc menu · F3 coords</div>`;
+      <div class="hint">WASD move · Shift sprint · Space jump · E board/leave boat · T chat · Esc menu · F3 coords</div>`;
     parent.appendChild(this.el);
     const q = (s: string) => this.el.querySelector(s) as HTMLElement;
     this.compass = q(".compass");
     this.strip = q(".compass-strip");
     this.banner = q(".banner");
     this.prompt = q(".prompt");
-    this.breath = q(".breath");
-    this.breathFill = q(".breath-fill");
     this.online = q(".online");
     this.chatLog = q(".chat-log");
     this.chatInput = q(".chat-input") as HTMLInputElement;
@@ -90,12 +85,6 @@ export class Hud {
   setPrompt(text: string | null) {
     this.prompt.textContent = text ?? "";
     this.prompt.classList.toggle("show", !!text);
-  }
-
-  setBreath(frac: number) {
-    this.breath.classList.toggle("show", frac < 0.999);
-    this.breathFill.style.width = `${Math.max(0, frac) * 100}%`;
-    this.breathFill.classList.toggle("low", frac < 0.3);
   }
 
   setOnline(world: WorldSummary | null, myId: string) {

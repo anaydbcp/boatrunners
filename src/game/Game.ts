@@ -10,7 +10,7 @@ import { NAMED_AREAS } from "../world/island";
 import { Water } from "../world/Water";
 import { Sky } from "../world/Sky";
 import { waveHeight, waveTime } from "../world/waves";
-import { PlayerController, BREATH_MAX } from "../player/PlayerController";
+import { PlayerController } from "../player/PlayerController";
 import { ThirdPersonCamera } from "../player/ThirdPersonCamera";
 import { CharacterView } from "../player/CharacterView";
 import { Boat } from "../boats/Boat";
@@ -149,7 +149,6 @@ export class Game {
     });
 
     this.player = new PlayerController(this.physics, this.world);
-    this.player.onDrown = () => this.respawn("You ran out of breath… washed up at An Vĩnh harbour.");
     this.view = new CharacterView(this.charFor(this.myId));
     this.ctx.scene.add(this.view.root);
     this.cam = new ThirdPersonCamera(this.ctx.camera, this.world);
@@ -302,7 +301,6 @@ export class Game {
     if (this.myBoat) this.exitBoat();
     const s = this.lySon.spawn;
     this.player!.teleport(s.x, s.y + 0.1, s.z);
-    this.player!.breath = BREATH_MAX;
     this.hud?.toast(msg);
   }
 
@@ -370,7 +368,7 @@ export class Game {
       this.view!.root.position.copy(p.renderPos);
       this.view!.root.rotation.y = p.yaw;
       // swim clips expect the character origin at the water surface
-      if (p.mode === "swim" && !p.diving) this.view!.root.position.y = waveHeight(p.renderPos.x, p.renderPos.z, t) - 0.05;
+      if (p.mode === "swim") this.view!.root.position.y = waveHeight(p.renderPos.x, p.renderPos.z, t) - 0.05;
       this.view!.setAnim(p.anim);
       this.view!.update(dt);
       this.cam!.update(dt, input, p.renderPos, this.myBoat ? 1.2 : 1.55);
@@ -379,7 +377,6 @@ export class Game {
       // interaction prompt
       if (input.pressed("KeyE") || input.padPressed.x) this.interact();
       this.updatePrompt();
-      this.hud!.setBreath(p.breath / BREATH_MAX);
       this.hud!.setHeading(THREE.MathUtils.radToDeg(-this.cam!.yaw));
       if (p.pos.y < -70) this.respawn("Lost at sea… washed up at An Vĩnh harbour.");
       this.remotes!.update(dt, now);
