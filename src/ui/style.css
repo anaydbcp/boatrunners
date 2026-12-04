@@ -418,3 +418,7 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
   border-radius: 99px; font-size: 13.5px; font-weight: 700; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.3); }
 .naval-sea.show { display: block; animation: toast-in .25s; }
 .naval-sea.bad { background: rgba(28, 58, 92, .9); border-color: #8fc8ff; }
+.online-hint { margin-top: 4px; font-size: 11px; opacity: 0.6; }
+.give-panel .wrap { flex-wrap: wrap; }
+.give-amount { align-items: center; margin-top: 6px; }
+.give-input { flex: 0 0 110px; width: 110px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: inherit; font: inherit; text-align: center; }

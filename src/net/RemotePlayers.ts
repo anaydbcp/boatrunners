@@ -163,6 +163,11 @@ export class RemotePlayers {
     r.exact = true;
   }
 
+  /** Where player `id` is (null if we don't have them). */
+  posOf(id: string): THREE.Vector3 | null {
+    return this.map.get(id)?.view.root.position ?? null;
+  }
+
   nameOf(id: string): string | null {
     return this.map.get(id)?.name ?? null;
   }

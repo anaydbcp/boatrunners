@@ -125,6 +125,13 @@ export class Inventory {
     return next - have;
   }
 
+  /** The server's word for the whole bag (a gift arrived): take it as it is. */
+  replace(items: Record<string, number>) {
+    for (const k of Object.keys(this.items)) delete (this.items as Record<string, number>)[k];
+    for (const [k, n] of Object.entries(items)) if (k in ITEMS && n > 0) (this.items as Record<string, number>)[k] = n;
+    this.commit();
+  }
+
   remove(id: ItemId, n = 1): boolean {
     if (this.count(id) < n) return false;
     const left = this.count(id) - n;

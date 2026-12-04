@@ -302,7 +302,10 @@ export class LocalNet implements Net {
       }
       case "fire":
       case "engage":
+      case "ev":
         return; // nobody else to tell
+      case "give":
+        return reply({ t: "gave", to: m.to, n: m.n, ok: false });
       case "chat":
         return reply({ t: "chat", from: this.player.id, name: this.player.name, text: m.text, at: Date.now() });
       case "ping":

@@ -124,7 +124,7 @@ export function asYaw(v: unknown): number | null {
   return fin(v) ? v : null;
 }
 
-const ANIMS = new Set<AnimState>(["idle", "walk", "run", "jump", "fall", "swim", "swim_idle", "sit", "paddle", "chop", "gather", "fish", "wave", "dance", "talk", "attack"]);
+const ANIMS = new Set<AnimState>(["idle", "walk", "run", "jump", "fall", "swim", "swim_idle", "sit", "paddle", "chop", "gather", "fish", "wave", "dance", "talk", "attack", "tumble"]);
 export function asAnim(v: unknown): AnimState | null {
   return typeof v === "string" && ANIMS.has(v as AnimState) ? (v as AnimState) : null;
 }

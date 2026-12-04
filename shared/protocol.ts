@@ -12,11 +12,13 @@
  * v6: launch a crafted basket boat (thúng chai).
  * v8: hull points + sinking (hull/sunk), cannon fire (fire), pirate engagements (engage, relayed to the wildlife host).
  * v9: junks (ghe bầu, thuyền chiến), shipwrights: store / insure / repair, insured ships raised after sinking.
+ * v10: "ev" relay (sea events, pranks, races: any client to everyone or one player), "give" coins to another player,
+ *      a "tumble" anim (flung through the air), ghost / kraken shot (fire pirate 7–8) from anyone.
  * v5: sleeping (sleep vote; "time" moves the world clock to morning, "sleepers" reports the count).
  */
 import type { Structure } from "./buildings";
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 /** Where the world clock jumps to when everyone sleeps (time of day, 0.25 = sunrise). */
 export const WAKE_TOD = 0.27;
@@ -115,7 +117,7 @@ export interface OnlinePlayer {
   style?: LookStyle; // hair / outfit dye / skin tone; absent = as authored
 }
 
-export type AnimState = "idle" | "walk" | "run" | "jump" | "fall" | "swim" | "swim_idle" | "sit" | "paddle" | "chop" | "gather" | "fish" | "wave" | "dance" | "talk" | "attack";
+export type AnimState = "idle" | "walk" | "run" | "jump" | "fall" | "swim" | "swim_idle" | "sit" | "paddle" | "chop" | "gather" | "fish" | "wave" | "dance" | "talk" | "attack" | "tumble";
 
 export interface WorldInfo {
   id: string;
@@ -178,6 +180,8 @@ export type ClientMsg =
   | { t: "store"; id: string } // v9: lay one of your boats up at the shipwright (out of the water)
   | { t: "insure"; id: string } // v9: insure one of your boats (premium already paid)
   | { t: "repair"; id: string } // v9: the shipwright makes her hull good (paid for)
+  | { t: "ev"; k: string; a?: number[]; s?: string; to?: string } // v10: relayed as-is to everyone else (or just `to`): k = what happened
+  | { t: "give"; to: string; n: number } // v10: hand `n` coins to player `to` (already taken out of your inventory; refunded if "gave" says not ok)
   | { t: "chat"; text: string }
   | { t: "ping"; n: number };
 
@@ -211,6 +215,9 @@ export type ServerMsg =
   | { t: "sunk"; id: string; p: Vec3; saved?: boolean } // v8: the boat went down (a rowboat is then back at its mooring, an insured ship laid up at the shipwright (v9 saved): a boat msg follows)
   | { t: "fire"; from: string; o: Vec3; v: Vec3; pirate?: number }
   | { t: "engage"; from: string; ship: number; mode: "fight" | "chase" | "off" } // to the host only
+  | { t: "ev"; from: string; k: string; a?: number[]; s?: string } // v10
+  | { t: "given"; from: string; name: string; n: number; inv: Record<string, number> } // v10: someone gave you coins (your whole inventory now)
+  | { t: "gave"; to: string; n: number; ok: boolean } // v10: your gift arrived (or not: they're offline; take the coins back)
   | { t: "members"; world: WorldSummary } // membership list changed (join/revoke/online change)
   | { t: "chat"; from: string; name: string; text: string; at: number }
   | { t: "pong"; n: number; serverTime: number }

@@ -730,7 +730,7 @@ export class WorldDO extends DurableObject<Env> {
       case "fire": {
         const o = asVec3(msg.o), v = asVec3(msg.v);
         if (!o || !v || Math.hypot(v[0], v[1], v[2]) > 120) return;
-        const pirate = Number.isInteger(msg.pirate) && (msg.pirate as number) >= 1 && (msg.pirate as number) <= 8 && a.pid === this.host() ? (msg.pirate as number) : undefined;
+        const pirate = Number.isInteger(msg.pirate) && (msg.pirate as number) >= 1 && (msg.pirate as number) <= 8 && (a.pid === this.host() || (msg.pirate as number) >= 7) ? (msg.pirate as number) : undefined;
         this.broadcastNear({ t: "fire", from: a.pid, o, v, ...(pirate ? { pirate } : {}) }, a.pid, o);
         return;
       }
@@ -740,6 +740,42 @@ export class WorldDO extends DurableObject<Env> {
         const host = this.host();
         if (!host || host === a.pid) return;
         for (const hs of this.socketsFor(host)) this.send(hs, { t: "engage", from: a.pid, ship: ship as number, mode });
+        return;
+      }
+
+      case "ev": {
+        const k = typeof msg.k === "string" && /^[a-z_]{1,16}$/.test(msg.k) ? msg.k : null;
+        if (!k) return;
+        const arr = Array.isArray(msg.a) && msg.a.length <= 16 && msg.a.every((n) => typeof n === "number" && Number.isFinite(n)) ? (msg.a as number[]) : undefined;
+        const str = msg.s === undefined ? undefined : sanitizeText(msg.s, 120) || undefined;
+        const out = { t: "ev" as const, from: a.pid, k, ...(arr ? { a: arr } : {}), ...(str ? { s: str } : {}) };
+        if (typeof msg.to === "string") {
+          if (!isValidId(msg.to)) return;
+          for (const ts of this.socketsFor(msg.to)) this.send(ts, out);
+        } else this.broadcast(out, a.pid);
+        return;
+      }
+
+      case "give": {
+        const to = typeof msg.to === "string" && isValidId(msg.to) ? msg.to : null;
+        const n = Number(msg.n);
+        if (!to || !Number.isInteger(n) || n < 1 || n > 1_000_000) return;
+        const socks = to === a.pid ? [] : this.socketsFor(to);
+        if (!socks.length) return this.send(ws, { t: "gave", to: to ?? "", n, ok: false });
+        // every open socket of theirs carries their inventory: add the coins to each, then save once
+        let inv: Record<string, number> | null = null;
+        for (const ts of socks) {
+          const ta = this.att(ts);
+          if (!ta) continue;
+          ta.inv = { ...(ta.inv ?? {}), coin: Math.min(9_999_999, (ta.inv?.coin ?? 0) + n) };
+          inv = ta.inv;
+          this.setAtt(ts, ta);
+        }
+        if (!inv) return this.send(ws, { t: "gave", to, n, ok: false });
+        const first = this.att(socks[0]);
+        if (first) this.persistSave(first);
+        for (const ts of socks) this.send(ts, { t: "given", from: a.pid, name: a.name, n, inv });
+        this.send(ws, { t: "gave", to, n, ok: true });
         return;
       }
 

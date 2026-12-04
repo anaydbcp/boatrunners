@@ -160,7 +160,8 @@ export class Hud {
         .slice()
         .sort((a, b) => Number(b.online) - Number(a.online))
         .map((m) => `<div class="member ${m.online ? "on" : "off"}"><span class="dot"></span>${esc(m.name)}${m.id === myId ? " (you)" : ""}${m.role === "owner" ? " ★" : ""}</div>`)
-        .join("");
+        .join("") +
+      (on.some((m) => m.id !== myId) ? `<div class="online-hint">G — give coins</div>` : "");
   }
 
   chat(name: string, text: string, system = false) {

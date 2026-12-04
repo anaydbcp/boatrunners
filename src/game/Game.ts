@@ -18,6 +18,7 @@ import { Boat, PADDLED } from "../boats/Boat";
 import { rowboatSpec } from "../boats/Rowboat";
 import { thungChaiSpec } from "../boats/ThungChai";
 import { junkSpec, sailboatSpec, sloopSpec, warJunkSpec } from "../boats/KitBoats";
+import { GivePanel } from "../ui/GivePanel";
 import { ShipwrightPanel, type Yard } from "../ui/ShipwrightPanel";
 import { YARDS } from "../world/yards";
 import type { BoatSpec } from "../boats/Boat";
@@ -127,6 +128,7 @@ export class Game {
   /** walking the deck of the ship I'm aboard (at the helm or riding): where, in her own frame */
   private deck: { boat: Boat; x: number; z: number } | null = null;
   private shipwright: ShipwrightPanel | null = null;
+  private givePanel: GivePanel | null = null;
   private sloopSpec!: BoatSpec;
   private looks = new Map<LookId, Promise<CharacterAsset | null>>();
   private loaded = new Map<LookId, CharacterAsset | null>();
@@ -420,6 +422,10 @@ export class Game {
       // /wave, /dance, /talk play an emote instead of chatting
       const em = /^\/(wave|dance|talk)$/i.exec(text.trim());
       if (em) return this.emote(em[1].toLowerCase() as "wave" | "dance" | "talk");
+      // /give <name> <amount>: hand someone coins
+      const gv = /^\/(?:give|pay)\s+(.+?)\s+(\d+)$/i.exec(text.trim());
+      if (gv) return this.giveByName(gv[1], Number(gv[2]));
+      if (/^\/(give|pay)\b/i.test(text.trim())) return this.hud?.chat("", "Usage: /give <name> <amount> (or press G)", true);
       s.net.send({ t: "chat", text });
     };
     this.hud.onChatClosed = () => this.input.lock();
@@ -458,6 +464,10 @@ export class Game {
       if (open) this.input.unlock();
       else this.input.lock();
     };
+    this.givePanel = new GivePanel(document.getElementById("ui")!, this.inv, {
+      others: () => this.otherPlayers(),
+      give: (to, n) => s.net.send({ t: "give", to, n }),
+    });
     this.inv.onHotbarFull = (id) => this.hud?.toast(`${ITEMS[id].icon} ${ITEMS[id].name} is in your bag: open it (Tab) and click it to put it in your hand.`);
     this.lastCoins = this.inv.count("coin");
     this.inv.onChange = () => {
@@ -1069,6 +1079,21 @@ export class Game {
       case "wkill":
         if (m.by === this.myId && this.wildlife && !this.wildlife.host) this.loot(...this.wildlife.dropsFor(m.id));
         break;
+      case "given":
+        this.inv?.replace(m.inv);
+        this.audio.coin();
+        this.hud?.toast(`🪙 ${m.name} gave you ${m.n.toLocaleString()} coin${m.n === 1 ? "" : "s"}!`);
+        this.hud?.chat("", `${m.name} gave you 🪙 ${m.n.toLocaleString()}`, true);
+        break;
+      case "gave": {
+        const who = this.otherPlayers().find((o) => o.id === m.to)?.name ?? this.remotes?.nameOf(m.to) ?? "them";
+        if (m.ok) this.hud?.toast(`🪙 You gave ${who} ${m.n.toLocaleString()} coin${m.n === 1 ? "" : "s"}.`);
+        else {
+          this.inv?.add("coin", m.n);
+          this.hud?.toast(`Couldn't give ${who} the coins (${this.session?.net.offline ? "you're playing solo" : "they've gone offline"}). They're back in your purse.`);
+        }
+        break;
+      }
       case "chat":
         this.hud?.chat(m.name, m.text);
         if (m.from !== this.myId) this.audio.ping();
@@ -1602,7 +1627,7 @@ export class Game {
       if (esc) this.settingsPanel.close();
       return;
     }
-    for (const panel of [this.craft, this.board, this.market, this.shipwright, this.buildPanel, this.journalPanel])
+    for (const panel of [this.craft, this.board, this.market, this.shipwright, this.givePanel, this.buildPanel, this.journalPanel])
       if (panel?.visible) {
         busy();
         // Esc, or the key that opened it (E at a stall, J for the journal), closes it
@@ -1627,6 +1652,7 @@ export class Game {
     if (input.pressed("KeyX")) this.emote("dance");
     if (input.pressed("KeyC")) this.emote("talk");
     if (input.pressed("KeyF")) this.eat();
+    if (input.pressed("KeyG")) this.openGive();
     if (input.pressed("KeyJ") && this.journalPanel) {
       input.unlock();
       input.suspended = true;
@@ -2173,6 +2199,39 @@ export class Game {
     this.audio.coin();
     this.hud?.toast("🏴‍☠️ You've taken the pirates' ship! She's yours: climb aboard (E) and sail her away.");
     this.quests?.flag("stole");
+  }
+
+  /** Everyone else online in this world, nearest first. */
+  private otherPlayers() {
+    const me = this.player?.pos;
+    return (this.summary?.members ?? [])
+      .filter((m) => m.online && m.id !== this.myId)
+      .map((m) => {
+        const p = this.remotes?.posOf(m.id);
+        return { id: m.id, name: m.name, dist: p && me ? Math.hypot(p.x - me.x, p.z - me.z) : null };
+      })
+      .sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9));
+  }
+
+  /** G: the give-coins panel, with the player in front of you (or the nearest) picked. */
+  private openGive() {
+    if (!this.givePanel || !this.player) return;
+    const others = this.otherPlayers();
+    if (!others.length) return this.hud?.toast(this.session?.net.offline ? "You're playing solo: there's nobody to give coins to." : "Nobody else is online to give coins to.");
+    if ((this.inv?.count("coin") ?? 0) < 1) return this.hud?.toast("Your purse is empty.");
+    this.input.unlock();
+    this.input.suspended = true;
+    this.givePanel.show(() => this.resume(), others[0].id);
+  }
+
+  private giveByName(name: string, n: number) {
+    const q = name.toLowerCase().replace(/^@/, "");
+    const others = this.otherPlayers();
+    const p = others.find((o) => o.name.toLowerCase() === q) ?? others.find((o) => o.name.toLowerCase().startsWith(q));
+    if (!p) return this.hud?.chat("", `Nobody online called "${name}".`, true);
+    if (!Number.isInteger(n) || n < 1) return this.hud?.chat("", "Give at least 1 coin.", true);
+    if (!this.inv?.remove("coin", n)) return this.hud?.chat("", `You only have 🪙 ${this.inv?.count("coin") ?? 0}.`, true);
+    this.session!.net.send({ t: "give", to: p.id, n });
   }
 
   private interact() {
