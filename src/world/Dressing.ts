@@ -85,6 +85,8 @@ export class Dressing {
   readonly nature: Nature;
   /** House doorsteps (NPC homes), by village index (0 An Vĩnh, 1 An Hải, 2 Đảo Bé). */
   readonly doors: { x: number; z: number; village: number }[] = [];
+  /** village house footprints (centre, half extents, facing) so villagers can walk around them */
+  readonly houses: { x: number; z: number; hw: number; hd: number; yaw: number }[] = [];
   /** Village square centres, same indexing. */
   readonly squares: { x: number; z: number }[] = [];
   /** Workstations in the An Vĩnh square (E to craft). */
@@ -278,6 +280,7 @@ export class Dressing {
       await this.dressYard(batch, s, m, yaw, hw, hd, rnd); // before blocking the house itself, the patch sits against it
       const doorstep = new THREE.Vector3(-hw + 1 + Math.floor(s.w / 2) * 2, 0, hd + 1.3).applyMatrix4(m);
       this.doors.push({ x: doorstep.x, z: doorstep.z, village });
+      this.houses.push({ x, z, hw, hd, yaw });
       this.blocked.push({ x, z, r: rad + 1.5 });
       placed++;
     }

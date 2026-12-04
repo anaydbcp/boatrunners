@@ -5,6 +5,7 @@ import * as THREE from "three";
 import type { Assets } from "../assets/Assets";
 import type { ItemId } from "../../shared/items";
 import { itemModel } from "./ItemModels";
+import type { ArmParts } from "../player/FirstPersonArms";
 
 type Pose = { pos: THREE.Vector3; rot: THREE.Euler };
 const P = (x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): Pose => ({ pos: new THREE.Vector3(x, y, z), rot: new THREE.Euler(rx, ry, rz) });
@@ -141,6 +142,11 @@ export class ViewModel {
   readonly camera = new THREE.PerspectiveCamera(55, 1, 0.01, 10);
   private right = new THREE.Group();
   private left = new THREE.Group();
+  private rightArm: THREE.Object3D;
+  private leftArm: THREE.Object3D;
+  /** the character's own forearms (they hinge at the wrist; see placeFore) */
+  private rightParts: ArmParts | null = null;
+  private leftParts: ArmParts | null = null;
   private rightItem: THREE.Object3D | null = null;
   private leftItem: THREE.Object3D | null = null;
   private heldId: ItemId | null = null;
@@ -160,10 +166,51 @@ export class ViewModel {
   constructor(private assets: Assets) {
     const skin = new THREE.MeshStandardMaterial({ color: 0xd9a47c, roughness: 0.8 });
     const sleeve = new THREE.MeshStandardMaterial({ color: 0x6b5a45, roughness: 0.9 });
-    this.right.add(arm(skin, sleeve));
-    this.left.add(arm(skin, sleeve));
+    this.rightArm = arm(skin, sleeve);
+    this.leftArm = arm(skin, sleeve);
+    this.right.add(this.rightArm);
+    this.left.add(this.leftArm);
     this.scene.add(this.right, this.left, this.hemi, this.key);
     this.key.position.set(0.5, 1, 0.6);
+  }
+
+  /** Use your character's own arms (baked from its model) instead of the stand-in ones. */
+  setArms(right: ArmParts | null, left: ArmParts | null) {
+    const use = (parts: ArmParts | null, group: THREE.Group, old: THREE.Object3D, prev: ArmParts | null) => {
+      if (!parts) return old;
+      old.removeFromParent();
+      prev?.mesh.removeFromParent();
+      prev?.fore.removeFromParent();
+      // the hand bone rides with the held item; the forearm bone is posed every frame (placeFore)
+      group.add(parts.hand);
+      parts.fore.matrixAutoUpdate = false;
+      this.scene.add(parts.mesh, parts.fore);
+      return parts.hand;
+    };
+    this.rightArm = use(right, this.right, this.rightArm, this.rightParts);
+    if (right) this.rightParts = right;
+    this.leftArm = use(left, this.left, this.leftArm, this.leftParts);
+    if (left) this.leftParts = left;
+  }
+
+  /**
+   * The forearm follows the hand to the wrist, then angles back toward an elbow below and outside the view, so the
+   * arm bends at the wrist (and, out of sight, the elbow) instead of swinging rigidly with the tool.
+   */
+  private placeFore(parts: ArmParts | null, hand: THREE.Group, side: 1 | -1) {
+    if (!parts) return;
+    hand.updateMatrix();
+    const wrist = parts.wrist.clone().applyMatrix4(hand.matrix);
+    const cur = parts.axis.clone().applyQuaternion(hand.quaternion);
+    const elbow = new THREE.Vector3(wrist.x * 0.6 + 0.2 * side, -0.62, 0.06);
+    const want = cur.clone().lerp(elbow.sub(wrist).normalize(), 0.75).normalize();
+    // forearm bone: rotate (grip-space) points about the wrist, then carry the wrist to where the hand put it
+    const rot = new THREE.Quaternion().setFromUnitVectors(cur, want).multiply(hand.quaternion);
+    parts.fore.matrix
+      .makeTranslation(wrist)
+      .multiply(new THREE.Matrix4().makeRotationFromQuaternion(rot))
+      .multiply(new THREE.Matrix4().makeTranslation(parts.wrist.clone().negate()));
+    parts.mesh.visible = hand.visible;
   }
 
   /** The player owns a compass: it comes out in the left hand alongside a raised map. */
@@ -181,6 +228,7 @@ export class ViewModel {
     this.loading = null;
     if (this.rightItem) this.rightItem.removeFromParent();
     this.rightItem = obj;
+    if (id !== this.heldId) this.equipT = 0;
     this.heldId = id;
     this.raised = false;
     this.raiseT = 0;
@@ -195,6 +243,8 @@ export class ViewModel {
    * @param speed horizontal speed (walk bob), @param swing 0..1 attack/chop progress, @param camYaw for the needle
    */
   private lastSwing = 0;
+  /** 0 → 1 as a newly picked item comes up into view */
+  private equipT = 1;
   private alt = false;
   private shake = 0;
   /** called the moment a blow lands (for a camera kick) */
@@ -238,8 +288,17 @@ export class ViewModel {
       this.shake = Math.max(0, this.shake - dt * 9);
       this.right.position.add(new THREE.Vector3((Math.random() - 0.5) * 0.012 * this.shake, (Math.random() - 0.5) * 0.012 * this.shake, 0));
     }
+    // switching items: the hand dips out of view and comes back up with the new one
+    if (this.equipT < 1) {
+      this.equipT = Math.min(1, this.equipT + dt * 4.5);
+      const e = 1 - this.equipT * this.equipT * (3 - 2 * this.equipT);
+      this.right.position.y -= e * 0.28;
+      this.right.position.z += e * 0.06;
+      q.premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-e * 0.7, 0, 0)));
+    }
     this.right.quaternion.copy(q);
     this.right.visible = !!id || swing > 0;
+    this.placeFore(this.rightParts, this.right, 1);
     // a lowered map is folded small at your side; it opens out as you raise it
     if (this.rightItem) this.rightItem.scale.setScalar(id === "map" ? 0.3 + 0.7 * k : 1);
 
@@ -261,6 +320,7 @@ export class ViewModel {
       this.left.rotation.set(-0.2, 0, 0);
     }
     this.left.visible = mapUp;
+    this.placeFore(this.leftParts, this.left, -1);
 
     // the map sheet shows the live map
     if (id === "map" && this.rightItem) {

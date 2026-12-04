@@ -36,6 +36,11 @@ interface Npc {
   pos: THREE.Vector3;
   yaw: number;
   target: THREE.Vector3 | null;
+  /** waypoints still to walk after `target` (trips between houses go via the square) */
+  via: THREE.Vector3[];
+  /** stuck check: where it was a moment ago */
+  stuckAt: THREE.Vector3;
+  stuckT: number;
   wait: number;
   talk: boolean;
   view: CharacterView;
@@ -93,7 +98,7 @@ export class Npcs {
         this.scene.add(view.root);
         const start = this.spots[v][Math.floor(rnd() * this.spots[v].length)].clone();
         const r = mulberry32(n * 977);
-        this.list.push({ name, village: v, home: new THREE.Vector3(home.x, 0, home.z), pos: start, yaw: r() * 6, target: null, wait: r() * 4, talk: false, view, label, rnd: r, away: false });
+        this.list.push({ name, village: v, home: new THREE.Vector3(home.x, 0, home.z), pos: start, yaw: r() * 6, target: null, via: [], stuckAt: start.clone(), stuckT: 0, wait: r() * 4, talk: false, view, label, rnd: r, away: false });
       }
     }
   }
@@ -115,7 +120,7 @@ export class Npcs {
     view.root.add(label);
     this.scene.add(view.root);
     const ownSpots = [door.clone(), ...[0, 1, 2, 3].map((i) => new THREE.Vector3(door.x + Math.cos(i * 1.7) * 5, 0, door.z + Math.sin(i * 1.7) * 5))];
-    this.list.push({ name, village: 0, ownSpots, homeId, home: door.clone(), pos: door.clone(), yaw: 0, target: null, wait: 2, talk: false, view, label, rnd, away: false });
+    this.list.push({ name, village: 0, ownSpots, homeId, home: door.clone(), pos: door.clone(), yaw: 0, target: null, via: [], stuckAt: door.clone(), stuckT: 0, wait: 2, talk: false, view, label, rnd, away: false });
   }
 
   removeResident(homeId: string) {
@@ -144,6 +149,7 @@ export class Npcs {
   /** Face the player and say something useful. */
   greet(n: Npc, p: THREE.Vector3): string {
     n.target = null;
+    n.via = [];
     n.wait = 4;
     n.yaw = Math.atan2(-(p.x - n.pos.x), -(p.z - n.pos.z));
     return `${n.name}: “${LINES[Math.floor(n.rnd() * LINES.length)]}”`;
@@ -153,7 +159,8 @@ export class Npcs {
     for (const n of this.list) {
       const far = Math.hypot(n.pos.x - player.x, n.pos.z - player.z) > 160;
       n.view.root.visible = !far && !n.away;
-      n.label.visible = labels && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 14; // (CSS2DRenderer owns style.display)
+      // a name only shows up close, when you could talk to them (CSS2DRenderer owns style.display)
+      n.label.visible = labels && !n.away && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 3.2;
       if (far) continue;
       const goHome = night > 0.6;
       if (n.away) {
@@ -167,7 +174,8 @@ export class Npcs {
         const d = Math.hypot(dx, dz);
         // politely stop for the player
         const blocked = Math.hypot(player.x - n.pos.x, player.z - n.pos.z) < 1.1;
-        if (d < 0.4) {
+        if (d < 0.4 && n.via.length) n.target = n.via.shift()!;
+        else if (d < 0.4) {
           n.target = null;
           if (goHome && n.pos.distanceTo(this.tmp.set(n.home.x, n.pos.y, n.home.z)) < 1) n.away = true;
           n.wait = 3 + n.rnd() * 8;
@@ -176,6 +184,18 @@ export class Npcs {
           const step = Math.min(d, speed * dt);
           n.pos.x += (dx / d) * step;
           n.pos.z += (dz / d) * step;
+          this.collide(n.pos);
+          // wedged against something for a while: give up on this trip
+          n.stuckT += dt;
+          if (n.stuckT > 3) {
+            if (n.pos.distanceTo(n.stuckAt) < 0.6) {
+              n.target = null;
+              n.via = [];
+              n.wait = 1;
+            }
+            n.stuckT = 0;
+            n.stuckAt.copy(n.pos);
+          }
           const want = Math.atan2(-dx, -dz);
           let dy = want - n.yaw;
           dy = Math.atan2(Math.sin(dy), Math.cos(dy));
@@ -188,13 +208,15 @@ export class Npcs {
         n.talk = this.list.some((o) => o !== n && !o.away && !o.target && Math.hypot(o.pos.x - n.pos.x, o.pos.z - n.pos.z) < 2.6);
         anim = n.talk ? "talk" : "idle";
         if (n.wait <= 0) {
-          if (goHome) n.target = n.home.clone();
+          let dest: THREE.Vector3;
+          if (goHome) dest = n.home.clone();
           else {
             const s = n.ownSpots ?? this.spots[n.village];
-            n.target = s[Math.floor(n.rnd() * s.length)].clone();
-            n.target.x += (n.rnd() - 0.5) * 1.5;
-            n.target.z += (n.rnd() - 0.5) * 1.5;
+            dest = s[Math.floor(n.rnd() * s.length)].clone();
+            dest.x += (n.rnd() - 0.5) * 1.5;
+            dest.z += (n.rnd() - 0.5) * 1.5;
           }
+          this.route(n, dest);
         }
       }
       n.pos.y = this.terrain.heightAt(n.pos.x, n.pos.z);
@@ -202,6 +224,49 @@ export class Npcs {
       n.view.root.rotation.y = n.yaw;
       n.view.setAnim(anim, anim === "walk" ? speed : undefined);
       n.view.update(dt);
+    }
+  }
+
+  /**
+   * Walk to `dest`. Houses face the square, so going from one doorstep to another straight would cut through
+   * them: go out to the square's edge, across, and back out instead.
+   */
+  private route(n: Npc, dest: THREE.Vector3) {
+    n.via = [];
+    n.stuckT = 0;
+    n.stuckAt.copy(n.pos);
+    const sq = !n.ownSpots ? this.dressing.squares[n.village] : null;
+    if (sq) {
+      const edge = (p: THREE.Vector3) => {
+        const dx = p.x - sq.x, dz = p.z - sq.z, d = Math.hypot(dx, dz) || 1;
+        return new THREE.Vector3(sq.x + (dx / d) * 5, 0, sq.z + (dz / d) * 5);
+      };
+      const out = Math.hypot(n.pos.x - sq.x, n.pos.z - sq.z) > 7, to = Math.hypot(dest.x - sq.x, dest.z - sq.z) > 7;
+      if (out && to) {
+        n.target = edge(n.pos);
+        n.via = [edge(dest), dest];
+        return;
+      }
+    }
+    n.target = dest;
+  }
+
+  /** Keep a villager out of house footprints (slide along the walls). */
+  private collide(p: THREE.Vector3) {
+    for (const h of this.dressing.houses) {
+      const dx = p.x - h.x, dz = p.z - h.z;
+      if (dx * dx + dz * dz > 100) continue;
+      // into the house's frame (yaw about +y)
+      const c = Math.cos(h.yaw), s = Math.sin(h.yaw);
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      const ex = h.hw + 0.35, ez = h.hd + 0.35;
+      if (Math.abs(lx) >= ex || Math.abs(lz) >= ez) continue;
+      // push out through the nearest wall
+      let ox = lx, oz = lz;
+      if (ex - Math.abs(lx) < ez - Math.abs(lz)) ox = Math.sign(lx || 1) * ex;
+      else oz = Math.sign(lz || 1) * ez;
+      p.x = h.x + ox * c + oz * s;
+      p.z = h.z - ox * s + oz * c;
     }
   }
 

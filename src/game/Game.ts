@@ -47,6 +47,7 @@ import { Lanterns } from "../world/Lanterns";
 import { Fleet } from "../world/Fleet";
 import { raidAt, type Raid } from "./Raids";
 import { ViewModel } from "./ViewModel";
+import { bakeArm } from "../player/FirstPersonArms";
 import { iconHtml, itemModel, renderIcons } from "./ItemModels";
 import { HarvestFx } from "./HarvestFx";
 
@@ -184,6 +185,7 @@ export class Game {
     const h = this.inv?.held;
     this.swingDur = h === "axe" || h === "pickaxe" || h === "hammer" ? 0.62 : h === "spear" ? 0.5 : h === "sword" ? 0.42 : 0.5;
     this.swinging = this.swingDur;
+    if (this.view) this.view.swingDuration = this.swingDur;
   }
   private stepDist = 0;
   private emoting: { anim: "wave" | "dance" | "talk"; until: number } | null = null;
@@ -439,6 +441,7 @@ export class Game {
     const mine = this.charFor(this.myId, this.myLook);
     this.view = new CharacterView(mine.asset, loadStyle());
     this.viewExact = mine.exact;
+    this.refreshArms(mine.asset);
     this.ctx.scene.add(this.view.root);
     this.cam = new ThirdPersonCamera(this.ctx.camera, this.world);
     this.cam.occlusion = (from, dir, maxDist) => this.cameraOcclusion(from, dir, maxDist);
@@ -1151,6 +1154,7 @@ export class Game {
           this.view = new CharacterView(c.asset, loadStyle());
           this.ctx.scene.add(this.view.root);
           this.viewExact = true;
+          this.refreshArms(c.asset);
         }
       }
       this.view!.root.position.copy(p.renderPos);
@@ -1305,6 +1309,12 @@ export class Game {
       if (d < 120) out.push({ x: p.x + Math.sin(yaw) * cz, z: p.z + Math.cos(yaw) * cz, yaw, rx: m.rx, rz: m.rz, top: p.y + m.y + 0.45, pow: m.pow, d });
     }
     return out.sort((a, b) => a.d - b.d);
+  }
+
+  /** First-person arms: cut from your own character model (sleeves + skin tone). */
+  private refreshArms(asset: CharacterAsset | null) {
+    const style = loadStyle();
+    this.vm?.setArms(bakeArm(asset, style, "r"), bakeArm(asset, style, "l"));
   }
 
   /** Is any menu, panel, chat or the bag open (i.e. the mouse belongs to the UI)? */

@@ -36,6 +36,7 @@ class Remote {
     charAsset: CharacterAsset | null,
   ) {
     this.view = new CharacterView(charAsset, style);
+    this.view.addOutline(); // real players glow a little, villagers don't
     const el = document.createElement("div");
     el.className = "nameplate";
     el.textContent = name;
@@ -120,7 +121,7 @@ export class RemotePlayers {
         }
       }
       r.track(r.view.root.position, dt);
-      r.view.setAnim(r.anim, r.anim === "walk" || r.anim === "run" ? r.speed : undefined);
+      r.view.setAnim(r.anim, r.anim === "walk" || r.anim === "run" || r.anim === "attack" ? r.speed : undefined);
       // paddling: which side they stroke on follows how their boat is turning
       if (boat && boat.driver === r.id && PADDLED.has(boat.spec.kind) && r.anim === "paddle") {
         const yaw = boat.yaw;
@@ -139,6 +140,7 @@ export class RemotePlayers {
     if (!c.exact) return;
     const old = r.view;
     r.view = new CharacterView(c.asset, r.style);
+    r.view.addOutline();
     r.view.root.position.copy(old.root.position);
     r.view.root.rotation.copy(old.root.rotation);
     r.view.root.add(r.label);

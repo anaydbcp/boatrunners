@@ -89,6 +89,38 @@ export class CharacterView {
     });
   }
 
+  /**
+   * A soft gold outline (an inverted hull: each skinned mesh drawn again, back faces only, pushed out along its
+   * normals), so other players stand out from the villagers.
+   */
+  addOutline(color = 0xffd98a, width = 0.016) {
+    const meshes: THREE.SkinnedMesh[] = [];
+    this.root.traverse((o) => {
+      const m = o as THREE.SkinnedMesh;
+      if (m.isSkinnedMesh && !m.userData.outline) meshes.push(m);
+    });
+    for (const m of meshes) {
+      const scale = m.getWorldScale(new THREE.Vector3()).x / (this.root.getWorldScale(new THREE.Vector3()).x || 1) || 1;
+      const mat = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide, transparent: true, opacity: 0.85, depthWrite: false });
+      mat.onBeforeCompile = (sh) => {
+        sh.vertexShader = sh.vertexShader.replace(
+          "#include <skinning_vertex>",
+          `#include <skinning_vertex>\n  transformed += normalize(objectNormal) * ${(width / scale).toFixed(5)};`,
+        );
+      };
+      const o = new THREE.SkinnedMesh(m.geometry, mat);
+      o.userData.outline = true;
+      o.bind(m.skeleton, m.bindMatrix);
+      o.position.copy(m.position);
+      o.quaternion.copy(m.quaternion);
+      o.scale.copy(m.scale);
+      o.frustumCulled = false;
+      o.castShadow = false;
+      o.renderOrder = -1;
+      m.parent!.add(o);
+    }
+  }
+
   private static FALLBACK: Record<string, string[]> = {
     idle: ["idle"],
     // the game's walk speed (4.2 m/s) is a jog; Shift-sprint uses the sprint clip
@@ -138,6 +170,11 @@ export class CharacterView {
   setAnim(a: AnimState, speed?: number) {
     const prev = this.anim;
     this.anim = a;
+    // a swing of a tool or weapon is an upper-body move: the legs keep walking / standing underneath it
+    if (a === "attack") {
+      if (prev !== "attack") this.swing();
+      a = (speed ?? 0) > 0.5 ? "walk" : "idle";
+    }
     if ((prev === "fall" || prev === "jump") && (a === "idle" || a === "walk") && (speed ?? 0) < 3 && this.actions.land) {
       this.landTimer = 0.32;
       this.play("land", 0.08);
@@ -147,7 +184,11 @@ export class CharacterView {
     this.landTimer = 0;
     if (speed !== undefined && (a === "walk" || a === "run")) {
       // clip reference speeds (m/s) for the Universal Animation Library walk / jog / sprint loops
-      const [clip, ref, lo, hi] = speed < 2.4 ? ["stroll", 1.5, 0.6, 1.5] : speed < 5.6 ? ["walk", 3.9, 0.75, 1.35] : ["run", 6.6, 0.85, 1.3];
+      // with a little hysteresis, so a speed hovering at a threshold doesn't flick between gaits every frame
+      const cur = this.current, h = 0.35;
+      const t1 = 2.4 + (cur === "walk" ? h : cur === "run" ? -h : 0);
+      const t2 = 5.6 + (cur === "run" ? h : cur === "sprint" ? -h : 0);
+      const [clip, ref, lo, hi] = speed < t1 ? ["stroll", 1.5, 0.6, 1.5] : speed < t2 ? ["walk", 3.9, 0.75, 1.35] : ["run", 6.6, 0.85, 1.3];
       this.play(clip as string, 0.25);
       const act = this.current ? this.actions[this.current] : null;
       if (act) act.timeScale = THREE.MathUtils.clamp(speed / (ref as number), lo as number, hi as number);
@@ -178,8 +219,47 @@ export class CharacterView {
     this.paddle.update(dt, input.throttle, input.turn);
   }
 
+  /** how long one swing lasts (s); the game sets it per tool, remote players use the default */
+  swingDuration = 0.55;
+  private upper: THREE.AnimationAction | null | undefined;
+  private swingLeft = 0;
+  private swingFading = false;
+
+  /**
+   * One swing: the clip's tracks from the spine up (so it never fights the legs), restarted each time, stretched to
+   * the swing's length, and blended in at a heavy weight so it all but replaces the arms' locomotion pose.
+   */
+  swing() {
+    if (this.upper === undefined) {
+      const src = this.actions.chop?.getClip();
+      if (!src || !this.mixer) this.upper = null;
+      else {
+        const legs = /^(root|pelvis|thigh|calf|foot|ball)/;
+        const clip = new THREE.AnimationClip("swing_upper", src.duration, src.tracks.filter((t) => !legs.test(t.name.split(".")[0])));
+        this.upper = this.mixer.clipAction(clip);
+        this.upper.setLoop(THREE.LoopOnce, 1);
+      }
+    }
+    const a = this.upper;
+    if (!a) return;
+    a.reset();
+    a.timeScale = a.getClip().duration / Math.max(0.2, this.swingDuration);
+    a.setEffectiveWeight(20);
+    a.fadeIn(0.06);
+    a.play();
+    this.swingLeft = this.swingDuration;
+    this.swingFading = false;
+  }
+
   update(dt: number) {
     if (this.landTimer > 0) this.landTimer -= dt;
+    if (this.swingLeft > 0) {
+      this.swingLeft -= dt;
+      if (this.swingLeft < 0.1 && !this.swingFading && this.upper) {
+        this.upper.fadeOut(0.1);
+        this.swingFading = true;
+      }
+    }
     this.mixer?.update(dt);
   }
 
