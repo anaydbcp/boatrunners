@@ -11,10 +11,11 @@ const P = (x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): Pose => ({ 
 
 /** Right hand poses: lowered (carrying) and raised (in use). */
 const HOLD: Partial<Record<ItemId, { down: Pose; up?: Pose }>> = {
-  sword: { down: P(0.24, -0.2, -0.46, -0.75, 0.2, -0.3) },
-  axe: { down: P(0.24, -0.2, -0.44, -0.85, 0.25, -0.3) },
-  pickaxe: { down: P(0.24, -0.2, -0.44, -0.85, 0.25, -0.3) },
-  hammer: { down: P(0.23, -0.19, -0.42, -0.7, 0.25, -0.25) },
+  // (item +y leans forward and in toward the centre, so the blade / head stays in view)
+  sword: { down: P(0.25, -0.2, -0.44, -0.8, 0, 0.42) },
+  axe: { down: P(0.26, -0.2, -0.42, -0.88, 0, 0.47) },
+  pickaxe: { down: P(0.26, -0.2, -0.42, -0.88, 0, 0.47) },
+  hammer: { down: P(0.25, -0.19, -0.42, -0.85, 0, 0.42) },
   sickle: { down: P(0.23, -0.19, -0.42, -0.5, 0.4, -0.2) },
   spear: { down: P(0.26, -0.22, -0.4, -1.2, 0, -0.05) },
   fishing_rod: { down: P(0.22, -0.2, -0.36, -1.0, 0, -0.12) },
@@ -25,6 +26,93 @@ const HOLD: Partial<Record<ItemId, { down: Pose; up?: Pose }>> = {
   compass: { down: P(0.2, -0.19, -0.42, 0.25, 0, 0), up: P(0.02, -0.11, -0.3, 0.95, 0, 0) },
   basket_boat: { down: P(0.24, -0.22, -0.5, 0.3, 0.4, 0) },
 };
+/**
+ * Keyframed first-person moves: [t, x, y, z, rx, ry, rz] offsets added to the hand's pose (camera space, metres /
+ * radians). Each segment eases in and out, so the short segments (the strikes) read as fast, heavy blows.
+ */
+type Key = [number, number, number, number, number, number, number];
+const MOVES: Record<string, { keys: Key[]; impact?: number }> = {
+  // axe / pickaxe / hammer: haul it back over the shoulder, then drive it down and through
+  chop: {
+    keys: [
+      [0, 0, 0, 0, 0, 0, 0],
+      [0.34, 0.03, 0.03, 0.04, 0.28, 0, -0.2],
+      [0.42, 0.035, 0.035, 0.045, 0.32, 0, -0.24],
+      [0.56, -0.07, -0.05, -0.08, -0.6, 0, 0.12],
+      [0.68, -0.065, -0.045, -0.075, -0.55, 0, 0.1],
+      [1, 0, 0, 0, 0, 0, 0],
+    ],
+    impact: 0.56,
+  },
+  // sword: a diagonal slash from high right to low left (mirrored every other swing)
+  slash: {
+    keys: [
+      [0, 0, 0, 0, 0, 0, 0],
+      [0.28, 0.05, 0.05, 0.03, 0.3, -0.25, -0.65],
+      [0.36, 0.055, 0.055, 0.03, 0.32, -0.27, -0.7],
+      [0.55, -0.13, -0.05, -0.07, -0.45, 0.3, 0.55],
+      [0.66, -0.12, -0.045, -0.065, -0.42, 0.28, 0.52],
+      [1, 0, 0, 0, 0, 0, 0],
+    ],
+    impact: 0.5,
+  },
+  // spear: draw back, then lunge
+  thrust: {
+    keys: [
+      [0, 0, 0, 0, 0, 0, 0],
+      [0.32, 0.02, 0.02, 0.16, 0.12, 0, 0],
+      [0.47, -0.02, 0.03, -0.34, -0.08, 0, 0],
+      [0.6, -0.02, 0.03, -0.32, -0.08, 0, 0],
+      [1, 0, 0, 0, 0, 0, 0],
+    ],
+    impact: 0.47,
+  },
+  // sickle: a low sweep through the rice
+  sweep: {
+    keys: [
+      [0, 0, 0, 0, 0, 0, 0],
+      [0.3, 0.14, -0.02, 0.04, -0.2, 1.0, 0.35],
+      [0.58, -0.28, -0.08, -0.08, -0.35, -1.0, -0.4],
+      [1, 0, 0, 0, 0, 0, 0],
+    ],
+  },
+  // rod: flick it back, then cast forward
+  cast: {
+    keys: [
+      [0, 0, 0, 0, 0, 0, 0],
+      [0.35, 0, 0.1, 0.1, 0.75, 0, 0],
+      [0.55, 0, 0.02, -0.12, -0.55, 0, 0],
+      [1, 0, 0, 0, 0, 0, 0],
+    ],
+  },
+  // bare hand: reach down, grab, pull it back
+  grab: {
+    keys: [
+      [0, 0, 0, 0, 0, 0, 0],
+      [0.38, -0.12, -0.14, -0.16, -0.7, 0.3, 0.2],
+      [0.55, -0.12, -0.16, -0.16, -0.8, 0.3, 0.2],
+      [0.75, 0.02, -0.04, 0.04, 0.15, 0, 0],
+      [1, 0, 0, 0, 0, 0, 0],
+    ],
+  },
+};
+function moveFor(id: ItemId | null, hand: boolean): string {
+  if (hand || !id) return "grab";
+  if (id === "sword") return "slash";
+  if (id === "spear") return "thrust";
+  if (id === "sickle") return "sweep";
+  if (id === "fishing_rod" || id === "bamboo_rod") return "cast";
+  return "chop";
+}
+const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+function sample(keys: Key[], t: number): Key {
+  let i = 1;
+  while (i < keys.length - 1 && keys[i][0] < t) i++;
+  const a = keys[i - 1], b = keys[i];
+  const k = ease(Math.min(1, Math.max(0, (t - a[0]) / Math.max(1e-6, b[0] - a[0]))));
+  return a.map((v, j) => v + (b[j] - v) * k) as Key;
+}
+
 const DEFAULT_HOLD: { down: Pose; up?: Pose } = { down: P(0.24, -0.3, -0.4, -0.3, 0.3, 0) };
 
 function arm(skin: THREE.Material, sleeve: THREE.Material) {
@@ -105,7 +193,13 @@ export class ViewModel {
   /**
    * @param speed horizontal speed (walk bob), @param swing 0..1 attack/chop progress, @param camYaw for the needle
    */
-  update(dt: number, aspect: number, speed: number, swing: number, camYaw: number, light: number, t: number) {
+  private lastSwing = 0;
+  private alt = false;
+  private shake = 0;
+  /** called the moment a blow lands (for a camera kick) */
+  onImpact: (move: string) => void = () => {};
+
+  update(dt: number, aspect: number, speed: number, swing: number, camYaw: number, light: number, t: number, hand = false) {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.hemi.intensity = 0.5 + 1.3 * light;
@@ -124,9 +218,24 @@ export class ViewModel {
     this.right.position.lerpVectors(down.pos, up.pos, k).add(new THREE.Vector3(bobX, -bobY, 0));
     const q = new THREE.Quaternion().setFromEuler(down.rot).slerp(new THREE.Quaternion().setFromEuler(up.rot), k);
     if (swing > 0) {
-      const s = Math.sin(swing * Math.PI);
-      q.premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.1 * s, 0.25 * s, 0.3 * s)));
-      this.right.position.add(new THREE.Vector3(-0.08 * s, 0.06 * s, -0.08 * s));
+      // a new swing: pick the move (the sword alternates sides)
+      if (swing < this.lastSwing) this.alt = !this.alt;
+      const name = moveFor(id, hand);
+      const mv = MOVES[name];
+      const [, x, y, z, rx, ry, rz] = sample(mv.keys, swing);
+      const m = name === "slash" && this.alt ? -1 : 1;
+      q.premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry * m, rz * m)));
+      this.right.position.add(new THREE.Vector3(x * m, y, z));
+      // the blow lands: a jolt through the arm (and the camera, via onImpact)
+      if (mv.impact !== undefined && this.lastSwing < mv.impact && swing >= mv.impact) {
+        this.shake = 1;
+        this.onImpact(name);
+      }
+    }
+    this.lastSwing = swing > 0 ? swing : 0;
+    if (this.shake > 0) {
+      this.shake = Math.max(0, this.shake - dt * 9);
+      this.right.position.add(new THREE.Vector3((Math.random() - 0.5) * 0.012 * this.shake, (Math.random() - 0.5) * 0.012 * this.shake, 0));
     }
     this.right.quaternion.copy(q);
     this.right.visible = !!id || swing > 0;

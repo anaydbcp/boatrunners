@@ -16,6 +16,7 @@ import { CharacterView } from "../player/CharacterView";
 import { Boat } from "../boats/Boat";
 import { rowboatSpec } from "../boats/Rowboat";
 import { thungChaiSpec } from "../boats/ThungChai";
+import { sailboatSpec, sloopSpec } from "../boats/KitBoats";
 import type { BoatSpec } from "../boats/Boat";
 import type { Net, WelcomeMsg } from "../net/NetClient";
 import { RemotePlayers } from "../net/RemotePlayers";
@@ -111,6 +112,8 @@ export class Game {
   lySon!: DressingInfo;
   private boatSpec!: BoatSpec;
   private basketSpec!: BoatSpec;
+  private sailSpec!: BoatSpec;
+  private sloopSpec!: BoatSpec;
   private looks = new Map<LookId, Promise<CharacterAsset | null>>();
   private loaded = new Map<LookId, CharacterAsset | null>();
   private myLook: LookId = "villager_m";
@@ -175,6 +178,13 @@ export class Game {
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
   private ferrying = false;
   private swinging = 0;
+  private swingDur = 0.45;
+  /** Start a swing of whatever's in hand (each tool has its own pace). */
+  private startSwing() {
+    const h = this.inv?.held;
+    this.swingDur = h === "axe" || h === "pickaxe" || h === "hammer" ? 0.62 : h === "spear" ? 0.5 : h === "sword" ? 0.42 : 0.5;
+    this.swinging = this.swingDur;
+  }
   private stepDist = 0;
   private emoting: { anim: "wave" | "dance" | "talk"; until: number } | null = null;
   private oarTimer = 0;
@@ -283,6 +293,10 @@ export class Game {
     this.structures = new Structures(this.ctx.scene, this.world, this.assets, this.physics);
     this.junks = new Junks(this.ctx.scene); // sea traffic (also sails past the title screen)
     this.vm = new ViewModel(this.assets);
+    // a blow that lands kicks the view a little
+    this.vm.onImpact = (move) => {
+      if (this.cam) this.cam.pitch -= move === "chop" ? 0.018 : 0.01;
+    };
     this.fx = new HarvestFx(this.ctx.scene, this.assets);
     CharacterView.itemLoader = (id) => itemModel(this.assets, id as ItemId);
     void renderIcons(this.assets).then(() => {
@@ -300,6 +314,9 @@ export class Game {
     const rowboat = await rowboatP;
     this.boatSpec = rowboatSpec(rowboat);
     this.basketSpec = thungChaiSpec();
+    const [sb, sl] = await Promise.all([this.assets.instance("pirate/sail_boat.glb"), this.assets.instance("pirate/sail_ship.glb")]);
+    this.sailSpec = sailboatSpec(sb);
+    this.sloopSpec = sloopSpec(sl);
     // audio may only start after a user gesture
     window.addEventListener("pointerdown", () => this.audio.start());
     window.addEventListener("keydown", () => this.audio.start());
@@ -571,15 +588,15 @@ export class Game {
     this.audio.rustle();
   }
 
-  private launchBasket(t: number) {
+  private launchBasket(t: number, kind: "thung_chai" | "sailboat" = "thung_chai") {
     const p = this.player!.pos;
     const yaw = this.cam!.yaw;
     for (const d of [2.5, 3.5, 4.5, 6, 8, 10]) {
       const x = p.x - Math.sin(yaw) * d, z = p.z - Math.cos(yaw) * d;
       if (waveHeight(x, z, t, 1) - this.world.heightAt(x, z) > 0.35) {
-        this.session!.net.send({ t: "launch", x, z, yaw: yaw + Math.PI });
+        this.session!.net.send({ t: "launch", x, z, yaw: yaw + Math.PI, kind });
         this.audio.splash();
-        return this.hud?.toast("🧺 You set your thúng chai in the water. E to climb in. (It spins: paddle with W, steer with A/D.)");
+        return this.hud?.toast(kind === "sailboat" ? "⛵ You launch your sailboat. E to climb aboard; Shift for a gust." : "🧺 You set your thúng chai in the water. E to climb in. (It spins: paddle with W, steer with A/D.)");
       }
     }
     this.hud?.toast("Face the water from its edge to launch your basket boat.");
@@ -743,7 +760,8 @@ export class Game {
     let boat = this.boats.get(b.id);
     const now = this.session?.net.now() ?? Date.now();
     if (!boat) {
-      boat = new Boat(b, b.kind === "thung_chai" ? this.basketSpec : this.boatSpec, this.physics, this.world);
+      const spec = b.kind === "thung_chai" ? this.basketSpec : b.kind === "sailboat" ? this.sailSpec : b.kind === "sloop" ? this.sloopSpec : this.boatSpec;
+      boat = new Boat(b, spec, this.physics, this.world);
       this.boats.set(b.id, boat);
       this.ctx.scene.add(boat.group);
     }
@@ -1145,7 +1163,7 @@ export class Game {
       void vm.setCompassOwned((this.inv?.count("compass") ?? 0) > 0);
       if (vm.raised && !RAISABLE.has(held as ItemId)) vm.raised = false;
       if (RAISABLE.has(held as ItemId) && !input.suspended && input.pressed("Mouse2")) this.toggleRaise();
-      if (held === "basket_boat" && !seated && input.pressed("Mouse2")) this.launchBasket(t);
+      if ((held === "basket_boat" || held === "sailboat") && !seated && input.pressed("Mouse2")) this.launchBasket(t, held === "sailboat" ? "sailboat" : "thung_chai");
       if (held === "map" && vm.raised) {
         if (input.pressed("Mouse0")) this.mapView?.toggleChart();
         if ((this.mapTimer -= dt) <= 0) {
@@ -1176,7 +1194,7 @@ export class Game {
       if ((held === "axe" || held === "pickaxe") && !input.suspended && input.pressed("Mouse0")) {
         const res = this.nearestGatherable();
         if (res && GATHER[res.kind].needs === held && Date.now() >= (this.regrow.get(res.id) ?? 0)) this.gatherHit(res);
-        else this.swinging = 0.45;
+        else this.startSwing();
       }
       this.updateSounds(dt, p);
       this.npcs?.update(dt, p.pos, this.sky.night);
@@ -1243,8 +1261,9 @@ export class Game {
       const fp = this.cam?.mode === "first";
       const rowing = !!this.myBoat && this.myBoat.driver === this.myId;
       this.vm.visible = fp && !this.zoomed && !this.input.suspended && (!rowing || this.vm.raised) && !this.myRide;
-      const swing = this.swinging > 0 ? 1 - this.swinging / 0.45 : this.gathering ? 1 - Math.max(0, this.gathering.until - performance.now()) / (this.gathering.anim === "chop" ? 900 : 600) : 0;
-      this.vm.update(dt, this.ctx.camera.aspect, this.player.speed, swing, this.cam!.yaw, 1 - this.sky.night * 0.7, t);
+      const swing = this.swinging > 0 ? 1 - this.swinging / this.swingDur : this.gathering ? 1 - Math.max(0, this.gathering.until - performance.now()) / (this.gathering.anim === "chop" ? 900 : 600) : 0;
+      const hand = !!this.gathering && this.gathering.anim !== "chop";
+      this.vm.update(dt, this.ctx.camera.aspect, this.player.speed, swing, this.cam!.yaw, 1 - this.sky.night * 0.7, t, hand);
       this.vm.render(this.ctx.renderer);
     }
     this.labels.render(this.ctx.scene, this.ctx.camera);
@@ -1471,9 +1490,14 @@ export class Game {
   private hitCd = 0;
   private gatherHit(res: Resource) {
     if (performance.now() < this.hitCd) return;
-    this.hitCd = performance.now() + 520;
+    this.startSwing();
+    this.hitCd = performance.now() + this.swingDur * 1000 + 60;
+    // the blow lands partway through the swing: chips, sound and the count happen then
+    window.setTimeout(() => this.landHit(res), this.swingDur * 560);
+  }
+
+  private landHit(res: Resource) {
     const g = GATHER[res.kind];
-    this.swinging = 0.45;
     this.audio.chop();
     const h = this.hitCount.get(res.id);
     const n = (h && performance.now() - h.at < 12000 ? h.n : 0) + 1;
@@ -1661,12 +1685,17 @@ export class Game {
     const weapon = held === "spear" ? { range: 2.8, dmg: 30, cd: 0.8 } : held === "sword" ? { range: 2.2, dmg: 40, cd: 0.55 } : null;
     if (!weapon || this.swingCd > 0 || !(input.pressed("Mouse0") || input.padPressed.b)) return;
     this.swingCd = weapon.cd;
-    this.swinging = 0.45;
+    this.startSwing();
     const p = this.player!;
     const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
-    const hit = this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId);
-    if (hit) this.audio.chop();
-    else this.audio.rustle();
+    // the blade connects at the middle of the swing
+    window.setTimeout(() => {
+      const hit = this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId);
+      if (hit) {
+        this.audio.chop();
+        this.fx?.burst(p.pos.clone().addScaledVector(dir, 1.6).add(new THREE.Vector3(0, 1.2, 0)), 0xb02020, 6, 2);
+      } else this.audio.rustle();
+    }, this.swingDur * 500);
   }
 
   /** Play an emote (others see it through the normal state updates); moving cancels it. */
@@ -1768,8 +1797,45 @@ export class Game {
     this.hud?.toast("🏴‍☠️ You've taken the pirates' treasure! (+2 guild renown)");
   }
 
+  /** Rig the sail you're holding onto your own rowboat nearby. */
+  private rigSail(): boolean {
+    if (this.inv?.held !== "sail" || this.myBoat || this.myRide) return false;
+    const p = this.player!.pos;
+    const own = [...this.boats.values()].find((b) => b.owner === this.myId && b.spec.kind === "rowboat" && b.group.position.distanceTo(p) < 5);
+    if (!own) {
+      this.hud?.toast("Stand next to your rowboat to rig the sail.");
+      return true;
+    }
+    if (own.sailMul > 1) {
+      this.hud?.toast("Your rowboat already has a sail.");
+      return true;
+    }
+    this.inv.remove("sail", 1);
+    this.session!.net.send({ t: "rig", id: own.id });
+    this.audio.craft();
+    this.hud?.toast("⛵ Sail rigged! Your rowboat flies along now.");
+    return true;
+  }
+
+  /** The pirates' moored sail ship: yours, if not a single one of the garrison is left standing. */
+  private nearPirateShip() {
+    if (!this.fort || !this.player) return false;
+    const end = new THREE.Vector3(PIRATE_ISLE.dock.x, 1.2, PIRATE_ISLE.dock.z + 12);
+    return Math.hypot(this.player.pos.x - end.x, this.player.pos.z - end.z) < 6;
+  }
+  private stealShip() {
+    if (this.wildlife?.guarded(this.fort!.chest, 120)) return this.hud?.toast("☠ The crew would cut you down before you cast off. Every pirate and skeleton on the island must fall first!");
+    const s = this.fort!.shipSpot;
+    this.session!.net.send({ t: "launch", x: s.x - 10, z: s.z + 6, yaw: 0.25, kind: "sloop" });
+    this.audio.coin();
+    this.hud?.toast("🏴‍☠️ You've taken the pirates' ship! She's yours: climb aboard (E) and sail her away.");
+    this.quests?.flag("stole");
+  }
+
   private interact() {
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
+    if (this.nearPirateShip()) return this.stealShip();
+    if (this.rigSail()) return;
     const trap = this.nearestOwnTrap();
     if (trap && this.inv?.held !== "hammer") return this.emptyTrap(trap);
     if (this.myRide) return this.leaveRide();
@@ -1814,6 +1880,8 @@ export class Game {
   private updatePrompt() {
     if (this.fishing || this.placing) return; // fishing / building own the prompt
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.hud!.setPrompt("E — open the pirates' treasure chest");
+    if (this.nearPirateShip()) return this.hud!.setPrompt("E — steal the pirates' ship");
+    if (this.inv?.held === "sail" && !this.myBoat) return this.hud!.setPrompt("E — rig the sail on your rowboat (stand next to it)");
     const trap = this.inv?.held !== "hammer" ? this.nearestOwnTrap() : null;
     if (trap) {
       const n = this.trapCatch(trap).n;

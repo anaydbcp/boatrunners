@@ -18,6 +18,7 @@ import {
   type LookId,
   type LookStyle,
   type BoatState,
+  type BoatKind,
   type OnlinePlayer,
   type PlayerIdentity,
   type PlayerSave,
@@ -613,15 +614,25 @@ export class WorldDO extends DurableObject<Env> {
         const [lx, lz, lyaw] = [msg.x, msg.z, msg.yaw];
         if (typeof lx !== "number" || typeof lz !== "number" || typeof lyaw !== "number" || ![lx, lz, lyaw].every(Number.isFinite) || Math.abs(lx) > 6000 || Math.abs(lz) > 6000) return;
         const q: Quat = [0, round2(Math.sin(lyaw / 2)), 0, round2(Math.cos(lyaw / 2))];
-        let b = [...this.boats.values()].find((x) => x.owner === a.pid && x.kind === "thung_chai");
-        if (b && (b.driver || (b.passengers?.length ?? 0) > 0)) return this.send(ws, { t: "error", message: "someone is in your basket boat" });
+        const kind: BoatKind = msg.kind === "sailboat" || msg.kind === "sloop" ? msg.kind : "thung_chai";
+        let b = [...this.boats.values()].find((x) => x.owner === a.pid && x.kind === kind);
+        if (b && (b.driver || (b.passengers?.length ?? 0) > 0)) return this.send(ws, { t: "error", message: "someone is aboard that boat" });
         if (!b) {
-          b = { id: randomId("b_"), kind: "thung_chai", owner: a.pid, p: [0, 0, 0], q, driver: null };
+          b = { id: randomId("b_"), kind, owner: a.pid, p: [0, 0, 0], q, driver: null };
           this.boats.set(b.id, b);
           this.sql.exec("INSERT INTO boats (id, kind, owner, json) VALUES (?, ?, ?, ?)", b.id, b.kind, b.owner, JSON.stringify(b));
         }
         b.p = [round2(lx), 0.3, round2(lz)];
         b.q = q;
+        this.persistBoat(b);
+        this.broadcast({ t: "boat", boat: b });
+        return;
+      }
+
+      case "rig": {
+        const b = typeof msg.id === "string" ? this.boats.get(msg.id) : undefined;
+        if (!b || b.owner !== a.pid || b.kind !== "rowboat" || b.sail) return;
+        b.sail = true;
         this.persistBoat(b);
         this.broadcast({ t: "boat", boat: b });
         return;

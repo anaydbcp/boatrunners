@@ -8,12 +8,13 @@
  * v2: boat passengers + ride/unride, player looks, recall.
  * v3: shared wildlife (host-simulated: wild/hit/hurt/wkill/host), held item in state.
  * v4: citybuilding (build/demolish, structures in welcome).
+ * v7: sailboats, captured pirate ships, sails rigged on rowboats.
  * v6: launch a crafted basket boat (thúng chai).
  * v5: sleeping (sleep vote; "time" moves the world clock to morning, "sleepers" reports the count).
  */
 import type { Structure } from "./buildings";
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 /** Where the world clock jumps to when everyone sleeps (time of day, 0.25 = sunrise). */
 export const WAKE_TOD = 0.27;
@@ -65,7 +66,7 @@ export interface PlayerSave {
   inv: Record<string, number>; // inventory: item id -> count (see shared/items.ts)
 }
 
-export type BoatKind = "rowboat" | "thung_chai"; // thung_chai: the round basket boat (craftable, v6)
+export type BoatKind = "rowboat" | "thung_chai" | "sailboat" | "sloop"; // v6 basket boat, v7 sailboat + captured pirate sloop
 
 export interface BoatState {
   id: string;
@@ -75,6 +76,7 @@ export interface BoatState {
   q: Quat;
   driver: string | null; // player id currently driving, if any
   passengers?: string[]; // player ids riding along (not rowing); absent from older servers = none
+  sail?: boolean; // v7: a rowboat rigged with a sail (faster)
 }
 
 /** Player appearance presets (character GLBs in public/assets/q/character, picked in the main menu). */
@@ -155,7 +157,8 @@ export type ClientMsg =
   | { t: "build"; kind: string; x: number; z: number; yaw: number } // place a structure (materials already paid)
   | { t: "demolish"; id: string } // remove one of your own structures
   | { t: "sleep"; on: boolean } // v5: in bed (or got up)
-  | { t: "launch"; x: number; z: number; yaw: number } // v6: put your basket boat in the water here
+  | { t: "launch"; x: number; z: number; yaw: number; kind?: BoatKind } // v6: put your basket boat (v7: or sailboat / taken pirate ship) in the water here
+  | { t: "rig"; id: string } // v7: rig a sail on your rowboat
   | { t: "boat"; id: string; p: Vec3; q: Quat } // sent by the boat's current driver, ~10 Hz
   | { t: "board"; id: string } // request to drive a boat; server replies with boat msg (driver set) or error
   | { t: "unboard"; id: string; p: Vec3; q: Quat } // leave boat, final resting transform

@@ -246,9 +246,17 @@ export class LocalNet implements Net {
         return reply({ t: "time", createdAt: this.createdAt });
       }
       case "launch": {
-        let b = this.boats.find((x) => x.owner === this.player.id && x.kind === "thung_chai");
-        if (!b) this.boats.push((b = { id: "offline-basket", kind: "thung_chai", owner: this.player.id, p: [0, 0, 0], q: [0, 0, 0, 1], driver: null }));
+        const kind = m.kind === "sailboat" || m.kind === "sloop" ? m.kind : "thung_chai";
+        let b = this.boats.find((x) => x.owner === this.player.id && x.kind === kind);
+        if (!b) this.boats.push((b = { id: `offline-${kind}`, kind, owner: this.player.id, p: [0, 0, 0], q: [0, 0, 0, 1], driver: null }));
         Object.assign(b, { p: [m.x, 0.3, m.z], q: [0, Math.sin(m.yaw / 2), 0, Math.cos(m.yaw / 2)], driver: null });
+        prefSet("offline_boats_v2", JSON.stringify(this.boats));
+        return reply({ t: "boat", boat: { ...b } });
+      }
+      case "rig": {
+        const b = this.boats.find((x) => x.id === m.id && x.kind === "rowboat");
+        if (!b) return;
+        b.sail = true;
         prefSet("offline_boats_v2", JSON.stringify(this.boats));
         return reply({ t: "boat", boat: { ...b } });
       }

@@ -12,4 +12,4 @@ export const STARTER_BOAT_SLOTS: Vec3[] = HARBOUR_BOAT_SLOTS;
 export const MAX_PLAYERS_PER_WORLD = 24;
 
 /** Passenger seats per boat (besides the rower). */
-export const BOAT_PASSENGERS = { rowboat: 1, thung_chai: 1 } as const;
+export const BOAT_PASSENGERS: Record<string, number> = { rowboat: 1, thung_chai: 0, sailboat: 1, sloop: 4 };

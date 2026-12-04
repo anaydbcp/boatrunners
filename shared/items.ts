@@ -22,6 +22,8 @@ export const ITEMS = {
   spear: { name: "Spear", icon: "🔱", kind: "tool", stack: 1, desc: "Left click to strike. Long reach: good against sharks from a boat." },
   sword: { name: "Iron sword", icon: "🗡️", kind: "tool", stack: 1, desc: "Left click to strike. Hits hard and fast." },
   basket_boat: { name: "Thúng chai (basket boat)", icon: "🧺", kind: "tool", stack: 1, desc: "A round woven boat. Hold it and right click at the water's edge to launch it." },
+  sail: { name: "Sail", icon: "⛵", kind: "tool", stack: 1, desc: "Hold it next to your rowboat and press E to rig it: your rowboat goes much faster." },
+  sailboat: { name: "Sailboat", icon: "⛵", kind: "tool", stack: 1, desc: "A small sailing boat. Hold it and right click at the water's edge to launch it." },
   sickle: { name: "Sickle", icon: "🌙", kind: "tool", stack: 1, desc: "Hold it and press E in a mainland rice paddy to harvest the rice." },
   bamboo_rod: { name: "Bamboo rod", icon: "🎋", kind: "tool", stack: 1, desc: "A springy rod from Hòn Tre bamboo: quicker bites, bigger fish." },
   // gathered (E on trees, rocks, bushes, tall plants)
@@ -89,6 +91,8 @@ export const RECIPES: Recipe[] = [
   { id: "lantern", station: "smithing", out: "lantern", n: 1, inputs: { iron_ingot: 1, fiber: 2, stone: 1 } },
   { id: "compass", station: "smithing", out: "compass", n: 1, inputs: { iron_ingot: 1, stone: 1 } },
   { id: "map", station: "cartography", out: "map", n: 1, inputs: { paper: 2, berries: 1 } },
+  { id: "sail", station: "crafting", out: "sail", n: 1, inputs: { fiber: 10, rope: 2, wood: 3 } },
+  { id: "sailboat", station: "crafting", out: "sailboat", n: 1, inputs: { wood: 24, rope: 4, fiber: 8, iron_ingot: 1 } },
   { id: "basket_boat", station: "crafting", out: "basket_boat", n: 1, inputs: { bamboo: 8, rope: 2, wood: 1 } },
   { id: "sickle", station: "smithing", out: "sickle", n: 1, inputs: { iron_ingot: 1, wood: 1 } },
   { id: "com", station: "cooking", out: "com", n: 2, inputs: { rice: 3, wood: 1 } },
@@ -114,7 +118,7 @@ export const MARKETS: Record<MarketId, { name: string; note: string; sell: Parti
     name: "Quảng Ngãi market",
     note: "Mainland prices: Lý Sơn garlic, squid and sea trophies sell high here; rice and river fish are cheap.",
     sell: { fish: 3, squid: 15, tuna: 42, berries: 1, iron_ore: 4, wood: 1, stone: 1, bamboo: 1, coconut: 3, pearl: 85, meat: 6, hide: 8, shark_tooth: 35, rice: 2, com: 5, garlic: 12, grilled_fish: 6, snakehead: 5, catfish: 4 },
-    buy: { axe: 15, pickaxe: 20, basket_boat: 55, sickle: 15, iron_ingot: 9, hook: 10, rope: 4, paper: 3, lantern: 34, fishing_rod: 30, compass: 22, hammer: 24, rice: 4 },
+    buy: { axe: 15, pickaxe: 20, sail: 45, sailboat: 160, basket_boat: 55, sickle: 15, iron_ingot: 9, hook: 10, rope: 4, paper: 3, lantern: 34, fishing_rod: 30, compass: 22, hammer: 24, rice: 4 },
   },
 };
 

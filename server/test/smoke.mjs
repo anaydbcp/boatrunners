@@ -157,7 +157,7 @@ async function main() {
 
   const a = await connect(w.id, A);
   const wa = await a.waitFor((m) => m.t === "welcome", "A welcome");
-  ok(wa.protocol === 6 && wa.you.id === A.id && wa.you.role === "owner", "A welcome.you");
+  ok(wa.protocol === 7 && wa.you.id === A.id && wa.you.role === "owner", "A welcome.you");
   ok(wa.save === null, "A first join save is null");
   ok(JSON.stringify(wa.world.spawn) === JSON.stringify([-23.5, 2.1, 64]) /* shared/harbour.ts HARBOUR_SPAWN */ && wa.world.id === w.id && typeof wa.world.seed === "number", "A welcome.world");
   ok(wa.online.length === 0, "A sees nobody online");

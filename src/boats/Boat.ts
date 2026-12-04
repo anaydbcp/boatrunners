@@ -6,6 +6,7 @@ import type { BoatKind, BoatState, Quat, Vec3 } from "../../shared/protocol";
 import { waveHeight, waveNormal } from "../world/waves";
 import type { HeightSource } from "../world/HeightSource";
 import { SnapshotBuffer } from "../net/interp";
+import { rigSail } from "./KitBoats";
 
 export interface BoatSpec {
   kind: BoatKind;
@@ -31,6 +32,8 @@ export interface BoatSpec {
   passengerSeats: [number, number, number][]; // local feet positions for riders
   /** Depth-only lid over the open hull (local ellipse), so the sea surface isn't drawn inside the boat. */
   waterMask?: { y: number; rx: number; rz: number };
+  /** self-righting strength (heavier hulls need more) */
+  uprightK?: number;
   build(): THREE.Object3D;
 }
 
@@ -88,6 +91,7 @@ export class Boat {
       : R.ColliderDesc.cylinder(spec.halfHeight, spec.radius).setTranslation(0, spec.halfHeight, 0);
     physics.world.createCollider(shape.setDensity(spec.density).setFriction(0.6), this.body);
     this.setRest(state.p, state.q);
+    if (state.sail) this.setSail(true);
     this.curP.set(x, y, z);
     this.curQ.set(q[0], q[1], q[2], q[3]);
     this.prevP.copy(this.curP);
@@ -117,7 +121,16 @@ export class Boat {
   }
 
   /** Network update for a boat someone else drives (or a resting transform). */
+  /** a rigged sail: much faster going forward */
+  sailMul = 1;
+  setSail(on: boolean) {
+    if (!on || this.sailMul > 1) return;
+    this.sailMul = 1.75;
+    this.group.add(rigSail());
+  }
+
   applyNetwork(state: BoatState, now: number) {
+    if (state.sail) this.setSail(true);
     this.driver = state.driver;
     this.passengers = state.passengers ?? [];
     if (this.mode === "remote") this.snaps.push(now, state.p, state.q);
@@ -204,14 +217,15 @@ export class Boat {
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
       fwd.y = 0;
       fwd.normalize();
-      const thrust = (throttle > 0 ? s.thrust : s.reverse) * throttle * boost * grip;
+      const thrust = (throttle > 0 ? s.thrust * this.sailMul : s.reverse) * throttle * boost * grip;
       b.addForce({ x: fwd.x * thrust, y: 0, z: fwd.z * thrust }, true);
       b.addTorque({ x: 0, y: turn * s.turnTorque * boost * grip, z: 0 }, true);
     }
     // keep upright-ish (self-righting, basket boats are stable when loaded)
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
-    const corr = new THREE.Vector3().crossVectors(up, new THREE.Vector3(0, 1, 0)).multiplyScalar(260);
-    b.addTorque({ x: corr.x - ang.x * 30, y: 0, z: corr.z - ang.z * 30 }, true);
+    const k = s.uprightK ?? 260;
+    const corr = new THREE.Vector3().crossVectors(up, new THREE.Vector3(0, 1, 0)).multiplyScalar(k);
+    b.addTorque({ x: corr.x - ang.x * (k / 8.7), y: 0, z: corr.z - ang.z * (k / 8.7) }, true);
   }
 
   /** Render-time update (interpolation + visuals). */

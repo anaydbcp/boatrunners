@@ -110,6 +110,18 @@ const BUILDERS: Partial<Record<ItemId, (a: Assets) => Promise<THREE.Object3D> | 
   sword: (a) => asset(a, "props/Sword_Bronze", 0.78),
   axe: (a) => asset(a, "props/Axe_Bronze", 0.6),
   pickaxe: (a) => asset(a, "props/Pickaxe_Bronze", 0.6),
+  sail: () => {
+    const s = new THREE.Shape();
+    s.moveTo(0, 0);
+    s.lineTo(0, 0.5);
+    s.lineTo(0.3, 0);
+    s.lineTo(0, 0);
+    return group(mesh(new THREE.ShapeGeometry(s), M(0xe8dcc0, { side: THREE.DoubleSide }), 0.02, 0, 0), mesh(cyl(0.012, 0.55), WOOD, 0, 0.27, 0));
+  },
+  sailboat: async (a) => {
+    const g = await asset(a, "pirate/sail_boat.glb", 0.5);
+    return g;
+  },
   basket_boat: () => {
     const b = makeThungChai();
     b.scale.setScalar(0.06);
