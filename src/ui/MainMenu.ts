@@ -128,23 +128,12 @@ export class MainMenu {
         ${
           named
             ? `<div class="panel worlds-panel">
-          ${lastWorld ? `<button class="big" data-play="${esc(lastWorld.id)}">▶ Continue — ${esc(lastWorld.name)}</button>` : ""}
-          <h3>Your worlds</h3>
-          <div class="worlds">${
+          <button class="big" data-act="global" ${this.busy ? "disabled" : ""}>▶ Play</button>
+          <div class="muted small">${
             this.serverDown
-              ? `<div class="muted">Can't reach the world server. You can still explore the solo world.</div>`
-              : this.worlds.length
-                ? this.worlds.map(worldRow).join("")
-                : `<div class="muted">No worlds yet: create one and invite friends, or join with a code.</div>`
+              ? "Can't reach the world server right now. You can still explore the solo world."
+              : "One big world: everyone who plays is out there with you — the islands, the strait and the whole mainland."
           }</div>
-          <div class="row">
-            <input id="m-wname" maxlength="32" placeholder="New world name" value="${esc(this.me.name)}'s Sea"/>
-            <button data-act="create" ${this.busy ? "disabled" : ""}>Create</button>
-          </div>
-          <div class="row">
-            <input id="m-code" maxlength="20" placeholder="Invite code (e.g. LYSON-7Q2K)"/>
-            <button data-act="join" class="ghost" ${this.busy ? "disabled" : ""}>Join</button>
-          </div>
           <div class="row">
             <button class="ghost small" data-act="offline">🏝 Solo world (offline)</button>
             <button class="ghost small" data-act="settings">⚙ Settings</button>
@@ -153,7 +142,7 @@ export class MainMenu {
             : ""
         }
         ${named ? this.accountHtml() : ""}
-        <div class="credits muted small">Art: Quaternius (CC0) · Lý Sơn, Quảng Ngãi · WASD to move, V to switch camera</div>
+        <div class="credits muted small">Art: Quaternius (CC0) · Lý Sơn, Quảng Ngãi · WASD to move, E to use, Tab for your bag</div>
       </div>`;
     const name = this.el.querySelector<HTMLInputElement>("#m-name")!;
     const commitName = () => {
@@ -278,6 +267,19 @@ export class MainMenu {
       return this.refresh();
     }
     if (act === "offline") return this.cb.onOffline();
+    if (act === "global") {
+      this.busy = true;
+      this.render();
+      try {
+        const w = await api.joinGlobal(this.me);
+        this.busy = false;
+        return this.cb.onPlay(w);
+      } catch (e) {
+        this.busy = false;
+        this.err = `Couldn't join the world: ${(e as Error).message}`;
+        return this.render();
+      }
+    }
     if (act === "settings") return this.cb.onSettings();
     this.busy = true;
     try {

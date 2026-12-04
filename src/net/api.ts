@@ -16,6 +16,8 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
 export const api = {
   create: (req: CreateWorldReq) => post<{ world: WorldSummary }>("/worlds", req).then((r) => r.world),
+  /** The one big shared world (everyone plays together). */
+  joinGlobal: (player: PlayerIdentity) => post<{ world: WorldSummary }>("/global/join", { player }).then((r) => r.world),
   join: (req: JoinWorldReq) => post<{ world: WorldSummary }>("/worlds/join", req).then((r) => r.world),
   mine: (player: PlayerIdentity) => post<{ worlds: WorldSummary[] }>("/worlds/mine", { player }).then((r) => r.worlds),
   revoke: (worldId: string, player: PlayerIdentity, targetId: string) =>

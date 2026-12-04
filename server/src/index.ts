@@ -4,6 +4,7 @@ import type { WorldSummary } from "../../shared/protocol";
 import { DirectoryDO } from "./DirectoryDO";
 import { WorldDO } from "./WorldDO";
 import { normalizeInvite, parseIdentity, randomSeed, sanitizeText, isValidId } from "./util";
+import { GLOBAL_WORLD_ID } from "../../shared/constants";
 
 export { DirectoryDO, WorldDO };
 
@@ -63,6 +64,18 @@ export default {
         const worldId = crypto.randomUUID();
         const invite = await directory(env).createWorld(worldId, player.id);
         const res = await world(env, worldId).init({ worldId, name: worldName, invite, seed: randomSeed(), owner: player });
+        if (!res.ok) return err(res.status, res.error);
+        return json({ world: res.world });
+      }
+
+      // POST /global/join — the one big shared world (created on first use; anyone can join)
+      if (path === "/global/join" && req.method === "POST") {
+        const body = await readBody(req);
+        const player = parseIdentity(body?.player);
+        if (!player) return err(400, "invalid player identity");
+        const w = world(env, GLOBAL_WORLD_ID);
+        await w.ensureGlobal();
+        const res = await w.join(player);
         if (!res.ok) return err(res.status, res.error);
         return json({ world: res.world });
       }

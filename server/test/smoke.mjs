@@ -384,6 +384,15 @@ async function main() {
     ok((await post(`/worlds/${rw.id}/delete`, { player: R })).status === 200, "owner deletes the world");
     ok((await post("/worlds/join", { player: P, invite: rw.invite })).status === 404, "deleted world's invite no longer works");
     ok(!(await post("/worlds/mine", { player: R })).json.worlds.some((x) => x.id === rw.id), "deleted world gone from owner's list");
+    // the one big shared world: anyone joins without an invite, everyone lands in the same world
+    const g1 = await post("/global/join", { player: A });
+    const g2 = await post("/global/join", { player: P });
+    ok(g1.status === 200 && g2.status === 200 && g1.json.world.id === g2.json.world.id && g1.json.world.id === "boatrunners-world", "shared world joinable by anyone");
+    ok(g2.json.world.role === "member" && !g2.json.world.invite, "shared world has no owner/invite");
+    const ga = await connect(g1.json.world.id, A);
+    const gw = await ga.waitFor((m) => m.t === "welcome", "welcome in shared world");
+    ok(gw.world.id === "boatrunners-world", "connected to the shared world");
+    await ga.close();
     // too-old clients are told to update instead of failing silently
     const old = new WebSocket(`${WS_BASE}/worlds/${w.id}/ws?pid=${encodeURIComponent(A.id)}&secret=${A.secret}&name=Anh&v=0`);
     const kick = await new Promise((res) => {

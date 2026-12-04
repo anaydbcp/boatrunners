@@ -44,7 +44,7 @@ export class PauseMenu {
         <h2>${esc(this.o.worldName)}</h2>
         ${
           s
-            ? `<div class="invite">Invite friends with code <code>${esc(s.invite)}</code> <button class="ghost small" data-act="copy">Copy</button></div>
+            ? `${s.invite ? `<div class="invite">Invite friends with code <code>${esc(s.invite)}</code> <button class="ghost small" data-act="copy">Copy</button></div>` : `<div class="invite muted">Everyone plays in this one world · ${s.members.filter((m) => m.online).length} here now</div>`}
                <div class="members">${s.members
                  .map(
                    (m) =>

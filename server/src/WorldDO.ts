@@ -29,7 +29,7 @@ import {
   type WorldInfo,
   type WorldSummary,
 } from "../../shared/protocol";
-import { BOAT_PASSENGERS, MAX_PLAYERS_PER_WORLD, STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
+import { BOAT_PASSENGERS, GLOBAL_MAX_ONLINE, GLOBAL_WORLD_ID, GLOBAL_WORLD_NAME, MAX_PLAYERS_PER_WORLD, STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
 import { STARTER_INV, isItem, sanitizeInv } from "../../shared/items";
 import { MAX_STRUCTURES, isBlueprint, type Structure } from "../../shared/buildings";
 import type { Env } from "./index";
@@ -187,6 +187,23 @@ export class WorldDO extends DurableObject<Env> {
     return { ok: true, world: this.summary(args.owner.id) };
   }
 
+  /** The shared world: created on first use, owned by nobody. */
+  async ensureGlobal(): Promise<void> {
+    if (this.meta()) return;
+    const put = (k: string, v: string | number) => this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", k, String(v));
+    put("id", GLOBAL_WORLD_ID);
+    put("name", GLOBAL_WORLD_NAME);
+    put("seed", 1553);
+    put("created_at", Date.now());
+    put("owner_id", "");
+    put("invite", "");
+    this.metaCache = null;
+  }
+
+  private get isGlobal() {
+    return this.meta()?.id === GLOBAL_WORLD_ID;
+  }
+
   async join(player: PlayerIdentity): Promise<WorldResult> {
     if (!this.meta()) return fail(404, "world not found");
     const hash = await sha256Hex(player.secret);
@@ -201,7 +218,7 @@ export class WorldDO extends DurableObject<Env> {
       return { ok: true, world: this.summary(player.id) };
     }
     const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE revoked = 0").one().n;
-    if (active >= MAX_PLAYERS_PER_WORLD) return fail(403, "world is full");
+    if (active >= MAX_PLAYERS_PER_WORLD && !this.isGlobal) return fail(403, "world is full");
     const idx = this.sql.exec<{ n: number }>("SELECT COALESCE(MAX(idx), -1) + 1 AS n FROM members").one().n;
     this.sql.exec(
       "INSERT INTO members (id, name, role, secret_hash, revoked, joined_at, last_seen, idx) VALUES (?, ?, 'member', ?, 0, ?, 0, ?)",
@@ -349,6 +366,15 @@ export class WorldDO extends DurableObject<Env> {
       nameChanged = true;
     }
 
+    // The shared world holds a lot of people, but not unlimited at once
+    if (this.isGlobal && this.socketsFor(pid).length === 0 && this.onlineIds().size >= GLOBAL_MAX_ONLINE) {
+      const [oc, os] = [new WebSocketPair()].map((p) => [p[0], p[1]])[0];
+      os.accept();
+      os.send(JSON.stringify({ t: "error", message: "The world is full right now. Try again in a few minutes." } satisfies ServerMsg));
+      os.close(4004, "world full");
+      return new Response(null, { status: 101, webSocket: oc, headers: wsHeaders });
+    }
+
     // Close any older socket for the same player (new tab / reconnect race). Carry its live state over.
     const older = this.socketsFor(pid);
     let carried: Attachment | null = null;
@@ -457,7 +483,7 @@ export class WorldDO extends DurableObject<Env> {
         a.st = { p, r, a: anim, boatId };
         this.setAtt(ws, a);
         const h = isItem(msg.h) ? msg.h : undefined;
-        this.broadcast({ t: "state", id: a.pid, p, r, a: anim, boatId, ...(h ? { h } : {}) }, a.pid);
+        this.broadcastNear({ t: "state", id: a.pid, p, r, a: anim, boatId, ...(h ? { h } : {}) }, a.pid, p);
         if (now - rt.lastSave >= SAVE_INTERVAL_MS) {
           rt.lastSave = now;
           this.persistSave(a);
@@ -475,7 +501,7 @@ export class WorldDO extends DurableObject<Env> {
         b.q = q;
         a.bt = { id: b.id, p, q };
         this.setAtt(ws, a);
-        this.broadcast({ t: "boat", boat: b }, a.pid);
+        this.broadcastNear({ t: "boat", boat: b }, a.pid, p);
         if (now - (this.boatPersistAt.get(b.id) ?? 0) >= SAVE_INTERVAL_MS) this.persistBoat(b);
         return;
       }
@@ -584,7 +610,7 @@ export class WorldDO extends DurableObject<Env> {
       case "build": {
         const x = Number(msg.x), z = Number(msg.z), yaw = Number(msg.yaw);
         if (!isBlueprint(msg.kind) || ![x, z, yaw].every((n) => Number.isFinite(n) && Math.abs(n) < 2000)) return;
-        if (this.structures.size >= MAX_STRUCTURES) return this.send(ws, { t: "error", message: "this world can't hold any more buildings" });
+        if (this.structures.size >= (this.isGlobal ? MAX_STRUCTURES * 20 : MAX_STRUCTURES)) return this.send(ws, { t: "error", message: "this world can't hold any more buildings" });
         const s: Structure = { id: randomId("s_"), kind: msg.kind, x: round2(x), z: round2(z), yaw: round2(yaw), owner: a.pid };
         this.structures.set(s.id, s);
         this.sql.exec("INSERT INTO structures (id, json) VALUES (?, ?)", s.id, JSON.stringify(s));
@@ -835,7 +861,8 @@ export class WorldDO extends DurableObject<Env> {
       ownerName: owner?.name ?? "",
       invite: meta.invite,
       role: (me?.role as Role) ?? "member",
-      members: rows.map((r) => ({ id: r.id, name: r.name, role: r.role as Role, online: online.has(r.id) })),
+      // (the shared world lists who's here now, not everyone who ever played)
+      members: rows.filter((r) => !this.isGlobal || online.has(r.id) || r.id === forPid).map((r) => ({ id: r.id, name: r.name, role: r.role as Role, online: online.has(r.id) })),
       createdAt: meta.createdAt,
     };
   }
@@ -910,6 +937,29 @@ export class WorldDO extends DurableObject<Env> {
   }
 
   /** Sends to every live socket, optionally skipping one player (by id). */
+  /**
+   * Movement updates: everyone nearby gets every one; far-away players only every 10th (about once a second), so a
+   * big world doesn't drown each client in the whole server's traffic.
+   */
+  private relayCount = new Map<string, number>();
+  private broadcastNear(msg: ServerMsg, fromPid: string, p: Vec3): void {
+    const n = (this.relayCount.get(fromPid) ?? 0) + 1;
+    this.relayCount.set(fromPid, n);
+    const farToo = n % 10 === 0;
+    const data = JSON.stringify(msg);
+    for (const ws of this.liveSockets()) {
+      const a = this.att(ws);
+      if (!a || a.pid === fromPid) continue;
+      const q = a.bt?.p ?? a.st?.p;
+      if (!farToo && q && Math.hypot(q[0] - p[0], q[2] - p[2]) > 700) continue;
+      try {
+        ws.send(data);
+      } catch {
+        /* closed */
+      }
+    }
+  }
+
   private broadcast(msg: ServerMsg, exceptPid?: string): void {
     const data = JSON.stringify(msg);
     for (const ws of this.liveSockets()) {

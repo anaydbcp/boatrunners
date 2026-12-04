@@ -10,6 +10,10 @@ export const WORLD_SPAWN: Vec3 = HARBOUR_SPAWN;
 export const STARTER_BOAT_SLOTS: Vec3[] = HARBOUR_BOAT_SLOTS;
 
 export const MAX_PLAYERS_PER_WORLD = 24;
+/** The one shared world everyone plays in (no invites, no member cap; only a cap on players online at once). */
+export const GLOBAL_WORLD_ID = "boatrunners-world";
+export const GLOBAL_WORLD_NAME = "Lý Sơn & Quảng Ngãi";
+export const GLOBAL_MAX_ONLINE = 80;
 
 /** Passenger seats per boat (besides the rower). */
 export const BOAT_PASSENGERS: Record<string, number> = { rowboat: 1, thung_chai: 0, sailboat: 1, sloop: 4 };
