@@ -4,7 +4,7 @@ import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import { BIOME } from "./island";
-import { coastX, lakeAt, mainlandCoast, mainlandForest, mainlandHeight, paddyAt, riverAt, roadDist, TOWN, VILLAGES } from "./mainland";
+import { coastX, lakeAt, mainlandCoast, mainlandForest, mainlandHeight, paddyAt, riverAt, roadDist, terraceAt, TOWN, VILLAGES } from "./mainland";
 import { makeNoise, smoothstep } from "./noise";
 import type { Water } from "./Water";
 
@@ -65,6 +65,7 @@ export function classify(x: number, z: number, h: number, slope: number, coast: 
     const lane = Math.abs(x - TOWN.x - 62) < 3 && z > TOWN.z && z < TOWN.z + 120;
     b = street || square || lane ? BIOME.PATH : BIOME.GRASS;
   } else if (roadDist(x, z) < 2.4 + fbm(x * 0.2, z * 0.2, 1) * 0.6) b = BIOME.PATH;
+  else if (terraceAt(x, z) > 0.5 && slope < 0.45) b = BIOME.FIELD;
   else if (VILLAGES.some((v) => Math.hypot(x - v.x, z - v.z) < v.r * 1.1)) {
     // village: a packed-earth square in the middle, grass around the houses
     b = VILLAGES.some((v) => Math.hypot(x - v.x, z - v.z) < 13 + fbm(x * 0.15, z * 0.15, 1) * 2) ? BIOME.PATH : BIOME.GRASS;

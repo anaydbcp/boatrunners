@@ -9,6 +9,9 @@
 //    feet and thinning with distance; every blade is tinted toward the ground colour underneath so the carpet
 //    melts into the terrain where it ends.
 import { MainlandNature } from "./MainlandNature";
+import { builtUp, PALACES } from "./mainland";
+/** Inside a palace wall (the paved compound). */
+const PALACE_PAVED = (x: number, z: number) => PALACES.some((p) => { const dx = x - p.x, dz = z - p.z, c = Math.cos(p.yaw), s = Math.sin(p.yaw); return Math.abs(dx * c - dz * s) < p.w / 2 && Math.abs(dx * s + dz * c) < p.d / 2 + 4; });
 import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
@@ -244,6 +247,10 @@ class GrassCarpet {
       const x0 = ci * CH + rnd() * CH, z0 = cj * CH + rnd() * CH;
       const pick = rnd(), sc = rnd(), yaw = rnd() * 6.283, lean = rnd();
       let x = x0, z = z0;
+      if (MainlandNature.inMainland(x, z) && builtUp(x, z)) {
+        // paved palace courtyards and village squares: only a little grass at the edges of town
+        if (PALACE_PAVED(x, z)) continue;
+      }
       const b = T.biomeAt(x, z);
       let dens = 0;
       let rice = false;

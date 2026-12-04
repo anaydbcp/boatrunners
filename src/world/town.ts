@@ -1,7 +1,7 @@
 // Quảng Ngãi, the market town on the Trà Khúc: laid out as ordinary building records (the same ones players
 // build), so it gets houses with residents, lamp posts, market stalls, working stations and a river jetty for free.
 import type { Structure } from "../../shared/buildings";
-import { BRIDGE, mainlandHeight, TOWN, VILLAGES } from "./mainland";
+import { BRIDGE, mainlandHeight, PALACES, TOWN, VILLAGES } from "./mainland";
 
 /** The end of the town jetty on the Trà Khúc (deck height 1.25): where the ferry from An Vĩnh lands. */
 export function townJettyEnd() {
@@ -35,6 +35,7 @@ export function townLayout(): Structure[] {
   add("workbench", sx - 8, sz + 9, Math.PI);
   add("anvil", sx - 1, sz + 10, Math.PI);
   add("maptable", sx + 16, sz + 1, -Math.PI / 2);
+  add("noticeboard", sx - 12, sz + 3.4, Math.PI); // the guild board, facing the square
   add("hearth", sx - 15, sz + 9, 0);
   add("lamp", sx - 12, sz - 3, 0);
   add("lamp", sx + 18, sz - 6, 0);
@@ -94,6 +95,44 @@ function layoutVillage(v: (typeof VILLAGES)[number]): Structure[] {
   return out;
 }
 
+/** A rice-farming village: houses along a lane, gardens, a hearth, a workbench, a notice board and a market. */
+function layoutFarming(v: (typeof VILLAGES)[number]): Structure[] {
+  const out: Structure[] = [];
+  let n = 0;
+  const add = (kind: Structure["kind"], x: number, z: number, yaw: number) => out.push({ id: `town_${v.id}_${n++}`, kind, x, z, yaw, owner: "town" });
+  const dry = (x: number, z: number, r: number) => [[0, 0], [r, r], [-r, r], [r, -r], [-r, -r]].every(([a, b]) => mainlandHeight(x + a, z + b) > 0.8);
+  for (let i = 0; i < 6; i++) {
+    const x = v.x - 40 + i * 16;
+    if (dry(x, v.z - 14, 5)) add(i % 3 === 1 ? "house" : "hut", x, v.z - 14, 0);
+    if (dry(x + 7, v.z + 14, 5)) add(i % 3 === 2 ? "house" : "hut", x + 7, v.z + 14, Math.PI);
+    if (i % 2 === 0) add("lamp", x + 4, v.z - 5, 0);
+  }
+  for (let i = 0; i < 4; i++) add("garden", v.x - 36 + i * 6, v.z + 30, 0);
+  add("hearth", v.x + 6, v.z + 2, 0);
+  add("workbench", v.x - 6, v.z + 4, Math.PI);
+  add("stall", v.x + 14, v.z - 2, -Math.PI / 2);
+  add("stall", v.x + 14, v.z + 5, -Math.PI / 2);
+  add("noticeboard", v.x - 14, v.z + 3.5, Math.PI);
+  return out;
+}
+
+/** Outside a palace gate: the notice board and lamps (the compound itself is built by Palace). */
+function palaceLocal(p: (typeof PALACES)[number], lx: number, lz: number) {
+  const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
+  return { x: p.x + lx * c + lz * s, z: p.z - lx * s + lz * c };
+}
+function layoutPalace(p: (typeof PALACES)[number]): Structure[] {
+  const out: Structure[] = [];
+  let n = 0;
+  const add = (kind: Structure["kind"], lx: number, lz: number, lyaw: number) => {
+    const w = palaceLocal(p, lx, lz);
+    out.push({ id: `town_${p.id}_${n++}`, kind, x: w.x, z: w.z, yaw: p.yaw + lyaw, owner: "town" });
+  };
+  add("noticeboard", 13, 13.2, Math.PI);
+  for (const s of [-1, 1]) add("lamp", s * 12, p.d / 2 + 5, 0);
+  return out;
+}
+
 /** Plank bridge where the west road crosses the Trà Khúc (dock sections over the water, bank to bank). */
 function layoutBridge(): Structure[] {
   const out: Structure[] = [];
@@ -124,4 +163,27 @@ export const SETTLEMENTS: Settlement[] = [
   { id: "cd", x: VILLAGES[0].x, z: VILLAGES[0].z, structures: () => layoutVillage(VILLAGES[0]), stations: [{ kind: "market", x: VILLAGES[0].x - 5, z: VILLAGES[0].z - 4, market: "quangngai" }] },
   { id: "nn", x: VILLAGES[1].x, z: VILLAGES[1].z, structures: () => layoutVillage(VILLAGES[1]), stations: [] },
   { id: "br", x: BRIDGE.x, z: (BRIDGE.z0 + BRIDGE.z1) / 2, structures: layoutBridge, stations: [] },
+  ...VILLAGES.filter((v) => v.kind === "farming").map((v) => ({
+    id: v.id,
+    x: v.x,
+    z: v.z,
+    structures: () => layoutFarming(v),
+    stations: [
+      { kind: "market" as const, x: v.x + 12, z: v.z + 1.5, market: "quangngai" as const },
+      { kind: "quests" as const, x: v.x - 14, z: v.z + 2 },
+    ],
+  })),
+  ...PALACES.map((p) => {
+    const m = palaceLocal(p, -12, 8), b = palaceLocal(p, 13, 11.8);
+    return {
+      id: p.id,
+      x: p.x,
+      z: p.z,
+      structures: () => layoutPalace(p),
+      stations: [
+        { kind: "market" as const, x: m.x, z: m.z, market: "quangngai" as const },
+        { kind: "quests" as const, x: b.x, z: b.z },
+      ],
+    };
+  }),
 ];

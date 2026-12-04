@@ -52,6 +52,37 @@ function pieces(kind: BlueprintId): Piece[] {
   }
 }
 
+/** The guild notice board: a roofed frame with pinned contracts (procedural: the kit has no boards). */
+function noticeBoard(): THREE.Group {
+  const g = new THREE.Group();
+  const wood = new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 0.9 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x3e2a18, roughness: 0.9 });
+  for (const x of [-1.05, 1.05]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 0.14), dark);
+    post.position.set(x, 1.3, 0);
+    g.add(post);
+  }
+  const board = new THREE.Mesh(new THREE.BoxGeometry(2, 1.2, 0.08), wood);
+  board.position.set(0, 1.55, 0);
+  g.add(board);
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 0.7), new THREE.MeshStandardMaterial({ color: 0x8e3b22, roughness: 0.8 }));
+  roof.position.set(0, 2.62, 0);
+  roof.rotation.x = -0.15;
+  g.add(roof);
+  const colors = [0xf1e6c8, 0xe9dcb4, 0xf6efd8, 0xead7a8];
+  for (let i = 0; i < 7; i++) {
+    const note = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.42), new THREE.MeshStandardMaterial({ color: colors[i % 4], roughness: 1 }));
+    note.position.set(-0.75 + (i % 4) * 0.5 + (i > 3 ? 0.25 : 0), i > 3 ? 1.3 : 1.78, 0.05);
+    note.rotation.z = ((i * 37) % 10) / 60 - 0.08;
+    g.add(note);
+    const pin = new THREE.Mesh(new THREE.SphereGeometry(0.025, 6, 4), new THREE.MeshStandardMaterial({ color: 0xc8261e }));
+    pin.position.set(note.position.x, note.position.y + 0.17, 0.07);
+    g.add(pin);
+  }
+  g.traverse((o) => ((o as THREE.Mesh).isMesh ? (((o as THREE.Mesh).castShadow = true), ((o as THREE.Mesh).receiveShadow = true)) : 0));
+  return g;
+}
+
 export interface BuiltStructure {
   s: Structure;
   group: THREE.Group;
@@ -129,9 +160,19 @@ export class Structures {
   }
 
   private async makeGroup(kind: BlueprintId, base: number, yaw: number, x: number, z: number) {
+    if (kind === "noticeboard") return this.placedBoard(base, yaw, x, z);
     const batch = new StaticBatch(this.assets);
     await this.fill(batch, kind, base, yaw, x, z);
     return batch.build(`structure:${kind}`);
+  }
+
+  private placedBoard(base: number, yaw: number, x: number, z: number) {
+    const g = new THREE.Group();
+    const b = noticeBoard();
+    g.add(b);
+    g.position.set(x, base, z);
+    g.rotation.y = yaw;
+    return g;
   }
 
   /** Queue one structure's pieces into a batch (many structures can share one batch: one set of draw calls). */
@@ -161,8 +202,9 @@ export class Structures {
   async addMany(list: Structure[]): Promise<BuiltStructure[]> {
     const batch = new StaticBatch(this.assets);
     const bases = list.map((s) => this.baseY(s.kind, s.x, s.z));
-    await Promise.all(list.map((s, i) => this.fill(batch, s.kind, bases[i], s.yaw, s.x, s.z)));
+    await Promise.all(list.map((s, i) => (s.kind === "noticeboard" ? null : this.fill(batch, s.kind, bases[i], s.yaw, s.x, s.z))));
     const group = await batch.build("structures:batch");
+    list.forEach((s, i) => s.kind === "noticeboard" && group.add(this.placedBoard(bases[i], s.yaw, s.x, s.z)));
     this.group.add(group);
     return list.map((s, i) => this.register(s, bases[i], group));
   }
@@ -177,6 +219,7 @@ export class Structures {
       case "house": box(3, 3.4, 4, 3.4); break;
       case "dock": box(2, 0.12, 2, DOCK_DECK - 0.1); break;
       case "trap": box(0.15, 1.2, 0.15, 0.2); break;
+      case "noticeboard": box(1.15, 1.3, 0.12, 1.3); break;
       case "fence": box(1.03, 0.45, 0.08, 0.45); break;
       case "lamp": box(0.12, 1.5, 0.12, 1.5); break;
       case "garden": box(1.85, 0.45, 1.85, 0.45); break;

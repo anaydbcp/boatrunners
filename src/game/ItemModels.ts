@@ -112,7 +112,7 @@ const BUILDERS: Partial<Record<ItemId, (a: Assets) => Promise<THREE.Object3D> | 
   pickaxe: (a) => asset(a, "props/Pickaxe_Bronze", 0.6),
   basket_boat: () => {
     const b = makeThungChai();
-    b.scale.setScalar(0.11);
+    b.scale.setScalar(0.06);
     return b;
   },
   // materials

@@ -51,12 +51,48 @@ export const TOWN = { name: "Quảng Ngãi", x: -1640, z: -330, r: 120 };
 export const VILLAGES = [
   { id: "cd", name: "Cửa Đại", sub: "Làng chài · fishing village", x: -1130, z: -232, r: 48, kind: "fishing" as const },
   { id: "nn", name: "Núi Ngang", sub: "Xóm · hill hamlet by the lake", x: -2715, z: 400, r: 42, kind: "hamlet" as const },
+  { id: "nh", name: "Nghĩa Hành", sub: "Làng · rice-farming village & terraces", x: -2250, z: 120, r: 58, kind: "farming" as const },
+  { id: "st", name: "Sơn Tịnh", sub: "Làng · rice-farming village", x: -2050, z: -1420, r: 58, kind: "farming" as const },
+  { id: "cs", name: "Thành Châu Sa", sub: "Thành · the old citadel, a trading hub", x: -2150, z: -700, r: 78, kind: "palace" as const },
+  { id: "bt", name: "Phủ Ba Tơ", sub: "Phủ · palace of the highlands, a trading hub", x: -3200, z: 100, r: 78, kind: "palace" as const },
 ];
+
+/** Palaces: compound centre, facing (yaw: the gate looks along +z rotated by yaw), size. */
+export const PALACES = [
+  { id: "cs", name: "Thành Châu Sa", x: -2150, z: -700, yaw: 0, w: 70, d: 56 },
+  { id: "bt", name: "Phủ Ba Tơ", x: -3200, z: 100, yaw: Math.PI / 2, w: 70, d: 56 },
+];
+
+/** Inside a palace compound, a town or a village square: nothing wild grows there. */
+export function builtUp(x: number, z: number, margin = 0): boolean {
+  for (const p of PALACES) {
+    const dx = x - p.x, dz = z - p.z, c = Math.cos(p.yaw), s = Math.sin(p.yaw);
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    if (Math.abs(lx) < p.w / 2 + 3 + margin && Math.abs(lz) < p.d / 2 + 8 + margin) return true;
+  }
+  if (Math.hypot(x - TOWN.x, z - TOWN.z) < TOWN.r * 0.85 + margin) return true;
+  for (const v of VILLAGES) if (v.kind !== "palace" && Math.hypot(x - v.x, z - v.z) < v.r * 0.75 + margin) return true;
+  return false;
+}
+
+/** Rice terraces stepping down the hills around a farming village (0..1). */
+export function terraceAt(x: number, z: number): number {
+  const v = VILLAGES.find((q) => q.id === "nh")!;
+  const r = Math.hypot(x - v.x, z - v.z);
+  return smoothstep(v.r * 1.1, v.r * 1.5, r) * (1 - smoothstep(v.r * 3.6, v.r * 4.4, r));
+}
 
 /** Dirt roads (polylines): Quảng Ngãi east to Cửa Đại, and west over the Trà Khúc (bridge at x −2330) up to Núi Ngang. */
 export const ROADS: P[][] = [
   [[TOWN.x + 85, TOWN.z], [-1450, -300], [-1300, -272], [-1190, -240], [-1150, -236]],
   [[TOWN.x - 70, TOWN.z], [-1900, -365], [-2100, -455], [-2330, -445], [-2330, -280], [-2430, 0], [-2585, 300], [-2680, 395]],
+  // north from the west road up to Thành Châu Sa, and on to Sơn Tịnh
+  [[-2100, -455], [-2130, -560], [-2150, -660]],
+  [[-2150, -735], [-2120, -1000], [-2080, -1250], [-2055, -1380]],
+  // east off the west road into Nghĩa Hành
+  [[-2430, 0], [-2340, 60], [-2280, 110]],
+  // from Núi Ngang west into the highlands to Phủ Ba Tơ
+  [[-2700, 380], [-2900, 300], [-3050, 180], [-3160, 105]],
 ];
 /** Where road 2 crosses the Trà Khúc (a plank bridge is built there). */
 export const BRIDGE = { x: -2330, z0: -445, z1: -280, wet0: -398, wet1: -314 };
@@ -141,6 +177,13 @@ export function mainlandHeight(x: number, z: number): number {
     const rv = Math.hypot(x - v.x, z - v.z);
     if (rv < v.r * 1.5) h += (villageLevel(v) - h) * (1 - smoothstep(v.r * 0.7, v.r * 1.5, rv));
   }
+  // rice terraces: the hillside steps down in flat paddies with short earth risers
+  const tw = terraceAt(x, z);
+  if (tw > 0 && h > 1.5) {
+    const step = 1.3, q = h / step, f = q - Math.floor(q);
+    const stepped = (Math.floor(q) + smoothstep(0.8, 1, f)) * step;
+    h += (stepped - h) * tw;
+  }
   // roads: soften the ground along them (a gentle cut through hills)
   const rd = roadDist(x, z);
   if (rd < 9) h += (Math.min(h, 2 + (h - 2) * 0.85) - h) * (1 - smoothstep(3, 9, rd));
@@ -187,7 +230,7 @@ function rawHeight(x: number, z: number) {
 const levels = new Map<string, number>();
 function villageLevel(v: (typeof VILLAGES)[number]) {
   let l = levels.get(v.id);
-  if (l === undefined) levels.set(v.id, (l = Math.max(2, Math.min(rawHeight(v.x, v.z), 6))));
+  if (l === undefined) levels.set(v.id, (l = Math.max(2, Math.min(rawHeight(v.x, v.z), v.kind === "palace" || v.kind === "farming" ? 60 : 6))));
   return l;
 }
 

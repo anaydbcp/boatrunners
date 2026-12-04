@@ -55,7 +55,8 @@ import type { StationSpot } from "../world/Dressing";
 import { HARBOUR } from "../../shared/harbour";
 
 const FERRY_FARE = 15;
-import { coastX, TOWN } from "../world/mainland";
+import { coastX, PALACES, TOWN } from "../world/mainland";
+import { Palace } from "../world/Palace";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
 import { BP, type BlueprintId, type Structure } from "../../shared/buildings";
@@ -672,8 +673,17 @@ export class Game {
   }
 
   /** Quảng Ngãi is built the first time you come within sight of it. */
+  private palaces = new Map<string, Palace>();
   private ensureTown(p: THREE.Vector3) {
     if (!this.structures) return;
+    // palaces are built (once) when you come within sight of them
+    for (const spec of PALACES) {
+      if (this.palaces.has(spec.id) || Math.hypot(p.x - spec.x, p.z - spec.z) > 1300) continue;
+      const pal = new Palace({ ...spec, y: this.world.heightAt(spec.x, spec.z) }, this.physics);
+      this.palaces.set(spec.id, pal);
+      this.ctx.scene.add(pal.group);
+      void pal.build(this.assets);
+    }
     for (const st of SETTLEMENTS) {
       if (this.builtSettlements.has(st.id) || Math.hypot(p.x - st.x, p.z - st.z) > 900) continue;
       this.builtSettlements.add(st.id);
@@ -1016,6 +1026,8 @@ export class Game {
     this.cancelPlacing();
     for (const id of [...(this.structures?.built.keys() ?? [])]) this.removeStructure(id);
     this.builtSettlements.clear();
+    for (const pal of this.palaces.values()) pal.dispose();
+    this.palaces.clear();
     for (let i = this.dressing.stations.length - 1; i >= 0; i--) if (/^(town|ferry)_/.test(this.dressing.stations[i].sid ?? "")) this.dressing.stations.splice(i, 1);
     if (this.fishing) this.endFishing(null);
     this.updateLantern(null);

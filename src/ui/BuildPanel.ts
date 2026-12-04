@@ -37,6 +37,7 @@ export class BuildPanel {
   }
   private render() {
     const rows = (Object.keys(BLUEPRINTS) as BlueprintId[])
+      .filter((k) => !(BLUEPRINTS[k] as { hidden?: boolean }).hidden)
       .map((k) => {
         const bp = BLUEPRINTS[k];
         const ok = this.afford(k);

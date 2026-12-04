@@ -9,7 +9,7 @@ import type RAPIER from "@dimforge/rapier3d-compat";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { BIOME } from "./island";
-import { coastX, lakeAt, mainlandCoast, mainlandForest, mainlandHeight, riverAt } from "./mainland";
+import { builtUp, coastX, lakeAt, mainlandCoast, mainlandForest, mainlandHeight, riverAt } from "./mainland";
 import { classify, REGION } from "./MainlandTerrain";
 import { makeNoise, mulberry32, smoothstep } from "./noise";
 import { ImpostorAtlas } from "./Impostors";
@@ -138,7 +138,7 @@ export class MainlandNature {
         // quick reject on open sea before doing the full sample
         if (coastX(z) - x < -30) continue;
         const p = sample(x, z);
-        if (p.h < 0.4) continue;
+        if (p.h < 0.4 || builtUp(x, z, 4)) continue;
         const y = p.h - 0.08;
         if (p.b === BIOME.BAMBOO) {
           if (r < 0.5) {
@@ -218,6 +218,7 @@ export class MainlandNature {
         const r = rnd(), u = rnd();
         if (coastX(z) - x < -10) continue;
         const p = sample(x, z);
+        if (builtUp(x, z)) continue;
         if (p.h < 0.5 || p.b === BIOME.FIELD || p.b === BIOME.SAND || p.b === BIOME.ROCK || p.b === BIOME.PATH) continue;
         const forest = p.b === BIOME.FOREST;
         if (r > (forest ? 0.36 : p.b === BIOME.BAMBOO ? 0.15 : 0.12)) continue;
