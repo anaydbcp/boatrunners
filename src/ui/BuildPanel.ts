@@ -16,6 +16,7 @@ export class BuildPanel {
     this.el = document.createElement("div");
     this.el.className = "overlay crafting hidden";
     parent.appendChild(this.el);
+    this.el.addEventListener("mousedown", (e) => e.target === this.el && this.close());
   }
   get visible() {
     return !this.el.classList.contains("hidden");
@@ -50,7 +51,7 @@ export class BuildPanel {
       .join("");
     this.el.innerHTML = `<div class="panel"><h2>Blueprints</h2>
       <div class="muted small">Pick something to build, then aim where it goes: <b>left click</b> builds it, <b>R</b> rotates, <b>right click</b> cancels. E next to your own building with the hammer takes it down (half the materials back).</div>
-      <div class="recipes">${rows}</div><div class="row"><button data-act="close">Done</button></div></div>`;
+      <div class="recipes">${rows}</div><div class="row"><button data-act="close">Done <span class="key-hint">Esc</span></button></div></div>`;
     this.el.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>
       b.addEventListener("click", () => {
         if (b.dataset.act === "close") return this.close();

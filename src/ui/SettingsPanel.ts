@@ -55,7 +55,7 @@ export class SettingsPanel {
         <label class="field"><span class="lbl">Volume <span class="val" data-for="vol">${Math.round(s.volume * 100)}%</span></span>
           <input type="range" id="s-vol" min="0" max="1" step="0.05" value="${s.volume}"/></label>
         <div class="row">
-          <button data-act="close">Done</button>
+          <button data-act="close">Done <span class="key-hint">Esc</span></button>
           <button class="ghost" data-act="reset">Reset to defaults</button>
         </div>
       </div>`;

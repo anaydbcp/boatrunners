@@ -3,9 +3,24 @@ import { iconHtml } from "../game/ItemModels";
 import type { Inventory } from "../game/Inventory";
 import { esc } from "./Hud";
 
-/** Everything you're carrying (Tab / I), grouped by kind, with where things come from. */
+/** What's being dragged: a bag tile or a hotbar slot. */
+export type Drag = { from: "bag"; id: ItemId } | { from: "slot"; slot: number };
+let dragging: Drag | null = null;
+export const dragState = {
+  get: () => dragging,
+  set: (d: Drag | null) => (dragging = d),
+};
+
+/**
+ * Your bag (Tab / I): every item as a tile, in your own order, opening just above the hotbar so the two read as
+ * one inventory. Drag tiles to rearrange them; drag a tool onto a hotbar slot to put it in your hand there; drag a
+ * hotbar slot back here to stow it. Click a tool to put it in the selected slot, click food to eat it.
+ */
 export class BagPanel {
   readonly el: HTMLElement;
+  /** drag-and-drop wiring for the HUD hotbar (set by the game) */
+  onToggle: (open: boolean) => void = () => {};
+  onEat: (id: ItemId) => void = () => {};
   constructor(
     parent: HTMLElement,
     private inv: Inventory,
@@ -18,45 +33,84 @@ export class BagPanel {
     return !this.el.classList.contains("hidden");
   }
   toggle(on = !this.visible) {
-    if (on) {
-      this.render();
-      this.wire();
-    }
+    if (on) this.render();
     this.el.classList.toggle("hidden", !on);
+    this.onToggle(on);
   }
+
   render() {
-    const ids = Object.keys(this.inv.items) as ItemId[];
-    const group = (kind: string, title: string) => {
-      const list = ids.filter((id) => ITEMS[id].kind === kind);
-      if (!list.length) return "";
-      return `<h3>${title}</h3><div class="bag-grid">${list
-        .map(
-          (id) =>
-            `<div class="bag-item ${kind === "tool" ? "tool" : ""} ${FOOD[id] ? "food" : ""} ${this.inv.hotbar.includes(id) ? "equipped" : ""}" data-id="${id}" title="${esc(ITEMS[id].desc)}"><span class="icon">${iconHtml(id)}</span><span>${esc(ITEMS[id].name)}</span><b>${kind === "tool" ? (this.inv.hotbar.includes(id) ? `slot ${this.inv.hotbar.indexOf(id) + 1}` : "click to equip") : this.inv.count(id)}</b>${FOOD[id] ? `<i class="heal">❤ +${FOOD[id]!.heal}</i>` : ""}</div>`,
-        )
-        .join("")}</div>`;
-    };
-    // (clicks are wired after render)
-    this.el.innerHTML = `<div class="panel"><h2>Bag</h2>${group("currency", "Purse") + group("tool", "Tools") + group("material", "Materials") + group("food", "Food & catch") || `<p class="muted">Empty.</p>`}
-      <p class="muted small">Click a tool to put it in the selected hotbar slot (${this.inv.selected + 1}). Click food to eat it (or press F to eat your best food); cooked food keeps you well fed. Gather with E at trees, rocks, bushes and tall plants · craft at the tables in An Vĩnh's square · fish from the dock or your boat.</p></div>`;
+    const inv = this.inv;
+    const tiles = inv
+      .bagItems()
+      .map((id) => {
+        const def = ITEMS[id];
+        const slot = inv.hotbar.indexOf(id);
+        const n = inv.count(id);
+        const cls = ["tile", def.kind, slot >= 0 ? "equipped" : "", FOOD[id] ? "food" : ""].join(" ");
+        return `<div class="${cls}" draggable="true" data-id="${id}" data-tip="${esc(`${def.name}: ${def.desc}${FOOD[id] ? ` (❤ +${FOOD[id]!.heal})` : ""}`)}">
+          <span class="icon">${iconHtml(id)}</span>${n > 1 ? `<span class="n">${n}</span>` : ""}${slot >= 0 ? `<span class="in-slot">${slot + 1}</span>` : ""}</div>`;
+      })
+      .join("");
+    this.el.innerHTML = `<div class="panel">
+      <div class="bag-head"><h2>Bag</h2><span class="purse-inline">🪙 ${inv.count("coin")} đồng</span><button class="ghost small" data-act="close">Close (Tab)</button></div>
+      <div class="bag-grid">${tiles || `<p class="muted">Empty.</p>`}</div>
+      <div class="bag-tip muted small">Drag to rearrange · drag a tool onto the hotbar below · drag it back to stow it · click food to eat</div>
+    </div>`;
+    this.wire();
   }
-  /** Tool clicks equip into the selected hotbar slot. */
-  onEat: (id: ItemId) => void = () => {};
-  wire() {
-    this.el.querySelectorAll<HTMLElement>(".bag-item.food").forEach((el) =>
+
+  private wire() {
+    const tip = this.el.querySelector<HTMLElement>(".bag-tip")!;
+    const defaultTip = tip.textContent;
+    this.el.querySelector<HTMLButtonElement>("[data-act=close]")?.addEventListener("click", () => this.toggle(false));
+    const grid = this.el.querySelector<HTMLElement>(".bag-grid")!;
+    grid.querySelectorAll<HTMLElement>(".tile").forEach((el) => {
+      const id = el.dataset.id as ItemId;
+      el.addEventListener("mouseenter", () => (tip.textContent = el.dataset.tip ?? ""));
+      el.addEventListener("mouseleave", () => (tip.textContent = defaultTip));
       el.addEventListener("click", () => {
-        this.onEat(el.dataset.id as ItemId);
-        this.render();
-        this.wire();
-      }),
-    );
-    this.el.querySelectorAll<HTMLElement>(".bag-item.tool").forEach((el) =>
-      el.addEventListener("click", () => {
-        this.inv.equip(el.dataset.id as never);
-        this.render();
-        this.wire();
-      }),
-    );
+        if (FOOD[id]) this.onEat(id);
+        else if (ITEMS[id].kind === "tool") this.inv.equip(id);
+      });
+      el.addEventListener("dragstart", (e) => {
+        dragState.set({ from: "bag", id });
+        e.dataTransfer?.setData("text/plain", id);
+        el.classList.add("dragging");
+      });
+      el.addEventListener("dragend", () => {
+        dragState.set(null);
+        el.classList.remove("dragging");
+      });
+      el.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        el.classList.add("over");
+      });
+      el.addEventListener("dragleave", () => el.classList.remove("over"));
+      el.addEventListener("drop", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        el.classList.remove("over");
+        this.dropOnBag(id);
+      });
+    });
+    // dropping on empty bag space: to the end (bag tile) or stow (hotbar slot)
+    grid.addEventListener("dragover", (e) => e.preventDefault());
+    grid.addEventListener("drop", (e) => {
+      e.preventDefault();
+      this.dropOnBag(null);
+    });
+  }
+
+  private dropOnBag(before: ItemId | null) {
+    const d = dragState.get();
+    dragState.set(null);
+    if (!d) return;
+    if (d.from === "bag") this.inv.moveInBag(d.id, before);
+    else {
+      const id = this.inv.hotbar[d.slot];
+      this.inv.unequip(d.slot);
+      if (id) this.inv.moveInBag(id, before);
+    }
   }
 
   dispose() {

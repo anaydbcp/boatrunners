@@ -12,6 +12,8 @@ export abstract class Panel {
     this.el = document.createElement("div");
     this.el.className = "overlay crafting hidden";
     parent.appendChild(this.el);
+    // clicking the dimmed world around the panel closes it too
+    this.el.addEventListener("mousedown", (e) => e.target === this.el && this.close());
   }
   get visible() {
     return !this.el.classList.contains("hidden");
@@ -79,7 +81,7 @@ export class QuestBoardPanel extends Panel {
       <h2>Guild quest board</h2>
       <div class="muted small">Rank: <b>${esc(q.rank)}</b> · ⭐ ${q.inv.count("renown")} contracts done · 🪙 ${q.inv.count("coin")} · new contracts every in-game day</div>
       <div class="recipes">${rows}${olderRows}</div>
-      <div class="row"><button data-act="close">Done</button></div></div>`;
+      <div class="row"><button data-act="close">Done <span class="key-hint">Esc</span></button></div></div>`;
     this.wire((b) => {
       if (b.dataset.accept) q.accept(b.dataset.accept);
       if (b.dataset.turnin) q.turnIn(b.dataset.turnin);
@@ -106,7 +108,7 @@ export class MarketPanel extends Panel {
     const buy = Object.entries(BUY_PRICES) as [ItemId, number][];
     this.el.innerHTML = `<div class="panel">
       <h2>${esc(M.name)}</h2>
-      <div class="muted small">Your purse: 🪙 ${inv.count("coin")} · ${esc(M.note)}</div>
+      <div class="muted small">${esc(M.note)}</div>
       <h3>Sell</h3>
       <div class="recipes">${
         sell.length
@@ -126,7 +128,8 @@ export class MarketPanel extends Panel {
             <div class="inputs"><span class="need">🪙 ${p}</span></div><button class="small" data-buy="${id}" ${inv.count("coin") >= p && !full ? "" : "disabled"}>${full ? "Have it" : "Buy"}</button></div>`;
         })
         .join("")}</div>
-      <div class="row"><button data-act="close">Done</button></div></div>`;
+      <div class="row"><button data-act="close">Done <span class="key-hint">Esc</span></button></div></div>
+      <div class="purse-big" title="Your purse"><span class="coin">🪙</span><b>${inv.count("coin").toLocaleString()}</b><span>đồng</span></div>`;
     this.wire((b) => {
       if (b.dataset.sell) {
         const id = b.dataset.sell as ItemId;

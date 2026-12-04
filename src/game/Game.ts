@@ -267,6 +267,9 @@ export class Game {
     this.ctx.camera.near = 0.25;
     this.ctx.camera.updateProjectionMatrix();
     this.input = new Input(this.ctx.canvas);
+    this.input.onLockLost = (byUser) => {
+      if (byUser) this.escRequested = true;
+    };
     this.labels = new CSS2DRenderer();
     this.labels.setSize(window.innerWidth, window.innerHeight);
     this.labels.domElement.className = "labels";
@@ -385,6 +388,12 @@ export class Game {
     this.hotbar = new Hotbar(this.hud.el, this.inv);
     this.bag = new BagPanel(this.hud.el, this.inv);
     this.bag.onEat = (id) => this.eat(id);
+    this.bag.onToggle = (open) => {
+      // the bag needs the mouse (drag things around); the hotbar under it takes drops while it's open
+      this.hotbar?.setEditing(open);
+      if (open) this.input.unlock();
+      else this.input.lock();
+    };
     this.inv.onHotbarFull = (id) => this.hud?.toast(`${ITEMS[id].icon} ${ITEMS[id].name} is in your bag: open it (Tab) and click it to put it in your hand.`);
     this.lastCoins = this.inv.count("coin");
     this.inv.onChange = () => {
@@ -1300,37 +1309,37 @@ export class Game {
   private handleUiKeys() {
     const input = this.input;
     const hud = this.hud!;
-    if (hud.chatOpen) {
+    // Esc closes whatever is open first; only with nothing open does it bring up the pause menu
+    const esc = input.pressedRaw("Escape");
+    const busy = () => {
       input.suspended = true;
-      return;
-    }
-    if (this.notice?.visible) {
-      input.suspended = true;
+      this.escRequested = false;
+      hud.setClickToPlay(false);
+    };
+    if (hud.chatOpen || this.notice?.visible) return busy();
+    if (this.settingsPanel.visible) {
+      busy();
+      if (esc) this.settingsPanel.close();
       return;
     }
     for (const panel of [this.craft, this.board, this.market, this.buildPanel, this.journalPanel])
       if (panel?.visible) {
-        input.suspended = true;
-        if (input.pressedRaw("Escape")) panel.close();
+        busy();
+        if (esc) panel.close();
         return;
       }
-    if (this.settingsPanel.visible) {
-      input.suspended = true;
-      if (input.pressedRaw("Escape")) this.settingsPanel.close();
-      return;
-    }
     if (this.pause!.visible) {
-      input.suspended = true;
-      if (input.pressedRaw("Escape")) this.resume();
+      busy();
+      if (esc) this.resume();
       return;
     }
     input.suspended = false;
     if (input.pressed("KeyT") || input.pressed("Enter")) {
-      this.wasLocked = false;
       input.unlock();
       hud.openChat();
       return;
     }
+    if (input.pressed("KeyH")) this.quests?.toggleTracker();
     if (input.pressed("F3")) hud.debugOn = !hud.debugOn;
 
     if (input.pressed("KeyZ")) this.emote("wave");
@@ -1345,9 +1354,6 @@ export class Game {
     }
     if (input.pressed("Tab") || input.pressed("KeyI")) {
       this.bag?.toggle();
-      // the bag needs the mouse (click tools to equip them)
-      if (this.bag?.visible) input.unlock();
-      else input.lock();
       this.quests?.flag("bag");
     }
     // hotbar: number keys, or the mouse wheel in first person (in third person the wheel zooms the camera)
@@ -1362,24 +1368,24 @@ export class Game {
       input.wheel = 0;
     }
     if (this.bag?.visible) {
-      // the bag holds the mouse: Esc just closes it, and losing pointer lock isn't "pause"
-      if (input.pressedRaw("Escape")) {
-        this.bag.toggle(false);
-        input.lock();
-      }
-      this.wasLocked = false;
+      // the bag holds the mouse (you can still walk): Esc just closes it
+      this.escRequested = false;
+      hud.setClickToPlay(false);
+      if (esc) this.bag.toggle(false);
       return;
     }
-    // Browsers swallow Esc to release pointer lock; treat losing the lock as "open menu".
-    if (input.pressedRaw("Escape") || (!input.locked && document.hasFocus() && this.wasLocked)) {
-      this.wasLocked = false;
+    // Browsers swallow the Esc that releases pointer lock, so Input reports it (switching tabs doesn't count)
+    if (esc || this.escRequested) {
+      this.escRequested = false;
       input.unlock();
+      hud.setClickToPlay(false);
       this.pause!.show();
       return;
     }
-    if (input.locked) this.wasLocked = true;
+    // the mouse is free (back from another tab, or a menu closed with Esc): one click on the world picks it up again
+    hud.setClickToPlay(!input.locked && document.hasFocus());
   }
-  private wasLocked = false;
+  private escRequested = false;
   settingsPanel!: SettingsPanel;
 
   /** If frames are consistently slow, step the graphics quality down (once per level, with a note). */
@@ -1727,6 +1733,7 @@ export class Game {
     this.swinging = Math.max(0, this.swinging - dt);
     // health comes back after a few quiet seconds (sooner and faster when well fed)
     const fed = performance.now() < this.fedUntil;
+    this.hud?.setFed(fed);
     if (this.hp < 100 && performance.now() - this.lastHurt > (fed ? 2500 : 5000)) {
       this.hp = Math.min(100, this.hp + (fed ? 12 : 6) * dt);
       this.hud?.setHealth(this.hp, 100);

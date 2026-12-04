@@ -28,6 +28,7 @@ export class PauseMenu {
     this.el = document.createElement("div");
     this.el.className = "overlay pause hidden";
     parent.appendChild(this.el);
+    this.el.addEventListener("mousedown", (e) => e.target === this.el && this.o.onResume());
     this.render();
   }
 
@@ -60,7 +61,7 @@ export class PauseMenu {
             : `<p class="muted">Solo test world — nothing is shared. Create or join an SMP world from the main menu to play with friends.</p>`
         }
         <div class="row">
-          <button data-act="resume">Resume</button>
+          <button data-act="resume">Resume <span class="key-hint">Esc</span></button>
           <button class="ghost" data-act="settings">Settings</button>
           <button class="ghost" data-act="respawn">Return to spawn</button>
           <button class="ghost" data-act="recall">Recall my boat</button>

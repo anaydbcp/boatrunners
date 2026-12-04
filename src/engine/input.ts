@@ -9,7 +9,14 @@ export class Input {
   locked = false;
   /** When true (chat/menu open) gameplay input is suppressed. */
   suspended = false;
+  /**
+   * The pointer lock was lost. `byUser` is true when the player pressed Esc (the browser eats that keypress), false
+   * when the game released it or the tab / window lost focus — those shouldn't open the pause menu.
+   */
+  onLockLost: (byUser: boolean) => void = () => {};
   private canvas: HTMLElement;
+  private lastBlur = -1e9;
+  private releasing = false;
 
   // gamepad snapshot
   pad = { lx: 0, ly: 0, rx: 0, ry: 0, a: false, b: false, x: false, y: false, lb: false, rb: false, lt: 0, rt: 0 };
@@ -25,9 +32,25 @@ export class Input {
       if (["Space", "Tab", "ArrowUp", "ArrowDown"].includes(e.code)) e.preventDefault();
     });
     window.addEventListener("keyup", (e) => this.down.delete(e.code));
-    window.addEventListener("blur", () => this.down.clear());
+    const blurred = () => {
+      this.down.clear();
+      this.lastBlur = performance.now();
+    };
+    window.addEventListener("blur", blurred);
+    document.addEventListener("visibilitychange", () => document.hidden && blurred());
     document.addEventListener("pointerlockchange", () => {
+      const was = this.locked;
       this.locked = document.pointerLockElement === this.canvas;
+      if (!was || this.locked) return;
+      const ours = this.releasing;
+      this.releasing = false;
+      if (ours) return this.onLockLost(false);
+      // blur can land just after the lock change when alt-tabbing: decide a moment later
+      const at = performance.now();
+      window.setTimeout(() => {
+        const focusLoss = document.hidden || !document.hasFocus() || this.lastBlur > at - 400;
+        this.onLockLost(!focusLoss && !this.locked);
+      }, 160);
     });
     window.addEventListener("mousemove", (e) => {
       if (!this.locked) return;
@@ -59,7 +82,10 @@ export class Input {
     p?.catch?.(() => {});
   }
   unlock() {
-    if (document.pointerLockElement) document.exitPointerLock();
+    if (document.pointerLockElement) {
+      this.releasing = true;
+      document.exitPointerLock();
+    }
   }
 
   isDown(code: string) {

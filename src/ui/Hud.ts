@@ -29,18 +29,18 @@ export class Hud {
       <div class="banner"><div class="banner-name"></div><div class="banner-sub"></div></div>
       <div class="prompt"></div>
       <div class="online"></div>
-      <div class="chat"><div class="chat-log"></div><input class="chat-input" maxlength="200" placeholder="Say something… (Enter to send, Esc to cancel)"/></div>
+      <div class="chat"><div class="chat-log"></div><input class="chat-input" maxlength="200" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="boatrunners-chat" placeholder="Say something… (Enter to send, Esc to cancel)"/></div>
       <div class="toasts"></div>
       <div class="debug"></div>
       <div class="net-status"></div>
       <div class="crosshair"></div>
       <div class="hurt"></div>
-      <div class="health hidden"><div class="health-fill"></div></div>
+      <div class="vitals full"><div class="heart">❤</div><div class="health"><div class="health-fill"></div><div class="health-shine"></div></div><div class="hp-num">100</div><div class="fed-tag" title="Well fed: health comes back faster">🍲 well fed</div></div>
+      <div class="click-to-play">Click to play</div>
       <div class="binoculars"></div>
       <div class="held-compass"><div class="rose">${["N", "E", "S", "W"]
         .map((d, i) => `<b style="transform: rotate(${i * 90}deg) translate(-50%, -46px)">${d}</b>`)
-        .join("")}</div><div class="needle"></div><div class="deg"></div></div>
-      <div class="hint">WASD move · Shift sprint · Space jump · E use · 1–6 tools · Tab bag · F eat · J journal · T chat · Esc menu</div>`;
+        .join("")}</div><div class="needle"></div><div class="deg"></div></div>`;
     parent.appendChild(this.el);
     const q = (s: string) => this.el.querySelector(s) as HTMLElement;
     this.compass = q(".compass");
@@ -109,12 +109,25 @@ export class Hud {
     window.setTimeout(() => el.remove(), 1900);
   }
 
-  /** Health bar (only shown while hurt). */
+  /** Health bar (bottom left, always shown). */
   setHealth(hp: number, max: number) {
-    const bar = this.el.querySelector<HTMLElement>(".health")!;
-    bar.classList.toggle("hidden", hp >= max);
-    (bar.firstElementChild as HTMLElement).style.width = `${Math.max(0, (hp / max) * 100)}%`;
-    bar.classList.toggle("low", hp < max * 0.3);
+    const v = this.el.querySelector<HTMLElement>(".vitals")!;
+    v.querySelector<HTMLElement>(".health-fill")!.style.width = `${Math.max(0, (hp / max) * 100)}%`;
+    v.querySelector<HTMLElement>(".hp-num")!.textContent = String(Math.max(0, Math.ceil(hp)));
+    v.classList.toggle("low", hp < max * 0.3);
+    v.classList.toggle("full", hp >= max);
+  }
+  private fed = false;
+  setFed(on: boolean) {
+    if (on === this.fed) return;
+    this.fed = on;
+    this.el.querySelector(".vitals")!.classList.toggle("fed", on);
+  }
+  private clickToPlay = false;
+  setClickToPlay(on: boolean) {
+    if (on === this.clickToPlay) return;
+    this.clickToPlay = on;
+    this.el.classList.toggle("unlocked", on);
   }
 
   /** Red flash at the screen edges when you take a hit. */

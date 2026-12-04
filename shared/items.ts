@@ -55,7 +55,7 @@ export const ITEMS = {
   com: { name: "Cơm (cooked rice)", icon: "🍚", kind: "food", stack: 99, desc: "Rice cooked over a hearth. The islanders pay well for it." },
   grilled_fish: { name: "Cá nướng (grilled fish)", icon: "🍢", kind: "food", stack: 99, desc: "Fish grilled over a hearth with a little salt." },
   // money and progress
-  coin: { name: "Đồng coins", icon: "🪙", kind: "currency", stack: 9999, desc: "Earned from quests and the market." },
+  coin: { name: "Đồng", icon: "🪙", kind: "currency", stack: 9999, desc: "Earned from quests and the market." },
   renown: { name: "Guild renown", icon: "⭐", kind: "stat", stack: 9999, desc: "Quests completed for the An Vĩnh guild." },
 } as const satisfies Record<string, ItemDef>;
 

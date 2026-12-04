@@ -108,7 +108,7 @@ export class JournalPanel extends Panel {
       .join("");
     this.el.innerHTML = `<div class="panel journal"><h2>📓 Sổ tay · Journal</h2>
       <div class="muted small">${t.have} of ${t.of} discovered. Explore new places, catch and gather new things, get close to wildlife and build: every first discovery pays a few coins.</div>
-      ${sections}<div class="row"><button data-act="close">Close</button></div></div>`;
+      ${sections}<div class="row"><button data-act="close">Close <span class="key-hint">Esc</span></button></div></div>`;
     this.wire(() => {});
   }
 }

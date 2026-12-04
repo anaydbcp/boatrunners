@@ -16,6 +16,7 @@ export class CraftingPanel {
     this.el = document.createElement("div");
     this.el.className = "overlay crafting hidden";
     parent.appendChild(this.el);
+    this.el.addEventListener("mousedown", (e) => e.target === this.el && this.close());
   }
 
   get visible() {
@@ -73,7 +74,7 @@ export class CraftingPanel {
         })
         .join("")}</div>
       <div class="muted small">You carry: ${have.length ? have.map((id) => `${iconHtml(id)} ${this.inv.count(id)}`).join(" · ") : "no materials yet. Press E at trees, rocks, bushes and tall plants to gather."}</div>
-      <div class="row"><button data-act="close">Done</button></div>
+      <div class="row"><button data-act="close">Done <span class="key-hint">Esc</span></button></div>
     </div>`;
     this.el.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>
       b.addEventListener("click", () => {

@@ -93,6 +93,18 @@ export class Quests {
     this.tracker = document.createElement("div");
     this.tracker.className = "tracker";
     hudEl.appendChild(this.tracker);
+    this.trackerClosed = prefGet("tracker_closed") === "1";
+    this.tracker.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("[data-t=toggle]")) this.toggleTracker();
+    });
+  }
+
+  /** The top-left tracker folds down to a small tab (H, or click it) and opens again the same way. */
+  private trackerClosed = false;
+  toggleTracker() {
+    this.trackerClosed = !this.trackerClosed;
+    prefSet("tracker_closed", this.trackerClosed ? "1" : "0");
+    this.render();
   }
 
   get day() {
@@ -182,6 +194,19 @@ export class Quests {
   private lastHtml = "";
   private render() {
     const parts: string[] = [];
+    if (this.trackerClosed && (this.tutorial >= 0 || this.active.length)) {
+      const ch = this.tutorial >= 0 ? chapterOf(this.tutorial) : null;
+      const what = ch ? `${ch.title} · ${this.tutorial - ch.start}/${ch.steps.length}` : `Contracts · ${this.active.filter((a) => this.progress(a).ready).length}/${this.active.length} ready`;
+      const html = `<button class="t-pill" data-t="toggle">📜 ${what} <kbd>H</kbd></button>`;
+      if (html !== this.lastHtml) {
+        this.tracker.innerHTML = html;
+        this.tracker.classList.remove("hidden");
+        this.tracker.classList.add("closed");
+        this.lastHtml = html;
+      }
+      return;
+    }
+    this.tracker.classList.remove("closed");
     if (this.tutorial >= 0) {
       const ch = chapterOf(this.tutorial)!;
       const steps = ch.steps.map((s, k) => {
@@ -202,7 +227,7 @@ export class Quests {
           .join("")}</ul>`,
       );
     }
-    const html = parts.join("");
+    const html = parts.length ? `<button class="t-close" data-t="toggle" title="Hide (H)">H · hide</button>${parts.join("")}` : "";
     if (html !== this.lastHtml) {
       this.tracker.innerHTML = html;
       this.tracker.classList.toggle("hidden", !html);
