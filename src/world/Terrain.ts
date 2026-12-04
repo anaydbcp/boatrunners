@@ -272,7 +272,7 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
       t.mesh = new THREE.Mesh(geo, this.mat);
       t.mesh.position.set(this.origin + t.tx * TILE, 0, this.origin + t.tz * TILE);
       t.mesh.receiveShadow = true;
-      t.mesh.castShadow = true;
+      t.mesh.castShadow = false; // (receives only: terrain self-shadowing filled the shadow pass)
       t.mesh.matrixAutoUpdate = false;
       t.mesh.updateMatrix();
       this.group.add(t.mesh);

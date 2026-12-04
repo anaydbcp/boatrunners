@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { PIRATE_ISLE } from "./mainland";
+import { mergeStatic } from "./mergeStatic";
 
 export class PirateFort {
   readonly group = new THREE.Group();
@@ -78,7 +79,9 @@ export class PirateFort {
     const d = PIRATE_ISLE.dock;
     for (let k = 0; k < 5; k++) jobs.push(this.put(a, "pirate/dock.glb", d.x, d.z + k * 2.6, { y: 1.2, scale: 1.2 }));
     this.ship = await this.put(a, "pirate/sail_ship.glb", this.shipSpot.x, this.shipSpot.z, { scale: 4.2, y: -0.4, yaw: 0.25 });
+    this.ship.userData.dynamic = true; // (it bobs on the swell)
     await Promise.all(jobs);
+    mergeStatic(this.group);
     this.body = this.physics.world.createRigidBody(R.RigidBodyDesc.fixed());
     for (const b of this.boxes) {
       const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), b.yaw);

@@ -62,7 +62,7 @@ export class Sky {
     s.top = 45;
     s.bottom = -45;
     s.near = 1;
-    s.far = 400;
+    s.far = 240;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
     scene.add(this.sun, this.sun.target, this.hemi);
@@ -113,7 +113,7 @@ export class Sky {
 
     // Light: sun by day, cool moon by night (moon opposite the sun).
     const lightDir = elev > -0.05 ? this.sunDir : this.sunDir.clone().negate();
-    this.sun.position.copy(focus).addScaledVector(lightDir, 150);
+    this.sun.position.copy(focus).addScaledVector(lightDir, 110);
     this.sun.target.position.copy(focus);
     const dayI = THREE.MathUtils.smoothstep(elev, -0.05, 0.25);
     // strong warm key light and modest fill: saturated, contrasty "stylized nature" look rather than flat pastel

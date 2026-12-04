@@ -18,7 +18,7 @@ import { addWind } from "./Wind";
 
 const CELL = 128;
 const SUPER = 512;
-const NEAR = 190; // cell-centre distance for full meshes (impostors beyond)
+const NEAR = 160; // cell-centre distance for full meshes (impostors beyond)
 const DETAIL = 150;
 const FAR = 1500;
 const up = new THREE.Vector3(0, 1, 0);
@@ -376,7 +376,7 @@ export class MainlandNature {
         const on = d < NEAR;
         for (const m of c.meshes) {
           m.visible = on;
-          m.castShadow = d < 110;
+          m.castShadow = d < 95;
         }
         if (d > NEAR + 260) {
           this.dropMeshes(c.meshes);

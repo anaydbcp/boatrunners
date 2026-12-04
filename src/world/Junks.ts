@@ -4,6 +4,7 @@
 import * as THREE from "three";
 import { coastX } from "./mainland";
 import { waveHeight } from "./waves";
+import { mergeStatic } from "./mergeStatic";
 
 type P = [number, number];
 
@@ -77,7 +78,7 @@ function makeJunk(seed: number): THREE.Group {
     g.add(sail);
   }
   g.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
-  return g;
+  return mergeStatic(g) as THREE.Group;
 }
 
 interface Junk {
@@ -145,7 +146,11 @@ export class Junks {
       inner.scale.setScalar(spec.scale);
       inner.rotation.y = spec.yaw;
       g.add(inner);
+      mergeStatic(inner);
       const mixers: THREE.AnimationMixer[] = [];
+      const crew = new THREE.Group();
+      crew.name = "crew";
+      g.add(crew);
       // the crew: a few pirates standing about on deck
       const deckY = (box.max.y - box.min.y) * spec.scale * (k === 0 ? 0.16 : k === 1 ? 0.3 : 0.25);
       for (let i = 0; i < spec.crew && crewTemplates.length; i++) {
@@ -153,7 +158,7 @@ export class Junks {
         const p = clone(t.obj);
         p.position.set(((i % 2) - 0.5) * 1.2, deckY, (i - spec.crew / 2) * 1.6);
         p.rotation.y = i * 1.3;
-        g.add(p);
+        crew.add(p);
         const mx = new THREE.AnimationMixer(p);
         const idle = t.clips.get("Idle") ?? [...t.clips.values()][0];
         if (idle) mx.clipAction(idle).play();
@@ -212,19 +217,23 @@ export class Junks {
           return [ax + (bx - ax) * k, az + (bz - az) * k];
         };
         const [x, z] = along(sec * p.route.speed);
-        const far = Math.hypot(x - cam.x, z - cam.z) > 2400;
+        const dist = Math.hypot(x - cam.x, z - cam.z);
+        const far = dist > 1500;
         p.obj.visible = !far;
         if (far) continue;
+        // the crew only matters up close (skinned meshes are the expensive part)
+        const crew = p.obj.getObjectByName("crew");
+        if (crew) crew.visible = dist < 260;
         const [ax, az] = along(sec * p.route.speed + 15);
         p.obj.position.set(x, waveHeight(x, z, t) + p.sink, z);
         p.obj.rotation.set(Math.sin(t * 0.6 + x) * 0.03, Math.atan2(ax - x, az - z), Math.sin(t * 0.8 + z) * 0.05, "YXZ");
-        if (Math.hypot(x - cam.x, z - cam.z) < 400) for (const m of p.mixers) m.update(dt);
+        if (dist < 260) for (const m of p.mixers) m.update(dt);
       }
     if (this.raider?.obj.visible) for (const m of this.raider.mixers) m.update(dt);
     for (const j of this.list) {
       const r = ROUTES[j.route];
       const p = this.at(j.route, sec * r.speed + j.offset);
-      const far = Math.hypot(p.x - cam.x, p.z - cam.z) > 2200;
+      const far = Math.hypot(p.x - cam.x, p.z - cam.z) > 1300;
       j.obj.visible = !far;
       if (far) continue;
       // ease the heading so corners turn smoothly (look a little ahead)

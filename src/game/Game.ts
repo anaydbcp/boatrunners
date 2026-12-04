@@ -1249,6 +1249,10 @@ export class Game {
     this.updateWeather(dt, t, camPos);
     this.junks?.update(this.session ? this.session.net.now() : Date.now(), t, camPos);
     this.fort?.update(t, (x, z) => waveHeight(x, z, t));
+    // far-off landmarks: the fog hides them anyway, so don't draw them
+    for (const pal of this.palaces.values()) pal.group.visible = Math.hypot(pal.group.position.x - camPos.x, pal.group.position.z - camPos.z) < 1150;
+    if (this.fort) this.fort.group.visible = Math.hypot(PIRATE_ISLE.x - camPos.x, PIRATE_ISLE.z - camPos.z) < 1300;
+    this.autoQuality(dt);
     this.sky.update(tod, focus, camPos, this.ctx.renderer);
     this.dressing.setNight(this.sky.night);
     this.structures?.setNight(this.sky.night);
@@ -1354,6 +1358,28 @@ export class Game {
   }
   private wasLocked = false;
   settingsPanel!: SettingsPanel;
+
+  /** If frames are consistently slow, step the graphics quality down (once per level, with a note). */
+  private aqTime = 0;
+  private aqFrames = 0;
+  private aqWarm = 0;
+  private autoQuality(dt: number) {
+    if (this.mode !== "play" || !settings.value.autoQuality || this.input.suspended) return;
+    if ((this.aqWarm += dt) < 8) return; // let the world finish loading first
+    this.aqTime += dt;
+    this.aqFrames++;
+    if (this.aqTime < 6) return;
+    const avg = this.aqTime / this.aqFrames;
+    this.aqTime = 0;
+    this.aqFrames = 0;
+    const q = settings.value.quality;
+    if (avg > 0.026 && q !== "low") {
+      const next = q === "high" ? "medium" : "low";
+      settings.set({ quality: next });
+      this.aqWarm = 4; // give it a moment to settle at the new level
+      this.hud?.toast(`⚙ Graphics set to ${next} to keep the game smooth (change it in Settings).`);
+    }
+  }
 
   private applySettings(s: Settings) {
     const r = this.ctx.renderer;

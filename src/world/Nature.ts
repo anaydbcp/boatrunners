@@ -209,7 +209,7 @@ class Scatter {
       d.on = on;
       for (const m of d.meshes) {
         m.visible = on;
-        if (c.shadow) m.castShadow = dist < 240 + c.cell * 0.71;
+        if (c.shadow) m.castShadow = dist < 70 + c.cell * 0.71; // (the sun's shadow box is only ±45 m)
       }
     }
     for (const im of this.impostors) {

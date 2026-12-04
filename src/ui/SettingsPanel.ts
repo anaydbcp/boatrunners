@@ -80,7 +80,7 @@ export class SettingsPanel {
     this.el.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>
       b.addEventListener("click", () => {
         if (b.dataset.q) {
-          settings.set({ quality: b.dataset.q as Quality });
+          settings.set({ quality: b.dataset.q as Quality, autoQuality: false });
           this.render();
         } else if (b.dataset.cam) {
           settings.set({ camera: b.dataset.cam as CameraView });

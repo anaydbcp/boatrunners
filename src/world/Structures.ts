@@ -5,6 +5,7 @@ import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { BP as BLUEPRINTS, type BlueprintId, type Structure } from "../../shared/buildings";
 import { composeHouse, DEFAULT_CONV, StaticBatch } from "./Builder";
+import { mergeStatic } from "./mergeStatic";
 import type { Terrain } from "./Terrain";
 import { waveHeight } from "./waves";
 
@@ -80,7 +81,7 @@ function noticeBoard(): THREE.Group {
     g.add(pin);
   }
   g.traverse((o) => ((o as THREE.Mesh).isMesh ? (((o as THREE.Mesh).castShadow = true), ((o as THREE.Mesh).receiveShadow = true)) : 0));
-  return g;
+  return mergeStatic(g) as THREE.Group;
 }
 
 export interface BuiltStructure {

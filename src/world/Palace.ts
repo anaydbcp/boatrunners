@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { StaticBatch } from "./Builder";
+import { mergeStatic } from "./mergeStatic";
 
 const up = new THREE.Vector3(0, 1, 0);
 
@@ -283,6 +284,7 @@ export class Palace {
       console.warn("[palace] props", e);
     }
 
+    mergeStatic(this.group); // dozens of pieces → a few draw calls
     // colliders
     this.group.updateMatrixWorld(true);
     this.body = this.physics.world.createRigidBody(R.RigidBodyDesc.fixed());

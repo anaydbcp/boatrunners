@@ -15,9 +15,11 @@ export interface Settings {
   volume: number;
   /** first-person (default, most immersive) or over-the-shoulder third-person; V toggles in game */
   camera: CameraView;
+  /** lower the quality automatically if the game runs slowly (off once you pick a quality yourself) */
+  autoQuality: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { sensitivity: 1, invertY: false, fov: 70, quality: "high", volume: 0.8, camera: "first" };
+export const DEFAULT_SETTINGS: Settings = { sensitivity: 1, invertY: false, fov: 70, quality: "high", volume: 0.8, camera: "first", autoQuality: true };
 
 const KEY = "settings_v1";
 const clamp = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
@@ -37,6 +39,7 @@ function load(): Settings {
     quality: raw.quality === "low" || raw.quality === "medium" || raw.quality === "high" ? raw.quality : d.quality,
     volume: clamp(raw.volume, 0, 1, d.volume),
     camera: raw.camera === "third" || raw.camera === "first" ? raw.camera : d.camera,
+    autoQuality: typeof raw.autoQuality === "boolean" ? raw.autoQuality : d.autoQuality,
   };
 }
 
