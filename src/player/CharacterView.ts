@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { DYE_COLORS, HAIR_COLORS, SKIN_TONES, type AnimState, type LookStyle } from "../../shared/protocol";
 import type { CharacterAsset } from "../assets/Assets";
+import { PaddleRig } from "./PaddleRig";
 
 /** Animated Quaternius villager. AnimState names map to clip keys from characters.json. */
 export class CharacterView {
@@ -153,6 +154,28 @@ export class CharacterView {
       return;
     }
     this.play(a, a === "jump" ? 0.1 : 0.2);
+  }
+
+  private paddle: PaddleRig | null = null;
+  /**
+   * Paddling a small boat: show a paddle stroking with the inputs (null: put it away). The empty-handed rowing pose
+   * goes with it, so a held tool is hidden while paddling.
+   */
+  setPaddle(input: { throttle: number; turn: number } | null, dt: number) {
+    if (!input) {
+      if (this.paddle) {
+        this.paddle.obj.removeFromParent();
+        this.paddle = null;
+        if (this.heldObj) this.heldObj.visible = true;
+      }
+      return;
+    }
+    if (!this.paddle) {
+      this.paddle = new PaddleRig();
+      this.root.add(this.paddle.obj);
+    }
+    if (this.heldObj) this.heldObj.visible = false;
+    this.paddle.update(dt, input.throttle, input.turn);
   }
 
   update(dt: number) {

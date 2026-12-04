@@ -1,0 +1,225 @@
+// The pirate fleet: crewed pirate ships of every size patrolling fixed routes out of Đảo Hải Tặc, plus the raiding
+// ship that anchors off a town during a raid. Positions are a pure function of the shared clock, so every player
+// sees the same ship in the same place. Each hull has a kinematic box collider, so boats and swimmers bump into
+// them instead of passing through. Every ship carries a visible crew standing on
+// its deck; there's no crewless traffic at sea.
+import * as THREE from "three";
+import { waveHeight } from "./waves";
+import { mergeStatic } from "./mergeStatic";
+import { RAPIER as R, type Physics } from "../engine/physics";
+import type RAPIER from "@dimforge/rapier3d-compat";
+
+type P = [number, number];
+
+function circle(cx: number, cz: number, r: number, n = 24): P[] {
+  return Array.from({ length: n + 1 }, (_, i) => [cx + Math.cos((i / n) * Math.PI * 2) * r, cz + Math.sin((i / n) * Math.PI * 2) * r] as P);
+}
+/** Out and back along a polyline. */
+function pingPong(pts: P[]): P[] {
+  return [...pts, ...pts.slice(0, -1).reverse()];
+}
+
+/**
+ * Pirate ship classes (Quaternius ship pack + Pirate Kit), smallest to biggest: model, scale, waterline, crew size,
+ * heading fix (bow to +z). `flag` paints the sails black so pirates read as pirates at a glance.
+ */
+export const PIRATE_SHIPS = [
+  { name: "raft", path: "pirate/raft.glb", scale: 0.22, sink: 0.1, crew: 2, yaw: 0, flag: false },
+  { name: "cutter", path: "pirate/sail_boat.glb", scale: 7.5, sink: -0.25, crew: 2, yaw: 0, flag: true },
+  { name: "sloop", path: "pirate/small_ship.glb", scale: 1.6, sink: -0.15, crew: 3, yaw: Math.PI / 2, flag: false },
+  { name: "longship", path: "pirate/viking_boat.glb", scale: 2.6, sink: -0.2, crew: 4, yaw: 0, flag: true },
+  { name: "galleon", path: "pirate/sail_ship.glb", scale: 4.2, sink: -0.4, crew: 5, yaw: 0, flag: true },
+  { name: "flagship", path: "pirate/ship.glb", scale: 1.5, sink: -1.7, crew: 6, yaw: Math.PI / 2, flag: false },
+] as const;
+const SHIP = (name: (typeof PIRATE_SHIPS)[number]["name"]) => PIRATE_SHIPS.findIndex((s) => s.name === name);
+
+// every route is checked to stay in water at least 3 m deep (sample the terrain along it when changing one)
+const PIRATE_ROUTES: { pts: P[]; speed: number; ship: number }[] = [
+  // the big ships patrol around their island and out into the open sea
+  { pts: circle(-600, -1500, 600, 20), speed: 4.2, ship: SHIP("galleon") }, // (clear of the mainland coast and the isle)
+  { pts: pingPong([[-800, -2080], [-500, -1500], [-200, -900], [300, -700], [700, -300]]), speed: 4.5, ship: SHIP("flagship") },
+  { pts: circle(-800, -2300, 330, 16), speed: 3.4, ship: SHIP("galleon") },
+  // longships and cutters range wide: round Lý Sơn's outer waters and down toward the mainland
+  { pts: circle(150, 150, 760, 24), speed: 5, ship: SHIP("longship") },
+  { pts: pingPong([[-820, -2100], [-950, -1700], [-1050, -1200], [-1000, -600]]), speed: 3.2, ship: SHIP("sloop") },
+  { pts: pingPong([[-600, -2000], [-200, -1600], [400, -1500], [900, -900], [1000, -200]]), speed: 5.5, ship: SHIP("cutter") },
+  { pts: circle(-300, -1100, 420, 18), speed: 4.8, ship: SHIP("cutter") },
+  { pts: pingPong([[-640, -2060], [-300, -2400], [200, -2300], [500, -1900]]), speed: 4, ship: SHIP("longship") },
+  // a raft of scouts skulking off Đảo Bé
+  { pts: circle(-450, 650, 260, 16), speed: 2.2, ship: SHIP("raft") },
+];
+
+/** Beyond this the crew is a couple of pixels tall: hide them. Inside ANIM_DIST they're animated. */
+const CREW_DIST = 700;
+const ANIM_DIST = 260;
+const FAR = 1500;
+
+type Ship = { obj: THREE.Group; sink: number; mixers: THREE.AnimationMixer[]; crew: THREE.Object3D; body: RAPIER.RigidBody | null };
+/** Hulls only collide within this range of the camera (parked far below the sea otherwise). */
+const COLLIDE_DIST = 300;
+
+/** Up-facing surfaces under (x, z) of a model, lowest first: decks and floors (hull bottoms face down; sails are vertical). */
+function deckAt(meshes: THREE.Object3D[], x: number, z: number, top: number): number | null {
+  const ray = new THREE.Raycaster(new THREE.Vector3(x, top + 1, z), new THREE.Vector3(0, -1, 0));
+  const n = new THREE.Vector3();
+  let best: number | null = null;
+  for (const h of ray.intersectObjects(meshes, true)) {
+    if (!h.face) continue;
+    n.copy(h.face.normal).transformDirection(h.object.matrixWorld);
+    if (n.y > 0.6 && (best === null || h.point.y < best)) best = h.point.y;
+  }
+  return best;
+}
+
+export class Fleet {
+  readonly group = new THREE.Group();
+  private pirates: (Ship & { route: (typeof PIRATE_ROUTES)[number]; cum: number[] })[] = [];
+  private raider: Ship | null = null;
+  private loaded = false;
+
+  constructor(scene: THREE.Scene) {
+    this.group.name = "fleet";
+    scene.add(this.group);
+  }
+
+  /** Load the pirate fleet (models + crew standing on deck). */
+  async addPirates(assets: import("../assets/Assets").Assets, physics: Physics | null, crewTemplates: { obj: THREE.Object3D; clips: Map<string, THREE.AnimationClip> }[]) {
+    const { clone } = await import("three/examples/jsm/utils/SkeletonUtils.js");
+    const blackSail = new THREE.MeshStandardMaterial({ color: 0x24201c, roughness: 0.95, side: THREE.DoubleSide });
+    let seq = 0;
+    const makeShip = async (k: number): Promise<Ship> => {
+      const spec = PIRATE_SHIPS[k];
+      const m = await assets.instance(spec.path);
+      if (spec.flag)
+        m.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
+          // the sail cloth (the "…Sail" meshes); a longship keeps its red stripes
+          const inSail = /sail/i.test(`${mesh.name} ${mesh.parent?.name ?? ""}`) || /^(sail|fabric)$/i.test(mat?.name ?? "");
+          if (mesh.isMesh && mat && !Array.isArray(mat) && inSail && !/red/i.test(mat.name)) mesh.material = blackSail;
+        });
+      const box = new THREE.Box3().setFromObject(m);
+      const c = box.getCenter(new THREE.Vector3());
+      const g = new THREE.Group();
+      const inner = new THREE.Group();
+      inner.add(m);
+      m.position.set(-c.x, 0, -c.z);
+      inner.scale.setScalar(spec.scale);
+      inner.rotation.y = spec.yaw;
+      g.add(inner);
+      mergeStatic(inner);
+      g.updateMatrixWorld(true);
+      // the crew: pirates standing about on the deck, spread along the hull
+      const hull = new THREE.Box3().setFromObject(inner);
+      const len = hull.max.z - hull.min.z, beam = hull.max.x - hull.min.x;
+      const mixers: THREE.AnimationMixer[] = [];
+      const crew = new THREE.Group();
+      crew.name = "crew";
+      g.add(crew);
+      for (let i = 0; i < spec.crew && crewTemplates.length; i++) {
+        const t = crewTemplates[(k + i + seq) % crewTemplates.length];
+        const f = i / Math.max(1, spec.crew - 1);
+        const z = hull.min.z + len * (0.3 + 0.4 * f);
+        const x = (i % 2 ? 1 : -1) * beam * (spec.crew > 2 ? 0.16 : 0.08);
+        const y = deckAt([inner], x, z, hull.max.y) ?? hull.min.y + (hull.max.y - hull.min.y) * 0.25;
+        const p = clone(t.obj);
+        p.position.set(x, y, z);
+        p.rotation.y = i * 2.1 + seq;
+        crew.add(p);
+        const mx = new THREE.AnimationMixer(p);
+        const idle = t.clips.get("Idle") ?? [...t.clips.values()][0];
+        if (idle) mx.clipAction(idle).play();
+        mx.update(Math.random() * 3);
+        mixers.push(mx);
+      }
+      seq++;
+      g.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
+      this.group.add(g);
+      // the hull (up to its deck, not the masts) as a box collider
+      let body: RAPIER.RigidBody | null = null;
+      if (physics) {
+        const deck = deckAt([inner], 0, (hull.min.z + hull.max.z) / 2, hull.max.y) ?? hull.min.y + (hull.max.y - hull.min.y) * 0.3;
+        const h = Math.max(0.6, deck - hull.min.y + 0.4);
+        body = physics.world.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -500, 0));
+        physics.world.createCollider(
+          R.ColliderDesc.cuboid(beam * 0.42, h / 2, len * 0.46).setTranslation((hull.min.x + hull.max.x) / 2, hull.min.y + h / 2, (hull.min.z + hull.max.z) / 2).setFriction(0.6),
+          body,
+        );
+      }
+      return { obj: g, sink: spec.sink, mixers, crew, body };
+    };
+    for (const r of PIRATE_ROUTES) {
+      const cum = [0];
+      for (let i = 1; i < r.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]));
+      const s = await makeShip(r.ship);
+      this.pirates.push({ route: r, cum, ...s });
+    }
+    this.raider = await makeShip(SHIP("galleon"));
+    this.raider.obj.visible = false;
+    this.loaded = true;
+  }
+
+  /** The raiding ship at anchor off the target (or hidden when there's no raid). */
+  setRaid(anchor: [number, number] | null, land: [number, number] | null, t: number) {
+    if (!this.raider) return;
+    this.raider.obj.visible = !!anchor;
+    if (!anchor || !land) return;
+    const yaw = Math.atan2(land[0] - anchor[0], land[1] - anchor[1]) + Math.PI / 2; // broadside to the shore
+    this.raider.obj.position.set(anchor[0], waveHeight(anchor[0], anchor[1], t) + this.raider.sink, anchor[1]);
+    this.raider.obj.rotation.set(Math.sin(t * 0.5) * 0.03, yaw, Math.sin(t * 0.7) * 0.04, "YXZ");
+  }
+
+  private q = new THREE.Quaternion();
+  /** Move a hull's collider with its ship (or park it out of the way when far off or hidden). */
+  private syncBody(s: Ship, near: boolean) {
+    if (!s.body) return;
+    if (!near || !s.obj.visible) {
+      if (s.body.translation().y > -400) s.body.setNextKinematicTranslation({ x: s.obj.position.x, y: -500, z: s.obj.position.z });
+      return;
+    }
+    const p = s.obj.position;
+    this.q.setFromEuler(s.obj.rotation);
+    s.body.setNextKinematicTranslation({ x: p.x, y: p.y, z: p.z });
+    s.body.setNextKinematicRotation({ x: this.q.x, y: this.q.y, z: this.q.z, w: this.q.w });
+  }
+
+  /** `nowMs`: shared world clock; `t`: wave time. */
+  update(nowMs: number, t: number, cam: THREE.Vector3, dt = 0.016) {
+    if (!this.loaded) return;
+    const sec = nowMs / 1000;
+    for (const p of this.pirates) {
+      const L = p.cum[p.cum.length - 1];
+      const along = (d: number) => {
+        d = ((d % L) + L) % L;
+        let i = 1;
+        while (i < p.cum.length - 1 && p.cum[i] < d) i++;
+        const k = (d - p.cum[i - 1]) / Math.max(1e-6, p.cum[i] - p.cum[i - 1]);
+        const [ax, az] = p.route.pts[i - 1], [bx, bz] = p.route.pts[i];
+        return [ax + (bx - ax) * k, az + (bz - az) * k];
+      };
+      const [x, z] = along(sec * p.route.speed);
+      const dist = Math.hypot(x - cam.x, z - cam.z);
+      const far = dist > FAR;
+      p.obj.visible = !far;
+      if (far) {
+        this.syncBody(p, false);
+        continue;
+      }
+      p.crew.visible = dist < CREW_DIST;
+      const [ax, az] = along(sec * p.route.speed + 15);
+      p.obj.position.set(x, waveHeight(x, z, t) + p.sink, z);
+      p.obj.rotation.set(Math.sin(t * 0.6 + x) * 0.03, Math.atan2(ax - x, az - z), Math.sin(t * 0.8 + z) * 0.05, "YXZ");
+      this.syncBody(p, dist < COLLIDE_DIST);
+      // skinned crew are the expensive part: only animate them up close (far off they hold their pose)
+      if (dist < ANIM_DIST) for (const m of p.mixers) m.update(dt);
+    }
+    if (this.raider) {
+      this.syncBody(this.raider, this.raider.obj.position.distanceTo(cam) < COLLIDE_DIST);
+      if (this.raider.obj.visible) for (const m of this.raider.mixers) m.update(dt);
+    }
+  }
+
+  dispose() {
+    this.group.removeFromParent();
+  }
+}

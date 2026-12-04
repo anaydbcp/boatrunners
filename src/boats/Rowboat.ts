@@ -25,7 +25,7 @@ export function rowboatSpec(model: THREE.Object3D): BoatSpec {
     lateralDrag: 420,
     seat: [0, 0.02, 0.3],
     passengerSeats: [[0, 0.06, 1.12]], // stern bench, facing forward
-    waterMask: { y: 0.58, rx: 0.84, rz: 1.6 },
+    waterMask: { y: 0.58, rx: 0.8, rz: 1.47, pow: 2.2 }, // the hull at its waterline
     build: () => model.clone(true),
   };
 }

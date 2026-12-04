@@ -173,7 +173,8 @@ export class ViewModel {
   }
 
   async setHeld(id: ItemId | null) {
-    if (id === this.heldId || id === this.loading) return;
+    // (an empty hand must still clear: `loading` is null when nothing is loading)
+    if (id === this.heldId || (id !== null && id === this.loading)) return;
     this.loading = id;
     const obj = id ? await itemModel(this.assets, id) : null;
     if (this.loading !== id) return; // switched again meanwhile

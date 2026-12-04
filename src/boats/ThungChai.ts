@@ -76,7 +76,7 @@ export function thungChaiSpec(): BoatSpec {
     lateralDrag: 0,
     seat: [0, 0.06, 0.05],
     passengerSeats: [],
-    waterMask: { y: 0.5, rx: 0.95, rz: 0.95 },
+    waterMask: { y: 0.5, rx: 0.78, rz: 0.78, pow: 2 }, // the basket at its waterline
     build: makeThungChai,
   };
 }

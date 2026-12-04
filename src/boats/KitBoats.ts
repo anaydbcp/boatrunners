@@ -41,7 +41,7 @@ export function sailboatSpec(model: THREE.Object3D): BoatSpec {
     lateralDrag: 900,
     seat: [0, 0.95, 1.6],
     passengerSeats: [[0, 0.95, 0.2]],
-    waterMask: { y: 0.55, rx: 0.8, rz: 2.4 },
+    waterMask: { y: 0.55, rx: 0.96, rz: 2.1, cz: 0.38, pow: 2 }, // the hull at its waterline (the stern runs longer than the bow)
     build: () => base.clone(true),
   };
 }

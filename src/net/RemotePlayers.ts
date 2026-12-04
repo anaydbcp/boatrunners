@@ -4,7 +4,7 @@ import type { AnimState, LookId, LookStyle, OnlinePlayer, Vec3 } from "../../sha
 import type { CharacterAsset } from "../assets/Assets";
 import { CharacterView } from "../player/CharacterView";
 import { SnapshotBuffer } from "./interp";
-import type { Boat } from "../boats/Boat";
+import { PADDLED, type Boat } from "../boats/Boat";
 
 class Remote {
   view: CharacterView;
@@ -12,6 +12,9 @@ class Remote {
   snaps = new SnapshotBuffer();
   anim: AnimState = "idle";
   boatId: string | null = null;
+  /** their boat's heading last frame and smoothed turn rate (rad/s), for the paddling side */
+  lastYaw = 0;
+  turnRate = 0;
   held: string | null = null;
   lantern: THREE.PointLight | null = null;
   private last = new THREE.Vector3();
@@ -118,6 +121,14 @@ export class RemotePlayers {
       }
       r.track(r.view.root.position, dt);
       r.view.setAnim(r.anim, r.anim === "walk" || r.anim === "run" ? r.speed : undefined);
+      // paddling: which side they stroke on follows how their boat is turning
+      if (boat && boat.driver === r.id && PADDLED.has(boat.spec.kind) && r.anim === "paddle") {
+        const yaw = boat.yaw;
+        const dy = Math.atan2(Math.sin(yaw - r.lastYaw), Math.cos(yaw - r.lastYaw)) / Math.max(dt, 1e-3);
+        r.turnRate += (dy - r.turnRate) * Math.min(1, dt * 4);
+        r.lastYaw = yaw;
+        r.view.setPaddle({ throttle: 1, turn: Math.abs(r.turnRate) > 0.15 ? Math.sign(r.turnRate) : 0 }, dt);
+      } else r.view.setPaddle(null, dt);
       r.view.update(dt);
     }
   }

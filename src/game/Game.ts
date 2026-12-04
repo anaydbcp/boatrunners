@@ -13,7 +13,7 @@ import { waveHeight, waveTime, sea } from "../world/waves";
 import { PlayerController } from "../player/PlayerController";
 import { ThirdPersonCamera } from "../player/ThirdPersonCamera";
 import { CharacterView } from "../player/CharacterView";
-import { Boat } from "../boats/Boat";
+import { Boat, PADDLED } from "../boats/Boat";
 import { rowboatSpec } from "../boats/Rowboat";
 import { thungChaiSpec } from "../boats/ThungChai";
 import { sailboatSpec, sloopSpec } from "../boats/KitBoats";
@@ -44,7 +44,7 @@ import { impostorLight } from "../world/Impostors";
 import { Structures } from "../world/Structures";
 import { SETTLEMENTS, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
-import { Junks } from "../world/Junks";
+import { Fleet } from "../world/Fleet";
 import { raidAt, type Raid } from "./Raids";
 import { ViewModel } from "./ViewModel";
 import { iconHtml, itemModel, renderIcons } from "./ItemModels";
@@ -172,7 +172,7 @@ export class Game {
   private hooks = new Map<string, { res?: number }>();
   private builtSettlements = new Set<string>();
   private lanterns: Lanterns | null = null;
-  private junks: Junks | null = null;
+  private fleet: Fleet | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -291,7 +291,7 @@ export class Game {
     this.dressing = new Dressing(this.ctx.scene, this.world, this.assets, this.physics);
     this.dressing.nature.renderer = this.ctx.renderer; // for baking distant-tree impostors
     this.structures = new Structures(this.ctx.scene, this.world, this.assets, this.physics);
-    this.junks = new Junks(this.ctx.scene); // sea traffic (also sails past the title screen)
+    this.fleet = new Fleet(this.ctx.scene); // the pirate fleet (also sails past the title screen)
     this.vm = new ViewModel(this.assets);
     // a blow that lands kicks the view a little
     this.vm.onImpact = (move) => {
@@ -334,7 +334,7 @@ export class Game {
         if (by === this.myId) this.loot(items, what);
       },
     });
-    void this.wildlife.load().then(() => this.junks?.addPirates(this.assets, this.wildlife!.crewTemplates()));
+    void this.wildlife.load().then(() => this.fleet?.addPirates(this.assets, this.physics, this.wildlife!.crewTemplates()));
     settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
     this.ctx.renderer.setAnimationLoop(() => this.frame());
@@ -871,7 +871,7 @@ export class Game {
     p.mode = "boat";
     p.setCollisionEnabled(false);
     this.cam!.distance = Math.max(this.cam!.distance, 8);
-    this.hud?.toast("Row with W/S, steer with A/D, Shift to pull hard. E to step out.");
+    this.hud?.toast("Paddle with W/S, steer with A/D, Shift to pull hard. Space (or E) to step out.");
     this.quests?.flag("boat");
   }
 
@@ -899,7 +899,7 @@ export class Game {
     p.mode = "boat";
     p.setCollisionEnabled(false);
     this.cam!.distance = Math.max(this.cam!.distance, 8);
-    this.hud?.toast(boat.driver ? `Riding along with ${this.remotes?.nameOf(boat.driver) ?? "your friend"}. E to hop out.` : "Sitting in the boat. E to hop out.");
+    this.hud?.toast(boat.driver ? `Riding along with ${this.remotes?.nameOf(boat.driver) ?? "your friend"}. Space (or E) to hop out.` : "Sitting in the boat. Space (or E) to hop out.");
   }
 
   private leaveRide() {
@@ -986,7 +986,7 @@ export class Game {
     if (!p) return null;
     const hit = this.physics.world.castShape(
       { x: from.x, y: from.y, z: from.z }, Game.ID_ROT, { x: dir.x, y: dir.y, z: dir.z }, this.camProbe, 0, maxDist, true,
-      undefined, undefined, p.collider, this.myBoat?.body,
+      undefined, undefined, p.collider, (this.myBoat ?? this.myRide)?.body,
     );
     return hit ? hit.time_of_impact : null;
   }
@@ -1152,6 +1152,8 @@ export class Game {
       if (this.swinging > 0 && !this.myBoat && !this.myRide) p.anim = "attack";
       const shownAnim = this.gathering?.anim ?? (this.fishing && !this.myBoat && !this.myRide ? "fish" : p.anim);
       this.view!.setAnim(shownAnim, p.mode === "walk" && shownAnim === p.anim ? p.speed : undefined);
+      const paddling = this.myBoat && PADDLED.has(this.myBoat.spec.kind) ? this.myBoat : null;
+      this.view!.setPaddle(paddling ? { throttle: paddling.throttle, turn: paddling.turn } : null, dt);
       this.view!.update(dt);
       const seated = !!(this.myBoat || this.myRide);
       // held tools are physical: E (or right click) raises the map, compass or binoculars in your hands;
@@ -1211,13 +1213,19 @@ export class Game {
         this.ctx.camera.updateProjectionMatrix();
       }
       this.cam!.sensitivity = 0.0024 * settings.value.sensitivity * (this.fovNow / baseFov); // steadier when zoomed in
-      // binoculars force first person; emotes swing a first-person camera out so you can see yourself
-      this.cam!.mode = this.emoting && !this.zoomed ? "third" : "first";
+      // first person on foot; third person in a boat (you see yourself paddle), except while looking at a raised map,
+      // compass or binoculars; emotes swing the camera out so you can see yourself
+      this.cam!.mode = this.zoomed ? "first" : this.emoting || (seated && !vm.raised) ? "third" : "first";
       const fp = this.cam!.mode === "first";
       // first person: our own body would fill the view, and we face wherever we look
       this.view!.root.visible = !fp;
       if (fp && !seated && p.mode !== "boat") p.yaw = this.cam!.yaw;
       this.cam!.update(dt, input, p.renderPos, seated ? 1.2 : 1.55, seated ? 1.08 : p.mode === "swim" ? 1.5 : 1.62, seated ? 0 : p.speed);
+      // Space steps out of a boat (E too)
+      if (seated && !input.suspended && (input.pressed("Space") || input.padPressed.a)) {
+        if (this.myBoat) this.exitBoat();
+        else this.leaveRide();
+      }
       focus.copy(p.renderPos);
 
       // interaction prompt
@@ -1247,7 +1255,7 @@ export class Game {
     this.world.update(camPos, focus);
     this.dressing.update(focus);
     this.updateWeather(dt, t, camPos);
-    this.junks?.update(this.session ? this.session.net.now() : Date.now(), t, camPos);
+    this.fleet?.update(this.session ? this.session.net.now() : Date.now(), t, camPos);
     this.fort?.update(t, (x, z) => waveHeight(x, z, t));
     // far-off landmarks: the fog hides them anyway, so don't draw them
     for (const pal of this.palaces.values()) pal.group.visible = Math.hypot(pal.group.position.x - camPos.x, pal.group.position.z - camPos.z) < 1150;
@@ -1258,13 +1266,14 @@ export class Game {
     this.structures?.setNight(this.sky.night);
     this.lanterns?.setNight(this.sky.night);
     impostorLight.value = 0.35 + 0.65 * (1 - this.sky.night); // billboards dim with the day
+    this.water.setHulls(this.hullsNear(camPos));
     this.water.update(camPos, t, this.sky.night);
     this.ctx.renderer.render(this.ctx.scene, this.ctx.camera);
     // your hands and what's in them, over the world
     if (this.vm && this.mode === "play" && this.player) {
       const fp = this.cam?.mode === "first";
-      const rowing = !!this.myBoat && this.myBoat.driver === this.myId;
-      this.vm.visible = fp && !this.zoomed && !this.input.suspended && (!rowing || this.vm.raised) && !this.myRide;
+      const seated = !!(this.myBoat || this.myRide);
+      this.vm.visible = fp && !this.zoomed && !this.input.suspended && (!seated || this.vm.raised);
       const swing = this.swinging > 0 ? 1 - this.swinging / this.swingDur : this.gathering ? 1 - Math.max(0, this.gathering.until - performance.now()) / (this.gathering.anim === "chop" ? 900 : 600) : 0;
       const hand = !!this.gathering && this.gathering.anim !== "chop";
       this.vm.update(dt, this.ctx.camera.aspect, this.player.speed, swing, this.cam!.yaw, 1 - this.sky.night * 0.7, t, hand);
@@ -1272,6 +1281,20 @@ export class Game {
     }
     this.labels.render(this.ctx.scene, this.ctx.camera);
     input.endFrame();
+  }
+
+  /** Open boats near the camera, closest first, for the water's "no sea inside a hull" mask. */
+  private hullsNear(cam: THREE.Vector3) {
+    const out: { x: number; z: number; yaw: number; rx: number; rz: number; top: number; pow?: number; d: number }[] = [];
+    for (const b of this.boats.values()) {
+      const m = b.spec.waterMask;
+      if (!m) continue;
+      const p = b.group.position;
+      const d = Math.hypot(p.x - cam.x, p.z - cam.z);
+      const yaw = b.yaw, cz = m.cz ?? 0;
+      if (d < 120) out.push({ x: p.x + Math.sin(yaw) * cz, z: p.z + Math.cos(yaw) * cz, yaw, rx: m.rx, rz: m.rz, top: p.y + m.y + 0.45, pow: m.pow, d });
+    }
+    return out.sort((a, b) => a.d - b.d);
   }
 
   private handleUiKeys() {
@@ -1787,7 +1810,7 @@ export class Game {
   private raidBeaten = -1;
   private updateRaid(p: THREE.Vector3, t: number): Raid | null {
     const raid = this.debugRaid ?? (this.session ? raidAt(this.session.net.now(), this.weatherSeed) : null);
-    this.junks?.setRaid(raid && this.raidBeaten !== raid.id ? raid.target.anchor : null, raid?.target.land ?? null, t);
+    this.fleet?.setRaid(raid && this.raidBeaten !== raid.id ? raid.target.anchor : null, raid?.target.land ?? null, t);
     if (raid && raid.id !== this.lastRaid?.id) {
       this.hud?.toast(`🏴‍☠️ Pirates are raiding ${raid.target.name}! Grab a weapon and drive them off.`);
       this.audio.thunder(0.2);

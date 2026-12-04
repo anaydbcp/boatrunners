@@ -11,6 +11,8 @@ export interface WaterColors {
  * Animated sea: a dense wave grid that follows the camera plus a flat far ring to the horizon.
  * Colour comes from water depth (terrain height textures supplied by ChunkManager).
  */
+const HULLS = 6;
+
 export class Water {
   readonly group = new THREE.Group();
   readonly material: THREE.MeshStandardMaterial;
@@ -26,6 +28,9 @@ export class Water {
     uDeep: { value: new THREE.Color() },
     uFoam: { value: new THREE.Color("#f4fbff") },
     uNight: { value: 0 },
+    // hull footprints of nearby open boats (x, z, cos yaw, sin yaw) + (rx, rz, rim height, power): no sea inside a hull
+    uHull: { value: Array.from({ length: HULLS }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    uHullR: { value: Array.from({ length: HULLS }, () => new THREE.Vector4(0, 0, -1e4, 0)) },
   };
   private near: THREE.Mesh;
   private far: THREE.Mesh;
@@ -84,6 +89,18 @@ varying vec3 vWaterWorld;
 uniform sampler2D uDepthTex; uniform vec4 uDepthWin;
 uniform sampler2D uOceanTex; uniform vec4 uOceanWin;
 uniform vec3 uShallow; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uTime; uniform float uNight;
+uniform vec4 uHull[${HULLS}]; uniform vec4 uHullR[${HULLS}];
+bool inHull(vec3 w) {
+  for (int i = 0; i < ${HULLS}; i++) {
+    vec4 h = uHull[i]; vec4 r = uHullR[i];
+    if (r.x <= 0.0 || w.y > r.z) continue;
+    vec2 d = w.xz - h.xy;
+    vec2 l = vec2(d.x * h.z - d.y * h.w, d.x * h.w + d.y * h.z); // into the boat's frame
+    vec2 q = abs(l / r.xy);
+    if (pow(q.x, r.w) + pow(q.y, r.w) < 1.0) return true; // a superellipse: squarer fills a hull's bow and stern
+  }
+  return false;
+}
 float terrainAt(vec2 p) {
   vec2 uv = (p - uDepthWin.xy) / uDepthWin.z;
   if (uDepthWin.w > 0.5 && uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0) return texture2D(uDepthTex, uv).r;
@@ -96,6 +113,7 @@ float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453
         .replace(
           "#include <color_fragment>",
           `#include <color_fragment>
+if (inHull(vWaterWorld)) discard;
 float depth = max(vWaterWorld.y - terrainAt(vWaterWorld.xz), 0.0);
 vec3 wcol = mix(uShallow, uDeep, smoothstep(0.0, 16.0, depth));
 float ripple = hash21(floor(vWaterWorld.xz * 1.5 + vec2(uTime * 0.3, -uTime * 0.2)));
@@ -134,6 +152,24 @@ diffuseColor.a = mix(0.45, 0.94, smoothstep(0.0, 5.0, depth));`,
   setOcean(tex: THREE.Texture, originX: number, originZ: number, sizeX: number, sizeZ: number) {
     this.uniforms.uOceanTex.value = tex;
     this.uniforms.uOceanWin.value.set(originX, originZ, sizeX, sizeZ);
+  }
+
+  /**
+   * Open hulls near the camera (closest first): the sea isn't drawn inside them, however high the waves. `top` is the
+   * world height of the gunwale + a margin: water above that (a swamped or sunk boat) still shows.
+   */
+  setHulls(list: { x: number; z: number; yaw: number; rx: number; rz: number; top: number; pow?: number }[]) {
+    const u = this.uniforms;
+    for (let i = 0; i < HULLS; i++) {
+      const h = list[i];
+      if (!h) {
+        u.uHullR.value[i].set(0, 0, -1e4, 0);
+        continue;
+      }
+      // world -> boat local: rotate by -yaw (three's yaw turns -z toward -x)
+      u.uHull.value[i].set(h.x, h.z, Math.cos(h.yaw), Math.sin(h.yaw));
+      u.uHullR.value[i].set(h.rx, h.rz, h.top, h.pow ?? 2.4);
+    }
   }
 
   update(camPos: THREE.Vector3, t: number, night: number) {

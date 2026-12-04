@@ -30,14 +30,17 @@ export interface BoatSpec {
   boostMul: number;
   seat: [number, number, number]; // local rower feet position
   passengerSeats: [number, number, number][]; // local feet positions for riders
-  /** Depth-only lid over the open hull (local ellipse), so the sea surface isn't drawn inside the boat. */
-  waterMask?: { y: number; rx: number; rz: number };
+  /** Open hull footprint (local, a squarish ellipse) and gunwale height: the sea isn't drawn inside it (Water.setHulls). */
+  waterMask?: { y: number; rx: number; rz: number; /** centre offset along the keel */ cz?: number; /** superellipse power: 2 round, higher squarer */ pow?: number };
   /** self-righting strength (heavier hulls need more) */
   uprightK?: number;
   build(): THREE.Object3D;
 }
 
 export type BoatMode = "idle" | "local" | "remote";
+
+/** Boats you paddle (the rest are sailed / steered from the helm). */
+export const PADDLED = new Set<BoatKind>(["rowboat", "thung_chai"]);
 
 /** A physical boat. Driver simulates it (dynamic body); everyone else interpolates network snapshots. */
 export class Boat {
@@ -69,18 +72,7 @@ export class Boat {
     this.driver = state.driver;
     this.passengers = state.passengers ?? [];
     this.group.add(spec.build());
-    if (spec.waterMask) {
-      // invisible lid: written to depth after the boat and its riders (renderOrder), before the transparent water,
-      // so water fragments inside the hull fail the depth test
-      const { y, rx, rz } = spec.waterMask;
-      const lid = new THREE.Mesh(new THREE.CircleGeometry(1, 28), new THREE.MeshBasicMaterial({ colorWrite: false }));
-      lid.rotation.x = -Math.PI / 2;
-      lid.scale.set(rx, rz, 1);
-      lid.position.y = y;
-      lid.renderOrder = 10;
-      this.group.add(lid);
-    }
-    this.group.traverse((o) => ((o as THREE.Mesh).isMesh && o.renderOrder !== 10 ? ((o as THREE.Mesh).castShadow = true) : 0)); // not the water lid
+    this.group.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
     const [x, y, z] = state.p;
     const q = state.q;
     this.body = physics.world.createRigidBody(

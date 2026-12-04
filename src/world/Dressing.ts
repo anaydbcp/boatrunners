@@ -4,6 +4,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RAPIER as R, type Physics } from "../engine/physics";
+import { mergeStatic } from "./mergeStatic";
 import type { Assets } from "../assets/Assets";
 import { BIOME, PLACES, ROADS, roadDist } from "./island";
 import { makeNoise, mulberry32, smoothstep } from "./noise";
@@ -138,6 +139,12 @@ export class Dressing {
     // the kit's rock textures are a cool lavender grey that reads blue under the sky light; warm them to basalt/sandstone
     for (const [path, tint] of [["nature/Rock_Medium_1", "#d9cbb6"], ["nature/RockPath_Round_Small_1", "#e4d6c0"]] as const)
       for (const p of (await this.assets.model(path)).parts) (p.material as THREE.MeshStandardMaterial).color?.set(tint);
+    // the pier's flat-colour planks read grey-violet next to the textured dock head: warm them to the same brown
+    const pierTint: Record<string, string> = { LightWood: "#9c6c45", Wood: "#5e3c25" };
+    for (const p of (await this.assets.model("pirate/dock_long.glb")).parts) {
+      const m = p.material as THREE.MeshStandardMaterial;
+      if (pierTint[m.name]) m.color.set(pierTint[m.name]);
+    }
     const batch = new StaticBatch(this.assets);
     const info = await this.buildHarbour(batch);
     await this.buildVillage(batch, PLACES.village.x, PLACES.village.z, 9, 1, 26);
@@ -169,22 +176,40 @@ export class Dressing {
       while (this.h(x, wl) > 0.3 && wl < 140) wl += 1;
       if (Math.abs(wl - 4 - z0) > 2) console.warn(`[harbour] terrain waterline moved: dock z0 should be ~${wl - 4}, shared/harbour.ts says ${z0}`);
     }
-    for (let t = 0; t < len; t += 2) {
-      await batch.add("medieval/Floor_WoodDark", new THREE.Vector3(x - 1, deck, z0 + t + 1));
-      await batch.add("medieval/Floor_WoodDark", new THREE.Vector3(x + 1, deck, z0 + t + 1));
-      if (t % 4 === 0)
-        for (const sx of [-2, 2]) await batch.add("medieval/Corner_Exterior_Wood", new THREE.Vector3(x + sx, deck - 3, z0 + t + 1));
-    }
-    // T-head at the end
-    for (const sx of [-5, -3, 3, 5]) await batch.add("medieval/Floor_WoodDark", new THREE.Vector3(x + sx, deck, z0 + len - 1));
-    for (const sx of [-6, 6]) await batch.add("medieval/Corner_Exterior_Wood", new THREE.Vector3(x + sx, deck - 3, z0 + len - 1));
-    // colliders: deck strip + head
-    this.box(x, deck - 0.1, z0 + len / 2, 2, 0.12, len / 2, 0);
-    this.box(x, deck - 0.1, z0 + len - 1, 6, 0.12, 1, 0);
+    // Quaternius pirate-kit dock: a rope-railed pier (3 stretched "dock_long" sections) out to a T-head of piling
+    // sections ("dock"), where the boats moor either side
+    const HEAD = 4.9; // T-head depth (z)
+    const pierLen = len - HEAD;
+    const seg = pierLen / 3;
+    const place = (path: string, px: number, py: number, pz: number, sx: number, sy: number, sz: number, yaw = 0) =>
+      batch.add(path, new THREE.Vector3(), 0, 1, new THREE.Matrix4().compose(new THREE.Vector3(px, py, pz), new THREE.Quaternion().setFromAxisAngle(up, yaw), new THREE.Vector3(sx, sy, sz)));
+    // dock_long: 9.2 wide, deck at y 3.78, 21.7 long (raw units)
+    const pk = 0.4;
+    for (let i = 0; i < 3; i++) place("pirate/dock_long.glb", x, deck - 3.78 * pk, z0 + seg * (i + 0.5), pk, pk, seg / 21.69);
+    // dock: 2.18 wide, 2.66 long, deck at y 0.49, pilings to -2 (raw units)
+    const hk = HEAD / 2.66;
+    for (const sx of [-4, 0, 4]) place("pirate/dock.glb", x + sx, deck - 0.49 * hk, z0 + pierLen + HEAD / 2, 4 / 2.18, hk, hk, sx < 0 ? Math.PI : 0);
+    // the pier's own legs stop short of the sea bed out here: carry them down on pilings
+    const wood = new THREE.MeshStandardMaterial({ color: 0x4a3222, roughness: 0.95 });
+    const piles = new THREE.Group();
+    for (let i = 1; i <= 3; i++)
+      for (const px of [-1.75, 1.75]) {
+        const pz = z0 + seg * i - 0.3, bed = this.h(x + px, pz) - 0.3, top = deck - 0.15;
+        if (top - bed < 0.6) continue;
+        const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, top - bed, 7), wood);
+        pile.position.set(x + px, (top + bed) / 2, pz);
+        pile.castShadow = true;
+        piles.add(pile);
+      }
+    this.group.add(mergeStatic(piles));
+    // colliders: pier strip + head
+    this.box(x, deck - 0.1, z0 + pierLen / 2, 1.85, 0.12, pierLen / 2, 0);
+    this.box(x, deck - 0.1, z0 + pierLen + HEAD / 2, 6, 0.12, HEAD / 2, 0);
     // dock props
     const props: [string, number, number, number][] = [
-      ["props/Barrel", -1.4, 3, 0.3], ["props/Crate_Wooden", 1.3, 5, 1.1], ["props/Crate_Wooden", 1.4, 6.1, 0.2],
-      ["props/Rope_1", -1.3, 12, 0], ["props/Bucket_Wooden_1", 1.2, 16, 0], ["props/Barrel", -5, len - 1, 2],
+      ["props/Barrel", -1.1, 3, 0.3], ["props/Crate_Wooden", 1.0, 5, 1.1], ["props/Crate_Wooden", 1.1, 6.1, 0.2],
+      ["props/Rope_1", -1.0, 12, 0], ["props/Bucket_Wooden_1", 1.0, 16, 0], ["props/Barrel", -5, len - 1.5, 2],
+      ["props/Crate_Wooden", 5.2, len - 3.8, 0.4], ["props/Barrel", 4.4, len - 4, 1.2],
     ];
     for (const [p, ox, oz, yaw] of props) await batch.add(p, new THREE.Vector3(x + ox, deck, z0 + oz), yaw);
     this.blocked.push({ x, z: z0 + len / 2, r: len / 2 + 3 });
