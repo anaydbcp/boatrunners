@@ -84,7 +84,26 @@ interface Junk {
   route: number;
   offset: number;
   obj: THREE.Group;
+  /** vertical offset of the model (kit ships sit at their own waterline) */
+  sink?: number;
 }
+
+/** Pirate ships of all sizes (Quaternius Pirate Kit / boats): model, scale, waterline, crew size, heading fix. */
+const PIRATE_SHIPS = [
+  { path: "pirate/sail_ship.glb", scale: 4.2, sink: -0.4, crew: 4, yaw: 0 },
+  { path: "pirate/ship.glb", scale: 1.25, sink: -1.4, crew: 3, yaw: Math.PI / 2 },
+  { path: "pirate/viking_boat.glb", scale: 2.6, sink: -0.2, crew: 2, yaw: 0 },
+  { path: "pirate/small_ship.glb", scale: 1.3, sink: -0.1, crew: 2, yaw: Math.PI / 2 },
+  { path: "pirate/raft.glb", scale: 0.22, sink: 0.1, crew: 1, yaw: 0 },
+];
+const PIRATE_ROUTES: { pts: P[]; speed: number; ship: number }[] = [
+  // the big ships patrol between their island, the open sea and the outer islands
+  { pts: circle(-650, -1700, 700, 20), speed: 4.2, ship: 0 },
+  { pts: pingPong([[-800, -2080], [-500, -1500], [-200, -900], [300, -700], [700, -300]]), speed: 4.5, ship: 1 },
+  { pts: circle(150, 150, 760, 24), speed: 5, ship: 2 },
+  { pts: pingPong([[-820, -2100], [-950, -1700], [-1050, -1200], [-1000, -600]]), speed: 3.2, ship: 3 },
+  { pts: circle(-450, 650, 260, 16), speed: 2.2, ship: 4 },
+];
 
 export class Junks {
   readonly group = new THREE.Group();
@@ -107,6 +126,65 @@ export class Junks {
     });
   }
 
+  private pirates: { route: (typeof PIRATE_ROUTES)[number]; cum: number[]; obj: THREE.Group; sink: number; mixers: THREE.AnimationMixer[] }[] = [];
+  private raider: { obj: THREE.Group; sink: number; mixers: THREE.AnimationMixer[] } | null = null;
+  private loaded = false;
+
+  /** Load the pirate fleet (models + crew standing on deck). */
+  async addPirates(assets: import("../assets/Assets").Assets, crewTemplates: { obj: THREE.Object3D; clips: Map<string, THREE.AnimationClip> }[]) {
+    const { clone } = await import("three/examples/jsm/utils/SkeletonUtils.js");
+    const makeShip = async (k: number) => {
+      const spec = PIRATE_SHIPS[k];
+      const m = await assets.instance(spec.path);
+      const box = new THREE.Box3().setFromObject(m);
+      const c = box.getCenter(new THREE.Vector3());
+      const g = new THREE.Group();
+      const inner = new THREE.Group();
+      inner.add(m);
+      m.position.set(-c.x, 0, -c.z);
+      inner.scale.setScalar(spec.scale);
+      inner.rotation.y = spec.yaw;
+      g.add(inner);
+      const mixers: THREE.AnimationMixer[] = [];
+      // the crew: a few pirates standing about on deck
+      const deckY = (box.max.y - box.min.y) * spec.scale * (k === 0 ? 0.16 : k === 1 ? 0.3 : 0.25);
+      for (let i = 0; i < spec.crew && crewTemplates.length; i++) {
+        const t = crewTemplates[(k + i) % crewTemplates.length];
+        const p = clone(t.obj);
+        p.position.set(((i % 2) - 0.5) * 1.2, deckY, (i - spec.crew / 2) * 1.6);
+        p.rotation.y = i * 1.3;
+        g.add(p);
+        const mx = new THREE.AnimationMixer(p);
+        const idle = t.clips.get("Idle") ?? [...t.clips.values()][0];
+        if (idle) mx.clipAction(idle).play();
+        mx.update(Math.random() * 3);
+        mixers.push(mx);
+      }
+      g.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
+      this.group.add(g);
+      return { obj: g, sink: spec.sink, mixers };
+    };
+    for (const r of PIRATE_ROUTES) {
+      const cum = [0];
+      for (let i = 1; i < r.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]));
+      const s = await makeShip(r.ship);
+      this.pirates.push({ route: r, cum, ...s });
+    }
+    this.raider = await makeShip(0);
+    this.raider.obj.visible = false;
+    this.loaded = true;
+  }
+
+  /** The raiding ship at anchor off the target (or hidden when there's no raid). */
+  setRaid(anchor: [number, number] | null, land: [number, number] | null, t: number) {
+    if (!this.raider) return;
+    this.raider.obj.visible = !!anchor;
+    if (!anchor || !land) return;
+    const yaw = Math.atan2(land[0] - anchor[0], land[1] - anchor[1]) + Math.PI / 2; // broadside to the shore
+    this.raider.obj.position.set(anchor[0], waveHeight(anchor[0], anchor[1], t) + this.raider.sink, anchor[1]);
+    this.raider.obj.rotation.set(Math.sin(t * 0.5) * 0.03, yaw, Math.sin(t * 0.7) * 0.04, "YXZ");
+  }
+
   /** Position on a route at distance `d` along it (wrapping), plus heading. */
   private at(ri: number, d: number): { x: number; z: number; yaw: number } {
     const pts = ROUTES[ri].pts, cum = this.lengths[ri];
@@ -120,8 +198,29 @@ export class Junks {
   }
 
   /** `nowMs`: shared world clock; `t`: wave time. */
-  update(nowMs: number, t: number, cam: THREE.Vector3) {
+  update(nowMs: number, t: number, cam: THREE.Vector3, dt = 0.016) {
     const sec = nowMs / 1000;
+    if (this.loaded)
+      for (const p of this.pirates) {
+        const L = p.cum[p.cum.length - 1];
+        const along = (d: number) => {
+          d = ((d % L) + L) % L;
+          let i = 1;
+          while (i < p.cum.length - 1 && p.cum[i] < d) i++;
+          const k = (d - p.cum[i - 1]) / Math.max(1e-6, p.cum[i] - p.cum[i - 1]);
+          const [ax, az] = p.route.pts[i - 1], [bx, bz] = p.route.pts[i];
+          return [ax + (bx - ax) * k, az + (bz - az) * k];
+        };
+        const [x, z] = along(sec * p.route.speed);
+        const far = Math.hypot(x - cam.x, z - cam.z) > 2400;
+        p.obj.visible = !far;
+        if (far) continue;
+        const [ax, az] = along(sec * p.route.speed + 15);
+        p.obj.position.set(x, waveHeight(x, z, t) + p.sink, z);
+        p.obj.rotation.set(Math.sin(t * 0.6 + x) * 0.03, Math.atan2(ax - x, az - z), Math.sin(t * 0.8 + z) * 0.05, "YXZ");
+        if (Math.hypot(x - cam.x, z - cam.z) < 400) for (const m of p.mixers) m.update(dt);
+      }
+    if (this.raider?.obj.visible) for (const m of this.raider.mixers) m.update(dt);
     for (const j of this.list) {
       const r = ROUTES[j.route];
       const p = this.at(j.route, sec * r.speed + j.offset);

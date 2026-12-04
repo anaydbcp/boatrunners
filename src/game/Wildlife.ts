@@ -47,6 +47,9 @@ interface Animal {
   fly: number;
   /** pirates: seconds left of the sword-swing animation */
   attackT: number;
+  /** part of the raiding party (only around during a raid) */
+  raider?: boolean;
+  raidId?: number;
 }
 
 const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: number; dmg: number; drops: () => [ItemId, number][] }> = {
@@ -293,6 +296,24 @@ export class Wildlife {
       const a = (i / 4) * Math.PI + 0.3;
       this.spawn("skeleton", PIRATE_ISLE.x + Math.cos(a) * 110, PIRATE_ISLE.z + Math.sin(a) * 60 + 60, 310000 + i);
     }
+    // the raiding party (kept out of sight until a raid)
+    for (let i = 0; i < 5; i++) {
+      this.spawn("pirate", f.x, f.z - 40, 320000 + i);
+      const a = this.list[this.list.length - 1];
+      a.raider = true;
+      a.raidId = -1;
+      a.obj.visible = false;
+    }
+  }
+
+  /** The crew models (for the pirate ships' decks). */
+  crewTemplates(): Template[] {
+    return [...(this.variants.get("pirate") ?? []), ...(this.templates.get("skeleton") ? [this.templates.get("skeleton")!] : [])];
+  }
+
+  /** How many of the raiding party are still fighting. */
+  raidersAlive() {
+    return this.list.filter((a) => a.raider && !a.dead && a.raidId !== -1).length;
   }
 
   /** Is anyone of the garrison still standing near `p`? */
@@ -320,21 +341,28 @@ export class Wildlife {
    * others send the hit to the host (and show a stagger right away). Returns true if something was hit.
    */
   attack(from: THREE.Vector3, dir: THREE.Vector3, range: number, dmg: number, by: string): boolean {
-    let hit = false;
+    // one blow lands on one foe: the nearest one in front of you
+    let best: Animal | null = null, bd = Infinity, bx = 0, bz = 0;
     for (const a of this.list) {
-      if (a.dead || a.kind === "buffalo" || a.kind === "egret") continue;
+      if (a.dead || a.kind === "buffalo" || a.kind === "egret" || (a.raider && a.raidId === -1)) continue;
       const dx = a.pos.x - from.x, dz = a.pos.z - from.z;
       const d = Math.hypot(dx, dz);
       if (d > range + (a.kind === "shark" ? 1.2 : 0.6) || Math.abs(a.pos.y - from.y) > 3) continue;
       if (d > 0.3 && (dx * dir.x + dz * dir.z) / d < 0.45) continue;
-      hit = true;
-      // stagger back
-      a.pos.x += (dx / Math.max(d, 0.01)) * 0.6;
-      a.pos.z += (dz / Math.max(d, 0.01)) * 0.6;
-      if (this.host) this.applyHit(a.id, dmg, by);
-      else this.ev.sendHit(a.id, dmg);
+      if (d < bd) {
+        bd = d;
+        best = a;
+        bx = dx;
+        bz = dz;
+      }
     }
-    return hit;
+    if (!best) return false;
+    // stagger back
+    best.pos.x += (bx / Math.max(bd, 0.01)) * 0.6;
+    best.pos.z += (bz / Math.max(bd, 0.01)) * 0.6;
+    if (this.host) this.applyHit(best.id, dmg, by);
+    else this.ev.sendHit(best.id, dmg);
+    return true;
   }
 
   /** Kinds of (living) animals within `r` m of `p` (for the journal). */
@@ -393,8 +421,27 @@ export class Wildlife {
    * @param players everyone the animals can see (local player first)
    * @param me where the local player is (what's drawn)
    */
-  update(dt: number, players: WildPlayer[], me: THREE.Vector3, night: number, t: number) {
+  update(dt: number, players: WildPlayer[], me: THREE.Vector3, night: number, t: number, raid: { id: number; land: [number, number] } | null = null) {
     for (const a of this.list) {
+      if (a.raider) {
+        if (!raid) {
+          a.obj.visible = false;
+          a.raidId = -1;
+          continue;
+        }
+        if (a.raidId !== raid.id) {
+          // ashore! fan out from the landing spot, spoiling for a fight
+          a.raidId = raid.id;
+          const k = this.list.indexOf(a) % 5;
+          a.pos.set(raid.land[0] + (k - 2) * 2.2, 0, raid.land[1] + (k % 2) * 2);
+          a.home.copy(a.pos);
+          a.hp = STATS[a.kind].hp;
+          a.dead = 0;
+          a.obj.rotation.z = 0;
+          a.angry = 400;
+          this.play(a, "Idle");
+        }
+      }
       const near = Math.hypot(a.pos.x - me.x, a.pos.z - me.z) < 180;
       const active = this.host ? players.some((p) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) < 180) : near;
       a.obj.visible = near && !(a.dead > 4);
@@ -473,10 +520,11 @@ export class Wildlife {
         a.target = this.tmp.set(prey.pos.x, 0, prey.pos.z).clone();
         speed = s.chase;
         if (pd < s.reach && a.cooldown <= 0) {
-          a.cooldown = a.kind === "shark" ? 1.6 : 1.2;
+          a.cooldown = a.kind === "shark" ? 1.6 : a.raider ? 1.7 : 1.2;
           a.attackT = 0.7;
-          if (prey === players[0]) this.ev.hurt(s.dmg, a.pos.clone());
-          else this.ev.hurtOther(prey.id, s.dmg, a.pos.clone());
+          const dmg = Math.round(s.dmg * (a.raider ? 0.6 : 1)); // a raiding party is many, so each hits softer
+          if (prey === players[0]) this.ev.hurt(dmg, a.pos.clone());
+          else this.ev.hurtOther(prey.id, dmg, a.pos.clone());
         }
         if (pd < s.reach * 0.8) speed = 0;
       } else if (a.angry === 0 && a.hp < s.hp && a.kind === "boar" && td < 15 && threat) {

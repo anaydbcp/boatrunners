@@ -44,6 +44,7 @@ import { Structures } from "../world/Structures";
 import { SETTLEMENTS, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
 import { Junks } from "../world/Junks";
+import { raidAt, type Raid } from "./Raids";
 import { ViewModel } from "./ViewModel";
 import { iconHtml, itemModel, renderIcons } from "./ItemModels";
 import { HarvestFx } from "./HarvestFx";
@@ -316,7 +317,7 @@ export class Game {
         if (by === this.myId) this.loot(items, what);
       },
     });
-    void this.wildlife.load();
+    void this.wildlife.load().then(() => this.junks?.addPirates(this.assets, this.wildlife!.crewTemplates()));
     settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
     this.ctx.renderer.setAnimationLoop(() => this.frame());
@@ -1160,7 +1161,8 @@ export class Game {
       this.updateFishing(dt, held, t);
       this.updateCombat(dt, held);
       this.updateBuilding(held, t);
-      this.wildlife?.update(dt, this.wildPlayers(p, input.suspended), p.pos, this.sky.night, t);
+      const raid = this.updateRaid(p.pos, t);
+      this.wildlife?.update(dt, this.wildPlayers(p, input.suspended), p.pos, this.sky.night, t, raid ? { id: raid.id, land: raid.target.land } : null);
       this.wildTimer -= dt;
       if (this.wildlife?.host && this.wildTimer <= 0 && !this.session.net.offline && (this.remotes?.count ?? 0) > 0) {
         this.wildTimer = 0.25; // share the herd ~4×/s while anyone else is here
@@ -1722,6 +1724,34 @@ export class Game {
       this.lantern = null;
     }
   }
+
+  /** Pirate raids (shared schedule): the ship anchors off the town, the party lands; you're told when it starts and ends. */
+  private lastRaid: Raid | null = null;
+  /** (testing) force a raid */
+  debugRaid: Raid | null = null;
+  private raidBeaten = -1;
+  private updateRaid(p: THREE.Vector3, t: number): Raid | null {
+    const raid = this.debugRaid ?? (this.session ? raidAt(this.session.net.now(), this.weatherSeed) : null);
+    this.junks?.setRaid(raid && this.raidBeaten !== raid.id ? raid.target.anchor : null, raid?.target.land ?? null, t);
+    if (raid && raid.id !== this.lastRaid?.id) {
+      this.hud?.toast(`🏴‍☠️ Pirates are raiding ${raid.target.name}! Grab a weapon and drive them off.`);
+      this.audio.thunder(0.2);
+      this.raidStarted = performance.now();
+    }
+    // every raider down: the raid is beaten (once)
+    if (raid && this.raidBeaten !== raid.id && performance.now() - this.raidStarted > 4000 && this.wildlife?.raidersAlive() === 0) {
+      this.raidBeaten = raid.id;
+      const near = Math.hypot(p.x - raid.target.land[0], p.z - raid.target.land[1]) < 200;
+      if (near) {
+        this.inv?.add("coin", 60);
+        this.inv?.add("renown", 1);
+      }
+      this.hud?.toast(`⚔️ The raid on ${raid.target.name} was beaten off!${near ? " The townsfolk reward you: 🪙 60 and guild renown" : ""}`);
+    } else if (!raid && this.lastRaid && this.raidBeaten !== this.lastRaid.id) this.hud?.toast(`The pirates sail away from ${this.lastRaid.target.name} with their plunder.`);
+    this.lastRaid = raid;
+    return raid && this.raidBeaten === raid.id ? null : raid;
+  }
+  private raidStarted = 0;
 
   /** The pirates' treasure: only when no guard is left standing; it refills every 20 minutes. */
   private lootTreasure() {
