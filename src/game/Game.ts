@@ -520,9 +520,9 @@ export class Game {
   private launchBasket(t: number) {
     const p = this.player!.pos;
     const yaw = this.cam!.yaw;
-    for (const d of [2.5, 3.5, 4.5, 6]) {
+    for (const d of [2.5, 3.5, 4.5, 6, 8, 10]) {
       const x = p.x - Math.sin(yaw) * d, z = p.z - Math.cos(yaw) * d;
-      if (waveHeight(x, z, t) - this.world.heightAt(x, z) > 0.45) {
+      if (waveHeight(x, z, t, 1) - this.world.heightAt(x, z) > 0.35) {
         this.session!.net.send({ t: "launch", x, z, yaw: yaw + Math.PI });
         this.audio.splash();
         return this.hud?.toast("🧺 You set your thúng chai in the water. E to climb in. (It spins: paddle with W, steer with A/D.)");

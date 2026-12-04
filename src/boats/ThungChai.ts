@@ -69,7 +69,7 @@ export function thungChaiSpec(): BoatSpec {
     dragLin: 45,
     dragQuad: 26,
     angDrag: 110,
-    thrust: 300,
+    thrust: 390,
     reverse: 220,
     turnTorque: 380,
     boostMul: 1.3,

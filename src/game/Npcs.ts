@@ -153,7 +153,7 @@ export class Npcs {
     for (const n of this.list) {
       const far = Math.hypot(n.pos.x - player.x, n.pos.z - player.z) > 160;
       n.view.root.visible = !far && !n.away;
-      n.label.element.style.display = labels && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 14 ? "" : "none";
+      n.label.visible = labels && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 14; // (CSS2DRenderer owns style.display)
       if (far) continue;
       const goHome = night > 0.6;
       if (n.away) {
