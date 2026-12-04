@@ -12,6 +12,10 @@ class Remote {
   snaps = new SnapshotBuffer();
   anim: AnimState = "idle";
   boatId: string | null = null;
+  /** walking their boat's deck: where (boat-local, smoothed toward the latest word) and facing (local yaw) */
+  dk: THREE.Vector3 | null = null;
+  dkAt = new THREE.Vector3();
+  dkYaw = 0;
   /** their boat's heading last frame and smoothed turn rate (rad/s), for the paddling side */
   lastYaw = 0;
   turnRate = 0;
@@ -67,9 +71,14 @@ export class RemotePlayers {
     this.state(p.id, p.p, p.r, p.a, p.boatId, now);
   }
 
-  state(id: string, p: Vec3, r: number, a: AnimState, boatId: string | null, now: number, held?: string) {
+  state(id: string, p: Vec3, r: number, a: AnimState, boatId: string | null, now: number, held?: string, dk?: Vec3) {
     const rp = this.map.get(id);
     if (!rp) return;
+    if (dk && boatId) {
+      if (!rp.dk) rp.dkAt.set(dk[0], dk[1], dk[2]);
+      rp.dk = new THREE.Vector3(dk[0], dk[1], dk[2]);
+      rp.dkYaw = r;
+    } else rp.dk = null;
     rp.held = held ?? null;
     rp.snaps.push(now, p, [0, 0, 0, 1], r);
     rp.anim = a;
@@ -109,7 +118,11 @@ export class RemotePlayers {
       if (!r.exact) this.swapWhenLoaded(r);
       r.view.setHeld(r.held); // what they're holding is in their hand
       const boat = r.boatId ? this.boats.get(r.boatId) : undefined;
-      if (boat) {
+      if (boat && r.dk) {
+        r.dkAt.lerp(r.dk, Math.min(1, dt * 8));
+        boat.group.localToWorld(r.view.root.position.copy(r.dkAt));
+        r.view.root.rotation.y = boat.yaw + r.dkYaw;
+      } else if (boat) {
         if (boat.driver !== r.id && boat.passengers.includes(r.id)) boat.passengerSeatWorld(r.id, r.view.root.position);
         else boat.seatWorld(r.view.root.position);
         r.view.root.rotation.y = boat.yaw;

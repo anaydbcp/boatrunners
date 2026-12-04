@@ -10,15 +10,17 @@ export interface ShipStats {
   hp: number;
   /** cannons per side (0 = unarmed) */
   guns: number;
+  /** seaworthiness: the roughest water she takes (0 sheltered … 1 open ocean; storms add to it) before she ships water */
+  sea: number;
 }
 
 export const SHIP_STATS: Record<BoatKind, ShipStats> = {
-  thung_chai: { tier: 1, name: "thúng chai", hp: 40, guns: 0 },
-  rowboat: { tier: 1, name: "rowboat", hp: 60, guns: 0 },
-  sailboat: { tier: 2, name: "sailboat", hp: 110, guns: 0 },
-  junk: { tier: 3, name: "ghe bầu", hp: 200, guns: 1 },
-  sloop: { tier: 3, name: "pirate ship", hp: 240, guns: 2 },
-  war_junk: { tier: 4, name: "thuyền chiến", hp: 420, guns: 3 },
+  thung_chai: { tier: 1, name: "thúng chai", hp: 40, guns: 0, sea: 0.1 },
+  rowboat: { tier: 1, name: "rowboat", hp: 60, guns: 0, sea: 0.18 },
+  sailboat: { tier: 2, name: "sailboat", hp: 110, guns: 0, sea: 0.45 },
+  junk: { tier: 3, name: "ghe bầu", hp: 200, guns: 1, sea: 0.75 },
+  sloop: { tier: 3, name: "pirate ship", hp: 240, guns: 2, sea: 0.85 },
+  war_junk: { tier: 4, name: "thuyền chiến", hp: 420, guns: 3, sea: 1.2 },
 };
 
 /** What the shipwright asks for a new hull (coins + materials); absent = not for sale (the free rowboat, prizes). */

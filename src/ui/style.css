@@ -402,7 +402,7 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
 .naval .hull-fill { height: 100%; background: linear-gradient(180deg, #c99a5b, #8a5a2b 60%, #6a4220); transition: width .25s; }
 .naval .hull.low .hull-fill { background: linear-gradient(180deg, #f2735a, #c8321f); animation: pulse .8s infinite alternate; }
 .naval .hull-num { font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
-.naval-alert { position: absolute; top: 108px; left: 50%; transform: translateX(-50%); display: none; text-align: center; padding: 12px 20px; border-radius: var(--radius);
+.naval-alert { position: absolute; top: 142px; left: 50%; transform: translateX(-50%); display: none; text-align: center; padding: 12px 20px; border-radius: var(--radius);
   background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 8px 26px rgba(0,0,0,.4); animation: toast-in .25s; }
 .naval-alert.show { display: block; }
 .naval-alert .t { font-family: var(--display); font-size: 18px; color: var(--accent-2); margin-bottom: 8px; }
@@ -414,3 +414,7 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
 .naval-aim { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); display: none; padding: 5px 14px; border-radius: 99px; font-size: 13px; font-weight: 700;
   background: var(--panel); border: 1px solid var(--line); }
 .naval-aim.show { display: block; }
+.naval-sea { position: absolute; left: 50%; top: 98px; transform: translateX(-50%); display: none; max-width: 560px; text-align: center; padding: 7px 16px;
+  border-radius: 99px; font-size: 13.5px; font-weight: 700; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.3); }
+.naval-sea.show { display: block; animation: toast-in .25s; }
+.naval-sea.bad { background: rgba(28, 58, 92, .9); border-color: #8fc8ff; }

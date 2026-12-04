@@ -10,6 +10,7 @@ import { NAMED_AREAS } from "../world/island";
 import { Water } from "../world/Water";
 import { Sky } from "../world/Sky";
 import { waveHeight, waveTime, sea } from "../world/waves";
+import { roughness, swellScale } from "../world/seaState";
 import { PlayerController } from "../player/PlayerController";
 import { ThirdPersonCamera } from "../player/ThirdPersonCamera";
 import { CharacterView } from "../player/CharacterView";
@@ -123,6 +124,8 @@ export class Game {
   /** the latest word on every boat (afloat or laid up at a shipyard) */
   private boatInfo = new Map<string, BoatState>();
   private tmpV = new THREE.Vector3();
+  /** walking the deck of the ship I'm aboard (at the helm or riding): where, in her own frame */
+  private deck: { boat: Boat; x: number; z: number } | null = null;
   private shipwright: ShipwrightPanel | null = null;
   private sloopSpec!: BoatSpec;
   private looks = new Map<LookId, Promise<CharacterAsset | null>>();
@@ -238,7 +241,8 @@ export class Game {
     else this.wx = weatherAt(this.session.net.now(), this.weatherSeed);
     const w = this.wx;
     this.sky.gloom = Math.min(1, w.rain * 0.8 + w.storm * 0.25);
-    sea.scale = 1 + 1.5 * w.storm + 0.15 * w.rain;
+    // storms raise the sea everywhere; far from any coast the swell is bigger anyway
+    sea.scale = Math.min(4, (1 + 1.5 * w.storm + 0.15 * w.rain) * swellScale(roughness(camPos.x, camPos.z)));
     this.rain?.update(t, camPos, w, false);
     this.audio.setWeather(w.rain, w.storm);
     if (w.storm > 0.6 && Math.random() < dt / 14) {
@@ -376,6 +380,8 @@ export class Game {
       now: () => (this.session ? this.session.net.now() : Date.now()),
       myBoat: () => this.myBoat,
       myRide: () => this.myRide,
+      deck: () => this.deck,
+      storm: () => this.wx.storm,
       boats: () => this.boats,
       players: () => (this.player ? this.wildPlayers(this.player, this.input.suspended) : []),
       me: () => this.player?.pos ?? null,
@@ -667,6 +673,95 @@ export class Game {
     this.audio.rustle();
   }
 
+  // ------------------------------------------------------------------ walking a ship's deck
+
+  /** Walk her deck in her own frame (she can sail on under you), first person like on land. */
+  private walkDeck(dt: number, input: Input) {
+    const d = this.deck!, b = d.boat, p = this.player!;
+    const ax = input.suspended ? { x: 0, y: 0 } : input.moveAxis();
+    const run = input.isDown("ShiftLeft") || input.pad.lb;
+    const sp = run ? 5 : 3.2;
+    const cy = this.cam!.yaw, by = b.yaw;
+    const wx = -Math.sin(cy) * ax.y + Math.cos(cy) * ax.x, wz = -Math.cos(cy) * ax.y - Math.sin(cy) * ax.x;
+    const c = Math.cos(-by), sn = Math.sin(-by);
+    [d.x, d.z] = b.clampDeck(d.x + (wx * c + wz * sn) * sp * dt, d.z + (-wx * sn + wz * c) * sp * dt);
+    b.group.localToWorld(p.pos.set(d.x, b.deckY(d.z) ?? b.spec.seat[1], d.z));
+    p.renderPos.copy(p.pos);
+    const moving = Math.hypot(ax.x, ax.y) > 0.1;
+    p.anim = moving ? (run ? "run" : "walk") : "idle";
+    p.speed = moving ? sp : 0;
+    p.yaw = cy;
+    p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
+  }
+
+  private nearHelm() {
+    const d = this.deck;
+    return !!d && Math.hypot(d.x - d.boat.spec.seat[0], d.z - d.boat.spec.seat[2]) < 1.7;
+  }
+
+  /** E aboard a decked ship: leave the helm for the deck, or come back to it. */
+  private deckInteract(): boolean {
+    const atHelm = this.myBoat && !this.deck ? this.myBoat : null;
+    const riding = this.myRide && !this.deck ? this.myRide : null;
+    const b = atHelm ?? riding;
+    if (b?.spec.deck) {
+      const [sx, , sz] = b.spec.seat;
+      this.deck = { boat: b, x: sx, z: sz - 1 };
+      if (atHelm) {
+        b.lashed = b.speed > 1.5 && b.throttle >= 0 ? 1 : null;
+        this.hud?.toast(b.lashed ? "You lash the helm: she holds her course under sail. E back at the wheel to steer." : "You leave the helm. (Get her moving first and she'll hold her course.)");
+      }
+      return true;
+    }
+    if (!this.deck) return false;
+    if (!this.nearHelm()) return true; // (guns, holes: the naval side handles those)
+    const boat = this.deck.boat;
+    if (this.myBoat === boat) {
+      this.deck = null;
+      boat.lashed = null;
+      return true;
+    }
+    if (boat.driver && boat.driver !== this.myId) {
+      this.hud?.toast(`${this.remotes?.nameOf(boat.driver) ?? "Someone"} has the helm.`);
+      return true;
+    }
+    // an empty helm: take her
+    this.exitRideLocal(false);
+    this.pendingBoard = boat.id;
+    this.session!.net.send({ t: "board", id: boat.id });
+    return true;
+  }
+
+  /** Prompt aboard a decked ship (undefined = not mine to say). */
+  private deckPrompt(): string | null | undefined {
+    const atHelm = this.myBoat && !this.deck ? this.myBoat : null;
+    if (atHelm?.spec.deck) return "E — leave the helm and walk the deck · Space — step off";
+    if (this.myRide && !this.deck && this.myRide.spec.deck) return "E — get up and walk the deck";
+    if (!this.deck) return undefined;
+    if (this.nearHelm()) {
+      const b = this.deck.boat;
+      return this.myBoat === b ? "E — take the wheel" : b.driver && b.driver !== this.myId ? `${this.remotes?.nameOf(b.driver) ?? "Someone"} has the helm` : "E — take the helm";
+    }
+    return this.naval?.deckHint() ?? null;
+  }
+
+  /** Space on deck: over the side, into the sea next to her. */
+  private overTheSide() {
+    const d = this.deck!, b = d.boat;
+    const side = d.x >= 0 ? 1 : -1;
+    const out = b.group.localToWorld(new THREE.Vector3(side * ((b.spec.deck?.hx ?? 1) + 1.8), 0, d.z));
+    if (this.myBoat === b) {
+      const st = b.netState();
+      this.session!.net.send({ t: "unboard", id: b.id, p: st.p, q: st.q });
+      this.exitBoatLocal();
+    } else {
+      this.session!.net.send({ t: "unride", id: b.id });
+      this.exitRideLocal(false);
+    }
+    this.player!.teleport(out.x, Math.max(this.world.heightAt(out.x, out.z), waveHeight(out.x, out.z, waveTime(this.session!.net.now())) - 0.4), out.z);
+    this.audio.splash(true);
+  }
+
   /** The yards' props (Quaternius pirate kit): a hull up on the sand, barrels, an anchor. */
   private async dressYards() {
     const put = async (path: string, x: number, z: number, scale: number, yaw: number, dy = 0) => {
@@ -922,7 +1017,7 @@ export class Game {
         this.remotes!.remove(m.id);
         break;
       case "state":
-        this.remotes!.state(m.id, m.p, m.r, m.a, m.boatId, now, m.h);
+        this.remotes!.state(m.id, m.p, m.r, m.a, m.boatId, now, m.h, m.dk);
         break;
       case "boat":
         this.upsertBoat(m.boat);
@@ -1032,7 +1127,11 @@ export class Game {
     p.mode = "boat";
     p.setCollisionEnabled(false);
     this.cam!.distance = Math.max(this.cam!.distance, 8);
-    this.hud?.toast("Paddle with W/S, steer with A/D, Shift to pull hard. Space (or E) to step out.");
+    this.hud?.toast(
+      boat.spec.deck
+        ? `W/S to sail, A/D at the helm, Shift for a gust. E to leave the helm and walk her deck (she holds her course), Space to step off.`
+        : "Paddle with W/S, steer with A/D, Shift to pull hard. Space (or E) to step out.",
+    );
     this.quests?.flag("boat");
   }
 
@@ -1076,6 +1175,7 @@ export class Game {
     const boat = this.myRide;
     if (!boat) return;
     this.myRide = null;
+    this.deck = null;
     const p = this.player!;
     p.mode = "walk";
     p.setCollisionEnabled(true);
@@ -1107,7 +1207,9 @@ export class Game {
     const boat = this.myBoat;
     if (!boat) return;
     boat.setMode("idle");
+    boat.lashed = null;
     this.myBoat = null;
+    this.deck = null;
     const p = this.player!;
     p.mode = "walk";
     p.setCollisionEnabled(true);
@@ -1275,12 +1377,14 @@ export class Game {
       const camYaw = this.cam!.yaw;
       const alpha = this.physics.step(dt, (fdt) => {
         p.step(fdt, input, camYaw, t);
-        for (const b of this.boats.values()) b.step(fdt, t, b === this.myBoat ? input : null);
+        for (const b of this.boats.values()) b.step(fdt, t, b === this.myBoat && !this.deck ? input : null);
       });
       p.interpolate(alpha);
       for (const b of this.boats.values()) b.update(alpha, now);
 
-      if (this.myBoat) {
+      if (this.deck && this.deck.boat !== this.myBoat && this.deck.boat !== this.myRide) this.deck = null;
+      if (this.deck) this.walkDeck(dt, input);
+      else if (this.myBoat) {
         this.myBoat.seatWorld(p.pos);
         p.renderPos.copy(p.pos);
         p.yaw = this.myBoat.yaw;
@@ -1320,7 +1424,7 @@ export class Game {
       const paddling = this.myBoat && PADDLED.has(this.myBoat.spec.kind) ? this.myBoat : null;
       this.view!.setPaddle(paddling ? { throttle: paddling.throttle, turn: paddling.turn } : null, dt);
       this.view!.update(dt);
-      const seated = !!(this.myBoat || this.myRide);
+      const seated = !!(this.myBoat || this.myRide) && !this.deck;
       // held tools are physical: E (or right click) raises the map, compass or binoculars in your hands;
       // the rod casts with left click; a lantern lights the night
       const held = this.inv?.held ?? null;
@@ -1387,8 +1491,9 @@ export class Game {
       this.view!.root.visible = !fp;
       if (fp && !seated && p.mode !== "boat") p.yaw = this.cam!.yaw;
       this.cam!.update(dt, input, p.renderPos, seated ? 1.2 : 1.55, seated ? 1.08 : p.mode === "swim" ? 1.5 : 1.62, seated ? 0 : p.speed);
-      // Space steps out of a boat (E too)
-      if (seated && !input.suspended && (input.pressed("Space") || input.padPressed.a)) {
+      // Space steps out of a boat (E too); off a deck, it's over the side
+      if (this.deck && !input.suspended && (input.pressed("Space") || input.padPressed.a)) this.overTheSide();
+      else if (seated && !input.suspended && (input.pressed("Space") || input.padPressed.a)) {
         if (this.myBoat) this.exitBoat();
         else this.leaveRide();
       }
@@ -1438,7 +1543,7 @@ export class Game {
     // your hands and what's in them, over the world
     if (this.vm && this.mode === "play" && this.player) {
       const fp = this.cam?.mode === "first";
-      const seated = !!(this.myBoat || this.myRide);
+      const seated = !!(this.myBoat || this.myRide) && !this.deck;
       this.vm.visible = fp && !this.zoomed && !this.input.suspended && (!seated || this.vm.raised);
       const swing = this.swinging > 0 ? 1 - this.swinging / this.swingDur : this.gathering ? 1 - Math.max(0, this.gathering.until - performance.now()) / (this.gathering.anim === "chop" ? 900 : 600) : 0;
       const hand = !!this.gathering && this.gathering.anim !== "chop";
@@ -2072,6 +2177,7 @@ export class Game {
 
   private interact() {
     if (this.naval?.interact()) return;
+    if (this.deckInteract()) return;
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
     if (this.nearPirateShip()) return this.stealShip();
     if (this.rigSail()) return;
@@ -2120,6 +2226,8 @@ export class Game {
     if (this.fishing || this.placing) return; // fishing / building own the prompt
     const naval = this.naval?.prompt();
     if (naval) return this.hud!.setPrompt(naval);
+    const dp = this.deckPrompt();
+    if (dp !== undefined) return this.hud!.setPrompt(dp);
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.hud!.setPrompt("E — open the pirates' treasure chest");
     if (this.nearPirateShip()) return this.hud!.setPrompt("E — steal the pirates' ship");
     if (this.inv?.held === "sail" && !this.myBoat) return this.hud!.setPrompt("E — rig the sail on your rowboat (stand next to it)");
@@ -2178,7 +2286,10 @@ export class Game {
     const f = (n: number) => Math.round(n * 100) / 100;
     const boatId = this.myBoat?.id ?? this.myRide?.id ?? null;
     const held = this.inv?.held;
-    const msg = { t: "state" as const, p: [f(p.pos.x), f(p.pos.y), f(p.pos.z)] as [number, number, number], r: f(p.yaw), a: p.anim, boatId, ...(held ? { h: held } : {}) };
+    const d = this.deck;
+    const dk = d ? ([f(d.x), f(d.boat.deckY(d.z) ?? 0), f(d.z)] as [number, number, number]) : null;
+    const r = d ? Math.atan2(Math.sin(p.yaw - d.boat.yaw), Math.cos(p.yaw - d.boat.yaw)) : p.yaw;
+    const msg = { t: "state" as const, p: [f(p.pos.x), f(p.pos.y), f(p.pos.z)] as [number, number, number], r: f(r), a: p.anim, boatId, ...(held ? { h: held } : {}), ...(dk ? { dk } : {}) };
     const key = JSON.stringify(msg);
     if (key !== this.lastSent || this.heartbeat <= 0) {
       s.net.send(msg);

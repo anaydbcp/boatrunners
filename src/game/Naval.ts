@@ -19,6 +19,7 @@ import type { Boat } from "../boats/Boat";
 import type { Input } from "../engine/input";
 import { PIRATE_SHIPS, type Fleet } from "../world/Fleet";
 import { waveHeight } from "../world/waves";
+import { roughness } from "../world/seaState";
 import type { GameAudio } from "./Audio";
 import type { HarvestFx } from "./HarvestFx";
 import type { Inventory } from "./Inventory";
@@ -98,6 +99,10 @@ export interface NavalGame {
   now: () => number;
   myBoat: () => Boat | null;
   myRide: () => Boat | null;
+  /** walking the deck of the ship I'm aboard (her own frame), or null at the helm / seated / ashore */
+  deck: () => { boat: Boat; x: number; z: number } | null;
+  /** how stormy it is (0 … 1) */
+  storm: () => number;
   boats: () => Map<string, Boat>;
   /** everyone (me first) */
   players: () => WildPlayer[];
@@ -155,6 +160,10 @@ export class Naval {
   private speedHist: { t: number; v: number }[] = [];
   private bumpCd = 0;
   private patching = 0;
+  /** swamping: hull points the sea has taken but not yet reported, and the warning showing */
+  private swamp = { owed: 0, sendIn: 0, shown: "" };
+  private seaEl: HTMLElement;
+  private sprayT = 0;
   /** struck ships I've seen strike (ship → when, for loot keys) and looted */
   private struckSeen = new Map<number, number>();
   private looted = new Set<string>();
@@ -181,12 +190,13 @@ export class Naval {
     g.scene.add(this.aimLine, this.aimRing);
     this.ui = document.createElement("div");
     this.ui.className = "naval";
-    this.ui.innerHTML = `<div class="naval-alert"></div><div class="naval-clock"></div><div class="naval-aim"></div><div class="hull"><span class="hull-name"></span><div class="hull-bar"><div class="hull-fill"></div></div><span class="hull-num"></span></div>`;
+    this.ui.innerHTML = `<div class="naval-alert"></div><div class="naval-clock"></div><div class="naval-sea"></div><div class="naval-aim"></div><div class="hull"><span class="hull-name"></span><div class="hull-bar"><div class="hull-fill"></div></div><span class="hull-num"></span></div>`;
     document.body.appendChild(this.ui);
     this.alertEl = this.ui.querySelector(".naval-alert")!;
     this.clockEl = this.ui.querySelector(".naval-clock")!;
     this.hullEl = this.ui.querySelector(".hull")!;
     this.aimEl = this.ui.querySelector(".naval-aim")!;
+    this.seaEl = this.ui.querySelector(".naval-sea")!;
   }
 
   // ------------------------------------------------------------------ hunters (host sim + puppets)
@@ -562,9 +572,12 @@ export class Naval {
   private updateGuns(dt: number, t: number, input: Input) {
     this.reload[1] -= dt;
     this.reload[-1] -= dt;
-    const boat = this.g.myBoat();
+    // at the helm: a whole broadside; on deck: the gun you stand at
+    const deck = this.g.deck();
+    const station = deck ? this.gunAt(deck) : null;
+    const boat = deck ? (station ? deck.boat : null) : this.g.myBoat();
     const cam = this.g.cam();
-    const guns = boat?.spec.guns;
+    const guns = station ? [station] : boat?.spec.guns;
     const aiming = !!(boat && guns?.length && cam && input.isDown("Mouse2") && !input.suspended && this.g.inv()?.held !== "binoculars");
     this.aimLine.visible = this.aimRing.visible = aiming;
     this.aimEl.classList.toggle("show", !!(boat && guns?.length));
@@ -572,7 +585,7 @@ export class Naval {
     const q = boat.group.quaternion;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q).setY(0).normalize();
     const look = new THREE.Vector3(-Math.sin(cam.yaw), 0, -Math.cos(cam.yaw));
-    const side = look.dot(right) >= 0 ? 1 : -1;
+    const side = station ? Math.sign(station[0]) : look.dot(right) >= 0 ? 1 : -1;
     const sideDir = right.clone().multiplyScalar(side);
     const yawOff = THREE.MathUtils.clamp(Math.atan2(sideDir.clone().cross(look).y, sideDir.dot(look)), -0.4, 0.4);
     const elev = THREE.MathUtils.clamp(cam.pitch + 0.32, -0.04, 0.55);
@@ -580,9 +593,10 @@ export class Naval {
     const vel = boat.velocity();
     const ready = this.reload[side] <= 0;
     const balls = this.g.inv()?.count("cannonball") ?? 0;
+    const what = station ? `${side > 0 ? "Starboard" : "Port"} gun` : `${side > 0 ? "Starboard" : "Port"} guns`;
     this.aimEl.textContent = aiming
-      ? `${side > 0 ? "Starboard" : "Port"} guns ${ready ? "ready" : "reloading…"} · left click to fire · ⚫ ${balls}`
-      : `Hold right click to aim the guns · ⚫ ${balls} cannonballs`;
+      ? `${what} ${ready ? "ready" : "reloading…"} · left click to fire · ⚫ ${balls}`
+      : `Hold right click to aim ${station ? "this gun" : "the guns"} · ⚫ ${balls} cannonballs`;
     const mounts = guns.filter((g) => Math.sign(g[0]) === side);
     const muzzle = (g: [number, number, number]) => boat.group.localToWorld(new THREE.Vector3(g[0] + Math.sign(g[0]) * 0.5, g[1], g[2]));
     if (aiming) {
@@ -613,7 +627,7 @@ export class Naval {
     }
     const n = Math.min(mounts.length, balls);
     inv.remove("cannonball", n);
-    this.reload[side] = 4;
+    this.reload[side] = station ? 2.5 : 4; // (a gun crew of one is quicker than a whole broadside)
     mounts.slice(0, n).forEach((g, k) =>
       window.setTimeout(() => {
         const d = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), (Math.random() - 0.5) * 0.02);
@@ -623,7 +637,7 @@ export class Naval {
     );
     // the recoil heels her over a little
     const imp = sideDir.clone().multiplyScalar(-260 * n);
-    boat.body.applyImpulse({ x: imp.x, y: 0, z: imp.z }, true);
+    if (boat.mode === "local") boat.body.applyImpulse({ x: imp.x, y: 0, z: imp.z }, true);
   }
 
   /** Sudden stops are collisions: rocks, docks, other hulls. Ramming a pirate hurts her more than you. */
@@ -671,10 +685,91 @@ export class Naval {
       }
       return;
     }
+    if (boat?.spec.deck) return this.sprayHoles(dt, boat);
     if (!boat || boat.hp >= boat.maxHp || input.suspended || !input.pressed("KeyR")) return;
     if ((this.g.inv()?.count("wood") ?? 0) < 1) return void this.g.hud()?.toast("You need 🪵 wood to patch the hull.");
     this.patching = 1.1;
     this.g.audio.chop();
+  }
+
+  /** The gun on deck you're standing at (within reach of its breech), if any. */
+  private gunAt(d: { boat: Boat; x: number; z: number }): [number, number, number] | null {
+    for (const g of d.boat.spec.guns ?? []) if (Math.hypot(d.x - (g[0] - Math.sign(g[0]) * 1.1), d.z - g[2]) < 1.5) return g;
+    return null;
+  }
+
+  /** Where her hull is holed (deck-local, one hole per sixth of her hull points lost). */
+  holes(b: Boat): THREE.Vector3[] {
+    const d = b.spec.deck;
+    if (!d || b.hp >= b.maxHp) return [];
+    const n = Math.min(6, Math.ceil((1 - b.hp / b.maxHp) * 6 - 1e-3));
+    const z0 = d.zs[0][0], z1 = d.zs[d.zs.length - 1][1];
+    const out: THREE.Vector3[] = [];
+    for (let i = 0; i < n; i++) {
+      const z = z0 + (z1 - z0) * (0.18 + 0.64 * ((i * 0.618) % 1));
+      const [x] = b.clampDeck((i % 2 ? 1 : -1) * d.hx * 0.6, z);
+      out.push(new THREE.Vector3(x, b.deckY(z) ?? 0, z));
+    }
+    return out;
+  }
+
+  private holeNear(d: { boat: Boat; x: number; z: number }) {
+    return this.holes(d.boat).find((h) => Math.hypot(h.x - d.x, h.z - d.z) < 1.4) ?? null;
+  }
+
+  /** Sea spurting up through the holes in her deck. */
+  private sprayHoles(dt: number, b: Boat) {
+    this.sprayT -= dt;
+    if (this.sprayT > 0) return;
+    this.sprayT = 0.35;
+    for (const h of this.holes(b)) {
+      const w = b.group.localToWorld(h.clone().setY(h.y + 0.1));
+      this.puff(w.add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0, (Math.random() - 0.5) * 0.3)), 0xeaf6fb, 0.35 + Math.random() * 0.25, 0.6, 1.6, 1.2);
+    }
+  }
+
+  /** What E does where you stand on deck (guns, holes), for the prompt; null if nothing. */
+  deckHint(): string | null {
+    const d = this.g.deck();
+    if (!d) return null;
+    if (this.holeNear(d)) return `E — patch the hole (🪵 1 wood · ${Math.ceil(d.boat.hp)}/${d.boat.maxHp})`;
+    if (this.gunAt(d)) return "Hold right click to aim this gun";
+    const n = this.holes(d.boat).length;
+    return n ? `💦 She's holed in ${n} place${n > 1 ? "s" : ""}: find the spray and patch with wood (E)` : null;
+  }
+
+  /** Too much sea for her: past her seaworthiness she ships water (slowly sinking), with a warning. */
+  private updateSea(dt: number) {
+    const boat = this.g.myBoat() ?? this.g.myRide();
+    let msg = "";
+    if (boat) {
+      const p = boat.group.position;
+      const rough = roughness(p.x, p.z) + this.g.storm() * 0.35;
+      const st = SHIP_STATS[boat.spec.kind];
+      const over = rough - st.sea;
+      const name = st.name;
+      if (over > 0) {
+        msg = `🌊 The sea is too rough for a ${name}! She's shipping water: turn back toward the coast.`;
+        // only her helmsman reports it (one account of the damage)
+        if (this.g.myBoat() === boat) {
+          this.swamp.owed += (over * 10 + 0.5) * dt;
+          this.swamp.sendIn -= dt;
+          if (this.swamp.sendIn <= 0) {
+            this.swamp.sendIn = 2;
+            const d = Math.round(this.swamp.owed * 10) / 10;
+            if (d > 0) this.g.send({ t: "hull", id: boat.id, d: -d });
+            this.swamp.owed = 0;
+          }
+        }
+      } else if (over > -0.08) msg = `The swell is building. A ${name} won't take much more of this.`;
+    }
+    if (!msg) this.swamp.owed = 0;
+    if (msg !== this.swamp.shown) {
+      this.swamp.shown = msg;
+      this.seaEl.textContent = msg;
+      this.seaEl.classList.toggle("show", !!msg);
+      this.seaEl.classList.toggle("bad", msg.startsWith("🌊"));
+    }
   }
 
   private updateHull() {
@@ -840,12 +935,13 @@ export class Naval {
     if (boat) {
       const h = this.struckNear(boat.group.position, 26);
       if (h && this.distToShip(h, boat.group.position) < 7) return `E — board the struck ${this.shipName(h.ship)}`;
+      if (boat.spec.deck) return null;
       if (boat.hp < boat.maxHp) return `R — patch the hull (🪵 1 wood · ${Math.ceil(boat.hp)}/${boat.maxHp})`;
       return null;
     }
     if (this.g.myRide()) {
       const r = this.g.myRide()!;
-      return r.hp < r.maxHp ? `R — patch the hull (🪵 1 wood · ${Math.ceil(r.hp)}/${r.maxHp})` : null;
+      return r.hp < r.maxHp && !r.spec.deck ? `R — patch the hull (🪵 1 wood · ${Math.ceil(r.hp)}/${r.maxHp})` : null;
     }
     const h = this.struckNear(me, 30);
     if (!h || this.deckAt(me.x, me.z) === null) return null;
@@ -863,6 +959,18 @@ export class Naval {
   interact(): boolean {
     const me = this.g.me();
     if (!me) return false;
+    const d = this.g.deck();
+    if (d && this.holeNear(d)) {
+      if (!this.g.inv()?.remove("wood", 1)) {
+        this.g.hud()?.toast("You need 🪵 wood to patch the hole.");
+        return true;
+      }
+      this.g.send({ t: "hull", id: d.boat.id, d: 12 });
+      d.boat.hp = Math.min(d.boat.maxHp, d.boat.hp + 12); // (the server's word follows)
+      this.g.audio.chop();
+      this.g.hud()?.pickup("🪵 Patched a hole (+12 hull)");
+      return true;
+    }
     const boat = this.g.myBoat();
     if (boat) {
       const h = this.struckNear(boat.group.position, 26);
@@ -994,6 +1102,7 @@ export class Naval {
     this.updateBumps(dt);
     this.updatePatch(dt, input);
     this.updateHull();
+    this.updateSea(dt);
     this.updateSpotting(dt, input);
     this.updateClock();
   }

@@ -490,7 +490,9 @@ export class WorldDO extends DurableObject<Env> {
         a.st = { p, r, a: anim, boatId };
         this.setAtt(ws, a);
         const h = isItem(msg.h) ? msg.h : undefined;
-        this.broadcastNear({ t: "state", id: a.pid, p, r, a: anim, boatId, ...(h ? { h } : {}) }, a.pid, p);
+        const dk = boatId ? asVec3(msg.dk) : null;
+        const deck = dk && dk.every((v) => Math.abs(v) < 30) ? dk : null;
+        this.broadcastNear({ t: "state", id: a.pid, p, r, a: anim, boatId, ...(h ? { h } : {}), ...(deck ? { dk: deck } : {}) }, a.pid, p);
         if (now - rt.lastSave >= SAVE_INTERVAL_MS) {
           rt.lastSave = now;
           this.persistSave(a);

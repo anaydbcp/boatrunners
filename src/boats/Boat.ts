@@ -37,6 +37,8 @@ export interface BoatSpec {
   uprightK?: number;
   /** cannon muzzles (local; x < 0 port, x > 0 starboard), each firing straight out to its side */
   guns?: [number, number, number][];
+  /** a deck you can walk (local): half-width amidships (narrower toward bow and stern) and its heights by stretch of keel [z0, z1, y] */
+  deck?: { hx: number; zs: [number, number, number][] };
   build(): THREE.Object3D;
 }
 
@@ -62,6 +64,8 @@ export class Boat {
   private curQ = new THREE.Quaternion();
   throttle = 0;
   turn = 0;
+  /** the helm lashed while her helmsman is away on deck: the throttle she holds (null = she drifts) */
+  lashed: number | null = null;
   speed = 0;
   /** hull points (the server's count) */
   hp: number;
@@ -208,7 +212,7 @@ export class Boat {
       const ax = input.moveAxis();
       throttle = ax.y;
       turn = -ax.x;
-    }
+    } else if (this.lashed !== null) throttle = this.lashed;
     this.throttle = throttle;
     this.turn = turn;
     // in the water: paddle; aground: push off with the paddle (weaker) so you can't get stranded
@@ -255,6 +259,23 @@ export class Boat {
     const seats = this.spec.passengerSeats;
     const i = Math.max(0, this.passengers.indexOf(pid)) % Math.max(1, seats.length);
     return out.set(...(seats[i] ?? this.spec.seat)).applyQuaternion(this.group.quaternion).add(this.group.position);
+  }
+
+  /** Deck height at local z (null off the ends, or no walkable deck). */
+  deckY(z: number): number | null {
+    for (const [a, b, y] of this.spec.deck?.zs ?? []) if (z >= a && z <= b) return y;
+    return null;
+  }
+
+  /** Keep a local deck position on her deck (inside the rails). */
+  clampDeck(x: number, z: number): [number, number] {
+    const d = this.spec.deck;
+    if (!d) return [x, z];
+    const z0 = d.zs[0][0] + 0.3, z1 = d.zs[d.zs.length - 1][1] - 0.3;
+    const cz = THREE.MathUtils.clamp(z, z0, z1);
+    const u = Math.abs(cz - (z0 + z1) / 2) / ((z1 - z0) / 2);
+    const hw = d.hx * (u < 0.6 ? 1 : 1 - ((u - 0.6) / 0.4) * 0.6);
+    return [THREE.MathUtils.clamp(x, -hw, hw), cz];
   }
 
   get passengerRoom() {

@@ -90,6 +90,7 @@ export function sloopSpec(model: THREE.Object3D, cannon: THREE.Object3D | null =
     seat: [0, 1.7, 2.2],
     passengerSeats: [[-0.8, 1.35, 1], [0.8, 1.35, 1], [-0.8, 1.35, -2], [0.8, 1.35, -2]],
     guns,
+    deck: { hx: 1.25, zs: [[-7, -2.5, 2.2], [-2.5, 0.5, 2.0], [0.5, 3.5, 1.7], [3.5, 4.5, 2.0], [4.5, 7.2, 2.8]] },
     build: () => base.clone(true),
   };
 }
@@ -133,6 +134,7 @@ export function junkSpec(model: THREE.Object3D, cannon: THREE.Object3D | null = 
     seat: [0, 0.85, 3.5],
     passengerSeats: [[-0.6, 0.85, 1.6], [0.6, 0.85, 1.6], [0, 0.85, -1.4]],
     guns,
+    deck: { hx: 1.0, zs: [[-2.8, 3.9, 0.85]] },
     build: () => base.clone(true),
   };
 }
@@ -165,6 +167,7 @@ export function warJunkSpec(model: THREE.Object3D): BoatSpec {
     seat: [0, 4.7, 7.6],
     passengerSeats: [[-1.4, 3.45, 3], [1.4, 3.45, 3], [-1.4, 4.05, -1.5], [1.4, 4.05, -1.5]],
     guns,
+    deck: { hx: 2.4, zs: [[-7.5, -0.5, 4.05], [-0.5, 0.5, 3.6], [0.5, 6.5, 3.4], [6.5, 9.8, 4.6]] },
     build: () => base.clone(true),
   };
 }

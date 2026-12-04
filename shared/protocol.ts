@@ -154,7 +154,7 @@ export interface RevokeReq {
 // ---------------------------------------------------------------------------
 
 export type ClientMsg =
-  | { t: "state"; p: Vec3; r: number; a: AnimState; boatId: string | null; h?: string } // ~10 Hz while moving; h = held tool
+  | { t: "state"; p: Vec3; r: number; a: AnimState; boatId: string | null; h?: string; dk?: Vec3 } // ~10 Hz while moving; h = held tool; v9 dk = walking boatId's deck here (boat-local; r is then local too)
   // Wildlife is simulated by one client, the "host" (see ServerMsg host). Snapshot rows: [id, x, z, yaw, anim, hp].
   | { t: "wild"; a: number[][] } // host only, ~4 Hz
   | { t: "hit"; id: number; dmg: number } // you struck animal `id` (relayed to the host)
@@ -197,7 +197,7 @@ export type ServerMsg =
     }
   | { t: "join"; player: OnlinePlayer }
   | { t: "leave"; id: string }
-  | { t: "state"; id: string; p: Vec3; r: number; a: AnimState; boatId: string | null; h?: string }
+  | { t: "state"; id: string; p: Vec3; r: number; a: AnimState; boatId: string | null; h?: string; dk?: Vec3 }
   | { t: "host"; id: string | null } // who simulates wildlife now
   | { t: "wild"; a: number[][] }
   | { t: "hit"; from: string; id: number; dmg: number } // to the host only
