@@ -21,10 +21,10 @@ interface TutorialStep {
 /** First-steps checklist for new players (skippable from the pause menu). */
 const FIRST_STEPS: TutorialStep[] = [
   { text: "Walk to An Vĩnh's village square (WASD, mouse to look)", done: (q) => q.nearVillage },
-  { text: "Gather 3 wood: press E next to a tree", done: (q) => q.inv.count("wood") >= 3 },
+  { text: "Snap dry branches off a dead tree and pick up pebbles (E): 2 wood and 2 stone", done: (q) => (q.inv.count("wood") >= 2 && q.inv.count("stone") >= 2) || q.inv.count("axe") > 0 },
   { text: "Gather 4 fiber from bushes, ferns and tall grass", done: (q) => q.inv.count("fiber") >= 4 },
   { text: "Open your bag (Tab)", done: (q) => q.flags.has("bag") },
-  { text: "Twist a rope at the crafting table in the square (E)", done: (q) => q.inv.count("rope") >= 1 || q.flags.has("crafted") },
+  { text: "Make an axe at the crafting table in the square (E), then hold it to chop trees", done: (q) => q.inv.count("axe") > 0 },
   { text: "Read the guild's quest board in the square (E)", done: (q) => q.flags.has("board") },
   { text: "Row out in your boat: E at the dock, W/S to row, A/D to steer", done: (q) => q.flags.has("boat") },
 ];

@@ -99,6 +99,16 @@ export class Hud {
     this.bannerTimer = window.setTimeout(() => this.banner.classList.remove("show"), 4500);
   }
 
+  /** What you just picked up: big, just under the crosshair, rising and fading. */
+  pickup(html: string) {
+    const el = document.createElement("div");
+    el.className = "pickup";
+    el.innerHTML = html;
+    this.el.appendChild(el);
+    requestAnimationFrame(() => el.classList.add("go"));
+    window.setTimeout(() => el.remove(), 1900);
+  }
+
   /** Health bar (only shown while hurt). */
   setHealth(hp: number, max: number) {
     const bar = this.el.querySelector<HTMLElement>(".health")!;

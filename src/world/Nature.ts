@@ -15,19 +15,28 @@ const PALACE_PAVED = (x: number, z: number) => PALACES.some((p) => { const dx = 
 import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
-import { BIOME, isleAt, roadDist } from "./island";
+import { BIOME, PLACES, isleAt, roadDist } from "./island";
 import { makeNoise, mulberry32, smoothstep } from "./noise";
 import type { Terrain } from "./Terrain";
 import { addWind } from "./Wind";
 import { ImpostorAtlas } from "./Impostors";
 
 /** Something you can gather from with E (nothing is removed; each spot has a per-player cooldown). */
-export type ResourceKind = "tree" | "deadtree" | "rock" | "ironrock" | "bush" | "berrybush" | "plant" | "bamboo" | "palm" | "oyster" | "rice" | "garlic";
+export type ResourceKind = "tree" | "deadtree" | "rock" | "ironrock" | "bush" | "berrybush" | "plant" | "bamboo" | "palm" | "oyster" | "rice" | "garlic" | "pebbles";
+/** Which drawn instance a resource is (so harvesting can make it visibly disappear). */
+export interface ScatterToken {
+  key: string;
+  index: number;
+  path: string;
+  m: THREE.Matrix4;
+}
 export interface Resource {
   kind: ResourceKind;
   x: number;
   y: number;
   z: number;
+  /** island: the scatter instance · mainland: { cell, item } */
+  ref?: unknown;
   id: number;
 }
 
@@ -111,7 +120,7 @@ class Scatter {
   private impostors: { mesh: THREE.InstancedMesh; x: number; z: number; on: boolean }[] = [];
   count = 0;
 
-  add(path: string, cls: VisClass, m: THREE.Matrix4, tint: Tint = NO_TINT) {
+  add(path: string, cls: VisClass, m: THREE.Matrix4, tint: Tint = NO_TINT): ScatterToken {
     const c = CLASSES[cls].cell;
     const p = new THREE.Vector3().setFromMatrixPosition(m);
     const cx = Math.floor(p.x / c), cz = Math.floor(p.z / c);
@@ -121,6 +130,21 @@ class Scatter {
     b.mats.push(m);
     b.tints.push(tint);
     this.count++;
+    return { key, index: b.mats.length - 1, path, m };
+  }
+
+  /** built buckets by key: their meshes (one per model part) and each part's local matrix */
+  private byKey = new Map<string, { meshes: THREE.InstancedMesh[]; parts: THREE.Matrix4[] }>();
+  private static ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+  /** Hide (harvested) or show (grown back) one instance. */
+  setShown(t: ScatterToken, on: boolean) {
+    const e = this.byKey.get(t.key);
+    if (!e) return;
+    const tmp = new THREE.Matrix4();
+    e.meshes.forEach((im, k) => {
+      im.setMatrixAt(t.index, on ? tmp.multiplyMatrices(t.m, e.parts[k]) : Scatter.ZERO);
+      im.instanceMatrix.needsUpdate = true;
+    });
   }
 
   async build(assets: Assets, group: THREE.Group, renderer: THREE.WebGLRenderer | null) {
@@ -148,10 +172,11 @@ class Scatter {
         this.impostors.push({ mesh, x: c.x, z: c.z, on: false });
       }
     }
-    for (const b of this.buckets.values()) {
+    for (const [key, b] of this.buckets) {
       const model = await assets.model(b.path);
       const c = CLASSES[b.cls];
       const meshes: THREE.InstancedMesh[] = [];
+      this.byKey.set(key, { meshes, parts: model.parts.map((p) => p.matrix) });
       for (const part of model.parts) {
         const mat = part.material as THREE.Material;
         const tint = new Float32Array(b.mats.length * 4);
@@ -346,11 +371,24 @@ export class Nature {
   private resN = 0;
   private static RC = 8;
 
-  private addResource(kind: ResourceKind, x: number, z: number) {
+  private addResource(kind: ResourceKind, x: number, z: number, ref?: ScatterToken) {
     const k = `${Math.floor(x / Nature.RC)},${Math.floor(z / Nature.RC)}`;
     let a = this.res.get(k);
     if (!a) this.res.set(k, (a = []));
-    a.push({ kind, x, y: this.terrain.heightAt(x, z), z, id: this.resN++ });
+    a.push({ kind, x, y: this.terrain.heightAt(x, z), z, id: this.resN++, ref });
+  }
+
+  /** Harvested: hide it (and grown back: show it again). */
+  setDepleted(r: Resource, depleted: boolean) {
+    if (this.mainland && MainlandNature.inMainland(r.x, r.z)) return this.mainland.setDepleted(r, depleted);
+    if (r.ref) this.scatter.setShown(r.ref as ScatterToken, !depleted);
+  }
+
+  /** The model path and matrix behind a resource (for the falling-tree / crumbling-rock effects). */
+  modelOf(r: Resource): { path: string; m: THREE.Matrix4 } | null {
+    if (this.mainland && MainlandNature.inMainland(r.x, r.z)) return this.mainland.modelOf(r);
+    const t = r.ref as ScatterToken | undefined;
+    return t ? { path: t.path, m: t.m } : null;
   }
 
   /** Add a gatherable at runtime (e.g. a player's garden). Returns its id for removal. */
@@ -501,18 +539,21 @@ export class Nature {
       }
       const y = T.heightAt(x, z) - (opts.sink ?? 0) * s;
       const m = new THREE.Matrix4().compose(v.set(x, y, z), q, new THREE.Vector3(s, s, s));
-      this.scatter.add(path, cls, m, opts.tint);
+      const tok = this.scatter.add(path, cls, m, opts.tint);
       if (cls === "large" && /Rock_Medium/.test(path)) {
         this.rocks.push({ path, m });
         // the dark volcanic rock of cliffs and the north shore carries iron
         const iron = T.biomeAt(x, z) === BIOME.ROCK || (z < -60 && rnd() < 0.5);
-        if (T.heightAt(x, z) > 0.2) this.addResource(iron ? "ironrock" : "rock", x, z);
+        if (T.heightAt(x, z) > 0.2) this.addResource(iron ? "ironrock" : "rock", x, z, tok);
       }
       if (cls === "mid" && T.heightAt(x, z) > 0.3) {
-        if (/Bush_Common_Flowers/.test(path)) this.addResource("berrybush", x, z);
-        else if (/Bush_Common/.test(path)) this.addResource("bush", x, z);
-        else if (/Fern|Grass_.*Tall|Plant_1_Big/.test(path)) this.addResource("plant", x, z);
+        if (/Bush_Common_Flowers/.test(path)) this.addResource("berrybush", x, z, tok);
+        else if (/Bush_Common/.test(path)) this.addResource("bush", x, z, tok);
+        else if (/Fern|Grass_.*Tall|Plant_1_Big/.test(path)) this.addResource("plant", x, z, tok);
       }
+      // loose pebbles: stone you can pick up by hand (for your first pickaxe)
+      if (cls === "small" && /Pebble/.test(path) && T.heightAt(x, z) > 0.2 && rnd() < 0.6) this.addResource("pebbles", x, z, tok);
+      return tok;
     };
     const ok = (x: number, z: number, r = 0.8) => T.heightAt(x, z) > 0.35 && roadDist(x, z) > 2.6 && free(x, z, r);
 
@@ -536,8 +577,8 @@ export class Nature {
     const colliders: { x: number; z: number; r: number; h: number }[] = [];
 
     const tree = (x: number, z: number, kind: string, s: number) => {
-      put(kind, "canopy", x, z, s, { lean: 0.04, tint: /Dead/.test(kind) ? NO_TINT : leafTint() });
-      this.addResource(/Dead/.test(kind) ? "deadtree" : "tree", x, z);
+      const tok = put(kind, "canopy", x, z, s, { lean: 0.04, tint: /Dead/.test(kind) ? NO_TINT : leafTint() });
+      this.addResource(/Dead/.test(kind) ? "deadtree" : "tree", x, z, tok);
       colliders.push({ x, z, r: 0.3 * s, h: 3 * s });
       this.blocked.push({ x, z, r: 1.2 });
     };
@@ -627,8 +668,8 @@ export class Nature {
         if ((b === BIOME.SAND || (isle?.kind === "atoll" && b === BIOME.GRASS)) && coast > 3) {
           const palmP = isle?.kind === "atoll" ? 0.07 : isle ? 0.012 : jz > 40 ? 0.004 : 0;
           if (r < palmP) {
-            put(rnd() < 0.5 ? "tropical/palm_a.glb" : "tropical/palm_b.glb", "canopy", jx, jz, 2.5 + rnd() * 0.9, { lean: 0.14 });
-            this.addResource("palm", jx, jz);
+            const tok = put(rnd() < 0.5 ? "tropical/palm_a.glb" : "tropical/palm_b.glb", "canopy", jx, jz, 2.5 + rnd() * 0.9, { lean: 0.14 });
+            this.addResource("palm", jx, jz, tok);
             colliders.push({ x: jx, z: jz, r: 0.3, h: 6 });
             this.blocked.push({ x: jx, z: jz, r: 1.2 });
             continue;
@@ -638,6 +679,7 @@ export class Nature {
           // bamboo grows in dense clumps of stems with ferns underneath
           if (r < 0.085) {
             const n = 2 + Math.floor(rnd() * 4);
+            let first: ScatterToken | undefined;
             for (let i = 0; i < n; i++) {
               const a = rnd() * Math.PI * 2, rr = i === 0 ? 0 : 0.7 + rnd() * 1.1;
               const u = rnd();
@@ -645,9 +687,10 @@ export class Nature {
               // stems from young bright green to deep olive
               const t = rnd();
               const tint: Tint = t < 0.35 ? [0.42, 0.62, 0.22, 0.45] : t < 0.6 ? [0.6, 0.66, 0.28, 0.35] : NO_TINT;
-              put(kind, kind.includes("tall") ? "canopy" : "mid", jx + Math.cos(a) * rr, jz + Math.sin(a) * rr, 1.7 + rnd() * 0.8, { lean: 0.06, tint });
+              const tok = put(kind, kind.includes("tall") ? "canopy" : "mid", jx + Math.cos(a) * rr, jz + Math.sin(a) * rr, 1.7 + rnd() * 0.8, { lean: 0.06, tint });
+              first ??= tok;
             }
-            this.addResource("bamboo", jx, jz);
+            this.addResource("bamboo", jx, jz, first);
             colliders.push({ x: jx, z: jz, r: 0.9, h: 6 });
             this.blocked.push({ x: jx, z: jz, r: 1.8 });
           } else if (r < 0.15) put(rnd() < 0.6 ? "nature/Fern_1" : "nature/Plant_1_Big", "mid", jx, jz, 0.8 + rnd() * 0.6);
@@ -686,6 +729,15 @@ export class Nature {
         }
       }
 
+    // around An Vĩnh: dead trees and pebble piles, so a newcomer can make a first axe and pickaxe by hand
+    for (let i = 0, placed = 0; i < 60 && placed < 14; i++) {
+      const a = rnd() * Math.PI * 2, rr = 38 + rnd() * 45;
+      const x = PLACES.village.x + Math.cos(a) * rr, z = PLACES.village.z + Math.sin(a) * rr;
+      if (!ok(x, z, 1.5)) continue;
+      placed++;
+      if (placed % 2) tree(x, z, pick(dead), 0.7 + rnd() * 0.3);
+      else for (let k = 0; k < 3; k++) put(pick(pebbles), "small", x + (rnd() - 0.5) * 1.5, z + (rnd() - 0.5) * 1.5, 1.2 + rnd() * 0.6);
+    }
     for (const c of colliders) {
       const y = T.heightAt(c.x, c.z);
       this.physics.world.createCollider(R.ColliderDesc.cylinder(c.h / 2, c.r).setTranslation(c.x, y + c.h / 2, c.z), this.body);

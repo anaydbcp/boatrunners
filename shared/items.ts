@@ -104,7 +104,7 @@ export const SELL_PRICES: Partial<Record<ItemId, number>> = {
   // the island grows no rice and has no rivers: mainland food fetches a premium here
   rice: 6, com: 11, garlic: 3, grilled_fish: 8, snakehead: 13, catfish: 10,
 };
-export const BUY_PRICES: Partial<Record<ItemId, number>> = { hook: 12, rope: 5, paper: 4, lantern: 40, fishing_rod: 35, compass: 25, spear: 45, hammer: 30, sickle: 25 };
+export const BUY_PRICES: Partial<Record<ItemId, number>> = { axe: 20, pickaxe: 25, hook: 12, rope: 5, paper: 4, lantern: 40, fishing_rod: 35, compass: 25, spear: 45, hammer: 30, sickle: 25 };
 
 export type MarketId = "anvinh" | "quangngai";
 /** Each market has its own prices: carry goods across the strait to profit (trade routes). */
@@ -114,7 +114,7 @@ export const MARKETS: Record<MarketId, { name: string; note: string; sell: Parti
     name: "Quảng Ngãi market",
     note: "Mainland prices: Lý Sơn garlic, squid and sea trophies sell high here; rice and river fish are cheap.",
     sell: { fish: 3, squid: 15, tuna: 42, berries: 1, iron_ore: 4, wood: 1, stone: 1, bamboo: 1, coconut: 3, pearl: 85, meat: 6, hide: 8, shark_tooth: 35, rice: 2, com: 5, garlic: 12, grilled_fish: 6, snakehead: 5, catfish: 4 },
-    buy: { basket_boat: 55, sickle: 15, iron_ingot: 9, hook: 10, rope: 4, paper: 3, lantern: 34, fishing_rod: 30, compass: 22, hammer: 24, rice: 4 },
+    buy: { axe: 15, pickaxe: 20, basket_boat: 55, sickle: 15, iron_ingot: 9, hook: 10, rope: 4, paper: 3, lantern: 34, fishing_rod: 30, compass: 22, hammer: 24, rice: 4 },
   },
 };
 

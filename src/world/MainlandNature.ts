@@ -22,6 +22,7 @@ const NEAR = 190; // cell-centre distance for full meshes (impostors beyond)
 const DETAIL = 150;
 const FAR = 1500;
 const up = new THREE.Vector3(0, 1, 0);
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 type Tint = [number, number, number, number];
 const NO_TINT: Tint = [0, 0, 0, 0];
@@ -32,6 +33,8 @@ interface Item {
   tint: Tint;
   /** trees get an impostor when far; rocks/detail are only drawn near */
   far: boolean;
+  /** where it's drawn (set when the cell's meshes are built) */
+  slot?: { meshes: THREE.InstancedMesh[]; parts: THREE.Matrix4[]; i: number };
 }
 
 interface Cell {
@@ -122,7 +125,7 @@ export class MainlandNature {
       items.push({ path, m: new THREE.Matrix4().compose(v.set(x, y, z), q, s3.set(s, s, s)), tint, far });
       return s;
     };
-    const resource = (kind: ResourceKind, x: number, y: number, z: number) => res.push({ kind, x, y, z, id: rid++ });
+    const resource = (kind: ResourceKind, x: number, y: number, z: number) => res.push({ kind, x, y, z, id: rid++, ref: items[items.length - 1] });
     const leafTint = (): Tint => {
       const r = rnd();
       if (r < 0.04) return [0.95, 0.27, 0.13, 0.78]; // phượng vĩ (flame tree)
@@ -226,15 +229,18 @@ export class MainlandNature {
         if (u < 0.22) {
           const berry = rnd() < 0.35;
           put(berry ? "nature/Bush_Common_Flowers" : "nature/Bush_Common", x, y, z, 0.6 + rnd() * 0.6);
-          c.res.push({ kind: berry ? "berrybush" : "bush", x, y: p.h, z, id: rid++ });
+          c.res.push({ kind: berry ? "berrybush" : "bush", x, y: p.h, z, id: rid++, ref: out[out.length - 1] });
         } else if (u < 0.45) {
           put("nature/Fern_1", x, y, z, 0.8 + rnd() * 0.6);
-          if (rnd() < 0.4) c.res.push({ kind: "plant", x, y: p.h, z, id: rid++ });
+          if (rnd() < 0.4) c.res.push({ kind: "plant", x, y: p.h, z, id: rid++, ref: out[out.length - 1] });
         } else if (u < 0.55) put("nature/Plant_1_Big", x, y, z, 0.8 + rnd() * 0.5);
         else if (u < 0.7 && !forest) for (let i = 0; i < 5; i++) put(rnd() < 0.5 ? "nature/Flower_3_Group" : "nature/Flower_4_Single", x + (rnd() - 0.5) * 3, y, z + (rnd() - 0.5) * 3, 0.8 + rnd() * 0.4);
         else if (u < 0.85 && forest) for (let i = 0; i < 3; i++) put("nature/Mushroom_Common", x + (rnd() - 0.5) * 0.8, y, z + (rnd() - 0.5) * 0.8, 0.5 + rnd() * 0.6);
         else if (u < 0.95) put(rnd() < 0.5 ? "nature/Grass_Wispy_Tall" : "nature/Grass_Common_Tall", x, y, z, 0.9 + rnd() * 0.5);
-        else put("nature/Pebble_Round_2", x, y, z, 0.7 + rnd() * 0.6);
+        else {
+          put("nature/Pebble_Round_2", x, y, z, 0.7 + rnd() * 0.6);
+          c.res.push({ kind: "pebbles", x, y: p.h, z, id: rid++, ref: out[out.length - 1] });
+        }
       }
     c.detail = out;
   }
@@ -251,12 +257,16 @@ export class MainlandNature {
     const tmp = new THREE.Matrix4();
     for (const [path, list] of by) {
       const model = await this.assets.model(path);
+      const pathMeshes: THREE.InstancedMesh[] = [];
+      const parts = model.parts.map((p) => p.matrix);
+      list.forEach((it, i) => (it.slot = { meshes: pathMeshes, parts, i }));
       for (const part of model.parts) {
         const mat = part.material as THREE.Material;
         const tint = new Float32Array(list.length * 4);
         list.forEach((it, i) => tint.set(it.tint, i * 4));
         const im = new THREE.InstancedMesh(withTint(part.geometry, tint), mat, list.length);
-        list.forEach((it, i) => im.setMatrixAt(i, tmp.multiplyMatrices(it.m, part.matrix)));
+        list.forEach((it, i) => im.setMatrixAt(i, this.depleted.has(it) ? ZERO : tmp.multiplyMatrices(it.m, part.matrix)));
+        pathMeshes.push(im);
         if (FOLIAGE.test(mat.name) || /tropical\//.test(path)) addWind(mat, windAmp(path));
         im.castShadow = shadow;
         im.receiveShadow = true;
@@ -403,6 +413,26 @@ export class MainlandNature {
       c[which] = ms;
       this.busy = false;
     });
+  }
+
+  private depleted = new Set<Item>();
+  /** Harvested: hide the thing (grown back: show it). */
+  setDepleted(r: Resource, on: boolean) {
+    const it = r.ref as Item | undefined;
+    if (!it) return;
+    if (on) this.depleted.add(it);
+    else this.depleted.delete(it);
+    const s = it.slot;
+    if (!s) return;
+    const tmp = new THREE.Matrix4();
+    s.meshes.forEach((im, k) => {
+      im.setMatrixAt(s.i, on ? ZERO : tmp.multiplyMatrices(it.m, s.parts[k]));
+      im.instanceMatrix.needsUpdate = true;
+    });
+  }
+  modelOf(r: Resource): { path: string; m: THREE.Matrix4 } | null {
+    const it = r.ref as Item | undefined;
+    return it ? { path: it.path, m: it.m } : null;
   }
 
   /** Closest gatherable on the mainland (same rules as Nature.nearestResource). */

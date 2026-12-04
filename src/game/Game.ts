@@ -45,7 +45,8 @@ import { SETTLEMENTS, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
 import { Junks } from "../world/Junks";
 import { ViewModel } from "./ViewModel";
-import { itemModel, renderIcons } from "./ItemModels";
+import { iconHtml, itemModel, renderIcons } from "./ItemModels";
+import { HarvestFx } from "./HarvestFx";
 
 /** Tools you raise in your hands (E or right click) rather than use on things. */
 const RAISABLE = new Set<ItemId>(["map", "compass", "binoculars"]);
@@ -62,17 +63,21 @@ import { BuildPanel } from "../ui/BuildPanel";
 import { BP, type BlueprintId, type Structure } from "../../shared/buildings";
 import { BIOME, sampleField } from "../world/island";
 
-/** What E does at each kind of gatherable, and what it gives. */
-const GATHER: Record<Resource["kind"], { verb: string; anim: "chop" | "gather"; needs?: ItemId; give: () => [ItemId, number][] }> = {
-  tree: { verb: "chop wood", anim: "chop", give: () => [["wood", 1 + (Math.random() < 0.4 ? 1 : 0)]] },
-  deadtree: { verb: "chop dry wood", anim: "chop", give: () => [["wood", 2]] },
-  rock: { verb: "break stone", anim: "chop", give: () => [["stone", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
-  ironrock: { verb: "mine the dark rock", anim: "chop", give: () => [["stone", 1], ...(Math.random() < 0.55 ? ([["iron_ore", 1]] as [ItemId, number][]) : [])] },
+/**
+ * What E does at each kind of gatherable and what it gives. Trees and rocks need the right tool in hand and a few
+ * hits (`hits`), then fall / break apart and stay gone until they regrow (`regrow`, seconds).
+ */
+const GATHER: Record<Resource["kind"], { verb: string; anim: "chop" | "gather"; needs?: ItemId; hits?: number; regrow?: number; fx?: number; give: () => [ItemId, number][] }> = {
+  tree: { verb: "chop the tree", anim: "chop", needs: "axe", hits: 3, regrow: 240, fx: 0x8a5a2e, give: () => [["wood", 3 + (Math.random() < 0.5 ? 1 : 0)]] },
+  deadtree: { verb: "snap off dry branches", anim: "gather", regrow: 200, fx: 0x7a6a55, give: () => [["wood", 1]] },
+  rock: { verb: "break the rock", anim: "chop", needs: "pickaxe", hits: 3, regrow: 300, fx: 0x8c8a84, give: () => [["stone", 2 + (Math.random() < 0.5 ? 1 : 0)]] },
+  ironrock: { verb: "mine the dark rock", anim: "chop", needs: "pickaxe", hits: 4, regrow: 360, fx: 0x4a4440, give: () => [["stone", 1], ["iron_ore", 1 + (Math.random() < 0.4 ? 1 : 0)]] },
+  pebbles: { verb: "pick up pebbles", anim: "gather", regrow: 120, fx: 0x9a958c, give: () => [["stone", 1]] },
   bush: { verb: "gather fiber", anim: "gather", give: () => [["fiber", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
   berrybush: { verb: "pick berries", anim: "gather", give: () => [["berries", 1 + Math.floor(Math.random() * 3)], ...(Math.random() < 0.3 ? ([["fiber", 1]] as [ItemId, number][]) : [])] },
   plant: { verb: "gather fiber", anim: "gather", give: () => [["fiber", 1 + (Math.random() < 0.3 ? 1 : 0)]] },
-  bamboo: { verb: "cut bamboo", anim: "chop", give: () => [["bamboo", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
-  palm: { verb: "knock down coconuts", anim: "gather", give: () => [["coconut", 1 + (Math.random() < 0.4 ? 1 : 0)]] },
+  bamboo: { verb: "cut bamboo", anim: "chop", needs: "axe", hits: 2, regrow: 150, fx: 0x9cbf4a, give: () => [["bamboo", 2 + (Math.random() < 0.5 ? 1 : 0)]] },
+  palm: { verb: "chop the palm", anim: "chop", needs: "axe", hits: 2, regrow: 200, fx: 0x7a5a36, give: () => [["coconut", 1 + (Math.random() < 0.5 ? 1 : 0)], ["wood", 1]] },
   oyster: { verb: "open oysters", anim: "gather", give: () => (Math.random() < 0.28 ? [["pearl", 1]] : []) },
   rice: { verb: "harvest rice", anim: "gather", needs: "sickle", give: () => [["rice", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
   garlic: { verb: "pull garlic", anim: "gather", give: () => [["garlic", 1 + (Math.random() < 0.35 ? 1 : 0)]] },
@@ -148,6 +153,7 @@ export class Game {
   wildlife: Wildlife | null = null;
   private hp = 100;
   private vm: ViewModel | null = null;
+  private fx: HarvestFx | null = null;
   private mapTimer = 0;
   private exploreTimer = 0;
   /** well fed until (performance.now ms): heal faster */
@@ -275,6 +281,7 @@ export class Game {
     this.structures = new Structures(this.ctx.scene, this.world, this.assets, this.physics);
     this.junks = new Junks(this.ctx.scene); // sea traffic (also sails past the title screen)
     this.vm = new ViewModel(this.assets);
+    this.fx = new HarvestFx(this.ctx.scene, this.assets);
     CharacterView.itemLoader = (id) => itemModel(this.assets, id as ItemId);
     void renderIcons(this.assets).then(() => {
       this.hotbar?.render();
@@ -1152,6 +1159,14 @@ export class Game {
       }
       this.updateLantern(held);
       if (this.gathering && performance.now() > this.gathering.until) this.finishGather();
+      this.updateRegrow(dt);
+      this.fx?.update(dt);
+      // axe / pickaxe: left click swings at the tree or rock in front of you
+      if ((held === "axe" || held === "pickaxe") && !input.suspended && input.pressed("Mouse0")) {
+        const res = this.nearestGatherable();
+        if (res && GATHER[res.kind].needs === held && Date.now() >= (this.regrow.get(res.id) ?? 0)) this.gatherHit(res);
+        else this.swinging = 0.45;
+      }
       this.updateSounds(dt, p);
       this.npcs?.update(dt, p.pos, this.sky.night);
       this.quests?.update(p.pos);
@@ -1423,14 +1438,15 @@ export class Game {
   private startGather(res: Resource) {
     const ready = this.regrow.get(res.id) ?? 0;
     if (Date.now() < ready) {
-      this.hud?.toast("Nothing left here yet. It grows back in a minute or so.");
+      this.hud?.toast("Nothing left here yet. It grows back in a while.");
       return;
     }
     const g = GATHER[res.kind];
     if (g.needs && this.inv?.held !== g.needs) {
-      this.hud?.toast(`You need to hold a ${ITEMS[g.needs].name.toLowerCase()} to ${g.verb}. Smith one, or buy one at a market.`);
+      this.hud?.toast(`You need an ${ITEMS[g.needs].name.toLowerCase()} in your hand to ${g.verb}. Craft one (wood + stone) at a crafting table, or buy one at a market.`);
       return;
     }
+    if (g.hits) return this.gatherHit(res);
     this.gathering = { res, until: performance.now() + (g.anim === "chop" ? 900 : 600), anim: g.anim };
     if (g.anim === "chop") {
       this.audio.chop();
@@ -1438,20 +1454,71 @@ export class Game {
     } else this.audio.rustle();
   }
 
+  /** One swing of the axe / pickaxe at a tree or rock: chips fly; on the last hit it comes down. */
+  private hitCount = new Map<number, { n: number; at: number }>();
+  private hitCd = 0;
+  private gatherHit(res: Resource) {
+    if (performance.now() < this.hitCd) return;
+    this.hitCd = performance.now() + 520;
+    const g = GATHER[res.kind];
+    this.swinging = 0.45;
+    this.audio.chop();
+    const h = this.hitCount.get(res.id);
+    const n = (h && performance.now() - h.at < 12000 ? h.n : 0) + 1;
+    this.hitCount.set(res.id, { n, at: performance.now() });
+    const at = new THREE.Vector3(res.x, res.y + 1, res.z);
+    this.fx?.burst(at, g.fx ?? 0x8a5a2e, 8, 2.5);
+    if (n < g.hits!) {
+      this.hud?.setPrompt(`${res.kind === "rock" || res.kind === "ironrock" ? "Cracking" : "Chopping"}… ${n}/${g.hits}`);
+      return;
+    }
+    this.hitCount.delete(res.id);
+    // it comes down
+    const model = this.dressing.nature.modelOf(res);
+    if (model && (res.kind === "tree" || res.kind === "palm" || res.kind === "bamboo")) void this.fx?.fell(res.id, model.path, model.m, this.player!.pos);
+    else this.fx?.burst(at, g.fx ?? 0x8c8a84, 26, 4);
+    this.audio.chop();
+    this.harvest(res);
+  }
+
+  /** Give the haul, make the thing disappear until it regrows, and show what you got front and centre. */
+  private harvest(res: Resource) {
+    const g = GATHER[res.kind];
+    this.regrow.set(res.id, Date.now() + (g.regrow ?? 75) * 1000);
+    this.depleted.set(res.id, res);
+    this.dressing.nature.setDepleted(res, true);
+    if (!g.hits) this.fx?.burst(new THREE.Vector3(res.x, res.y + 0.4, res.z), g.fx ?? 0x5f9a3c, 10, 2);
+    const got: [ItemId, number][] = [];
+    for (const [id, n] of g.give()) {
+      const added = this.inv!.add(id, n);
+      if (added > 0) got.push([id, added]);
+      else this.hud?.toast(`Your ${ITEMS[id].name.toLowerCase()} pouch is full.`);
+    }
+    if (got.length) this.hud?.pickup(got.map(([id, n]) => `<span class="pick">${iconHtml(id, "pick-ico")}<b>+${n}</b> ${ITEMS[id].name}</span>`).join(""));
+    else if (res.kind === "oyster") this.hud?.toast("Only empty shells this time…");
+  }
+
+  /** Things grow back when their time comes. */
+  private depleted = new Map<number, Resource>();
+  private regrowTimer = 0;
+  private updateRegrow(dt: number) {
+    if ((this.regrowTimer -= dt) > 0) return;
+    this.regrowTimer = 2;
+    const now = Date.now();
+    for (const [id, r] of this.depleted)
+      if (now >= (this.regrow.get(id) ?? 0)) {
+        this.depleted.delete(id);
+        this.dressing.nature.setDepleted(r, false);
+        this.fx?.regrow(id);
+      }
+  }
+
   private finishGather() {
     const g = this.gathering!;
     this.gathering = null;
     const p = this.player!.pos;
     if (Math.hypot(g.res.x - p.x, g.res.z - p.z) > 3.6) return; // walked away
-    this.regrow.set(g.res.id, Date.now() + REGROW_MS);
-    const got: string[] = [];
-    for (const [id, n] of GATHER[g.res.kind].give()) {
-      const added = this.inv!.add(id, n);
-      if (added > 0) got.push(`${ITEMS[id].icon} +${added} ${ITEMS[id].name}`);
-      else this.hud?.toast(`Your ${ITEMS[id].name.toLowerCase()} pouch is full.`);
-    }
-    if (got.length) this.hud?.toast(got.join("   "));
-    else if (g.res.kind === "oyster") this.hud?.toast("Only empty shells this time…");
+    this.harvest(g.res);
   }
 
   /** Fishing rod: left click casts toward where you're looking if there's deep enough water; click on the bite. */
@@ -1727,7 +1794,7 @@ export class Game {
       const need = res && GATHER[res.kind].needs;
       if (res)
         this.hud!.setPrompt(
-          Date.now() < (this.regrow.get(res.id) ?? 0) ? "Picked clean · grows back soon" : need && this.inv?.held !== need ? `Hold a ${ITEMS[need].name.toLowerCase()} to ${GATHER[res.kind].verb}` : `E — ${GATHER[res.kind].verb}`,
+          Date.now() < (this.regrow.get(res.id) ?? 0) ? "Picked clean · grows back soon" : need && this.inv?.held !== need ? `Hold ${/^[aeiou]/i.test(ITEMS[need].name) ? "an" : "a"} ${ITEMS[need].name.toLowerCase()} to ${GATHER[res.kind].verb}` : `${GATHER[res.kind].hits ? "Click or E" : "E"} — ${GATHER[res.kind].verb}`,
         );
       else this.hud!.setPrompt(this.inv?.held === "fishing_rod" || this.inv?.held === "bamboo_rod" ? "Click to cast toward deep water" : null);
     }
