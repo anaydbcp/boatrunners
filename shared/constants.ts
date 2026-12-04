@@ -1,16 +1,15 @@
 // Gameplay constants shared by client and server.
-// WORLD_SPAWN / STARTER_BOAT_SLOTS are game-space metres (x east, y up, z south, origin = Lý Sơn).
-// They match the An Vĩnh dock built by src/world/Dressing.ts (logged at startup as `[island] ... boat slots`).
+// Spawn and starter-boat slots come from the harbour layout (shared/harbour.ts), which the client also builds the
+// dock from, so the two can't drift apart.
 import type { Vec3 } from "./protocol";
+import { HARBOUR_BOAT_SLOTS, HARBOUR_SPAWN } from "./harbour";
 
-export const WORLD_SPAWN: Vec3 = [-23.5, 2.1, 64];
+export const WORLD_SPAWN: Vec3 = HARBOUR_SPAWN;
 
-/** Starter thúng chai slots along the An Vĩnh dock. Player N gets slot N % length (+ a small offset ring). */
-export const STARTER_BOAT_SLOTS: Vec3[] = [
-  [-34.5, 0, 90],
-  [-17.5, 0, 90],
-  [-34.5, 0, 85],
-  [-17.5, 0, 85],
-];
+/** Starter boat slots along the An Vĩnh dock. Player N gets slot N % length (+ a small offset ring). */
+export const STARTER_BOAT_SLOTS: Vec3[] = HARBOUR_BOAT_SLOTS;
 
 export const MAX_PLAYERS_PER_WORLD = 24;
+
+/** Passenger seats per boat (besides the rower). */
+export const BOAT_PASSENGERS = { rowboat: 1, thung_chai: 1 } as const;

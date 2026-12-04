@@ -1,6 +1,8 @@
 import type { BoatState, ClientMsg, PlayerIdentity, PlayerSave, ServerMsg } from "../../shared/protocol";
-import { PROTOCOL_VERSION } from "../../shared/protocol";
+import { PROTOCOL_VERSION, isNightAt, morningClock } from "../../shared/protocol";
 import { STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
+import { STARTER_INV } from "../../shared/items";
+import type { Structure } from "../../shared/buildings";
 import { api } from "./api";
 import { prefGet, prefSet } from "./identity";
 
@@ -20,7 +22,19 @@ export interface Net {
 /** WebSocket connection to a world's Durable Object, with reconnect + clock sync. */
 export class WsNet implements Net {
   readonly offline = false;
-  onMessage: (m: ServerMsg) => void = () => {};
+  // Messages that arrive after `welcome` but before the game attaches its handler (it may still be loading the
+  // player's character) are queued and replayed, so e.g. the first `members` update isn't lost.
+  private handler: ((m: ServerMsg) => void) | null = null;
+  private early: ServerMsg[] = [];
+  get onMessage(): (m: ServerMsg) => void {
+    return this.handler ?? ((m) => void this.early.push(m));
+  }
+  set onMessage(f: (m: ServerMsg) => void) {
+    this.handler = f;
+    const q = this.early;
+    this.early = [];
+    for (const m of q) f(m);
+  }
   onStatus: Net["onStatus"] = () => {};
   private ws: WebSocket | null = null;
   private offset = 0;
@@ -30,6 +44,11 @@ export class WsNet implements Net {
   private retry = 0;
   private pingSent = new Map<number, number>();
   private pingN = 0;
+  private initial = true;
+  /** server didn't accept subprotocol auth (not redeployed yet): fall back to the secret in the URL */
+  private legacy = false;
+  private kickReason: string | null = null;
+  static readonly MAX_RETRIES = 8; // ~45 s of backoff before giving up
 
   constructor(
     private worldId: string,
@@ -42,7 +61,7 @@ export class WsNet implements Net {
 
   connect(): Promise<WelcomeMsg> {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(api.wsUrl(this.worldId, this.player));
+      const ws = this.legacy ? new WebSocket(api.wsUrl(this.worldId, this.player, true)) : new WebSocket(api.wsUrl(this.worldId, this.player), api.wsProtocols(this.player));
       this.ws = ws;
       let welcomed = false;
       ws.onmessage = (ev) => {
@@ -60,6 +79,10 @@ export class WsNet implements Net {
             resolve(m);
           }
           this.onStatus("connected");
+          if (this.initial) {
+            this.initial = false; // the very first welcome is delivered by connect(); reconnect welcomes go to onMessage
+            return;
+          }
         } else if (m.t === "pong") {
           const sent = this.pingSent.get(m.n);
           if (sent) {
@@ -69,17 +92,25 @@ export class WsNet implements Net {
           }
         } else if (m.t === "kicked") {
           this.kicked = true;
+          this.kickReason = m.reason;
+          if (!welcomed) reject(new Error(m.reason)); // e.g. "outdated" (sent before any welcome)
         }
         if (welcomed) this.onMessage(m);
       };
       ws.onclose = (ev) => {
         clearInterval(this.pingTimer);
         if (!welcomed) {
+          if (!this.legacy && !this.kicked && this.initial && ev.code === 1006) {
+            // maybe an older server that wants the secret in the URL: try once that way
+            this.legacy = true;
+            this.connect().then(resolve, reject);
+            return;
+          }
           reject(new Error(ev.reason || "could not connect to world"));
           return;
         }
         if (this.closed || this.kicked || ev.code === 4001 || ev.code === 4003) {
-          this.onStatus("closed", ev.reason || "disconnected");
+          this.onStatus("closed", this.kickReason ?? (ev.reason || "disconnected"));
           return;
         }
         this.onStatus("reconnecting");
@@ -96,11 +127,16 @@ export class WsNet implements Net {
   }
 
   private scheduleReconnect() {
+    if (this.retry >= WsNet.MAX_RETRIES) {
+      this.onStatus("closed", "lost connection");
+      return;
+    }
     const delay = Math.min(10000, 500 * 2 ** this.retry++);
     setTimeout(() => {
-      if (this.closed || this.kicked) return;
-      // welcome is forwarded via onMessage; on failure keep retrying
-      this.connect().catch(() => this.scheduleReconnect());
+      if (this.closed) return;
+      if (this.kicked) return this.onStatus("closed", this.kickReason ?? "disconnected");
+      // the welcome is forwarded via onMessage; on failure retry with backoff until MAX_RETRIES
+      this.connect().catch((e: Error) => (this.kicked ? this.onStatus("closed", this.kickReason ?? e.message) : this.scheduleReconnect()));
     }, delay);
   }
 
@@ -150,6 +186,14 @@ export class LocalNet implements Net {
       online: [],
       boats: this.boats,
       serverTime: Date.now(),
+      structures: this.structures(),
+      inv: (() => {
+        try {
+          return JSON.parse(prefGet("offline_inv_v1") ?? "null") ?? { ...STARTER_INV };
+        } catch {
+          return { ...STARTER_INV };
+        }
+      })(),
     };
   }
   send(m: ClientMsg) {
@@ -176,10 +220,56 @@ export class LocalNet implements Net {
       case "state":
         prefSet("offline_save_v2", JSON.stringify({ p: m.p, r: m.r, boatId: m.boatId, inv: {} } satisfies PlayerSave));
         return;
+      case "ride":
+        return reply({ t: "error", message: "No one to ride with in the solo world." });
+      case "unride":
+        return;
+      case "inv":
+        prefSet("offline_inv_v1", JSON.stringify(m.inv));
+        return;
+      case "build": {
+        const list = this.structures();
+        const s = { id: `s_${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`, kind: m.kind, x: m.x, z: m.z, yaw: m.yaw, owner: this.player.id } as Structure;
+        list.push(s);
+        prefSet("offline_structures_v1", JSON.stringify(list));
+        return reply({ t: "built", s });
+      }
+      case "demolish":
+        prefSet("offline_structures_v1", JSON.stringify(this.structures().filter((s) => s.id !== m.id)));
+        return reply({ t: "demolished", id: m.id });
+      case "sleep": {
+        // solo: you're everyone, so bed at night means morning
+        if (!m.on) return;
+        if (!isNightAt(Date.now(), this.createdAt)) return reply({ t: "sleepers", n: 1, of: 1 });
+        this.createdAt = morningClock(Date.now(), this.createdAt);
+        prefSet("offline_created_v2", String(this.createdAt));
+        return reply({ t: "time", createdAt: this.createdAt });
+      }
+      case "launch": {
+        let b = this.boats.find((x) => x.owner === this.player.id && x.kind === "thung_chai");
+        if (!b) this.boats.push((b = { id: "offline-basket", kind: "thung_chai", owner: this.player.id, p: [0, 0, 0], q: [0, 0, 0, 1], driver: null }));
+        Object.assign(b, { p: [m.x, 0.3, m.z], q: [0, Math.sin(m.yaw / 2), 0, Math.cos(m.yaw / 2)], driver: null });
+        prefSet("offline_boats_v2", JSON.stringify(this.boats));
+        return reply({ t: "boat", boat: { ...b } });
+      }
+      case "recall": {
+        const b = this.boats.find((x) => x.owner === this.player.id && x.kind === "rowboat");
+        if (!b) return;
+        Object.assign(b, { p: [...STARTER_BOAT_SLOTS[0]], q: [0, 0, 0, 1], driver: null });
+        prefSet("offline_boats_v2", JSON.stringify(this.boats));
+        return reply({ t: "boat", boat: { ...b } });
+      }
       case "chat":
         return reply({ t: "chat", from: this.player.id, name: this.player.name, text: m.text, at: Date.now() });
       case "ping":
         return reply({ t: "pong", n: m.n, serverTime: Date.now() });
+    }
+  }
+  private structures(): Structure[] {
+    try {
+      return JSON.parse(prefGet("offline_structures_v1") ?? "[]");
+    } catch {
+      return [];
     }
   }
   close() {

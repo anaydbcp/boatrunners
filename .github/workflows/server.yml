@@ -1,0 +1,48 @@
+name: Server checks
+
+# Typecheck the world server and run the end-to-end multiplayer smoke test against a local `wrangler dev`
+# (Miniflare, no Cloudflare account needed), so server breakage shows up before a manual deploy.
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", "shared/**", ".github/workflows/server.yml"]
+  pull_request:
+    paths: ["server/**", "shared/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Start wrangler dev
+        run: |
+          npx wrangler dev --port 8787 > wrangler.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://localhost:8787/ && exit 0
+            sleep 1
+          done
+          echo "wrangler dev did not come up"; cat wrangler.log; exit 1
+      - run: npm run smoke
+      - if: failure()
+        run: cat wrangler.log

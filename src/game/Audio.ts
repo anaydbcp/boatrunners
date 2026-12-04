@@ -1,0 +1,227 @@
+// Procedural soundscape (WebAudio, no sample files): ambient layers driven by where you are and the time of day,
+// plus small synthesized effects. Everything runs through one master gain tied to Settings → Volume.
+
+type Env = {
+  /** 0..1 how close the sea is (1 on the water / at the waterline) */
+  sea: number;
+  /** 0..1 exposure to wind (high ground, open water) */
+  wind: number;
+  /** 0..1 trees around */
+  forest: number;
+  /** 0..1 night */
+  night: number;
+};
+
+export type Surface = "grass" | "sand" | "stone" | "wood";
+
+function noiseBuffer(ctx: AudioContext, seconds: number, color: "white" | "pink" | "brown") {
+  const n = Math.floor(ctx.sampleRate * seconds);
+  const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0, last = 0;
+  for (let i = 0; i < n; i++) {
+    const w = Math.random() * 2 - 1;
+    if (color === "white") d[i] = w * 0.5;
+    else if (color === "pink") {
+      b0 = 0.997 * b0 + w * 0.029591;
+      b1 = 0.985 * b1 + w * 0.032534;
+      b2 = 0.95 * b2 + w * 0.048056;
+      d[i] = (b0 + b1 + b2 + w * 0.05) * 0.9;
+    } else {
+      last = (last + 0.02 * w) / 1.02;
+      d[i] = last * 3.2;
+    }
+  }
+  return buf;
+}
+
+export class GameAudio {
+  private ctx: AudioContext | null = null;
+  private master!: GainNode;
+  private layers: Record<string, GainNode> = {};
+  private white!: AudioBuffer;
+  private volume = 0.8;
+  private nextBird = 0;
+  private nextCricket = 0;
+  private swellPhase = Math.random() * 10;
+
+  /** Browsers only allow audio after a user gesture: call from a click/keypress (e.g. pointer lock). */
+  start() {
+    if (this.ctx) {
+      void this.ctx.resume();
+      return;
+    }
+    try {
+      this.ctx = new AudioContext();
+    } catch {
+      return; // no audio available
+    }
+    const ctx = this.ctx;
+    this.master = ctx.createGain();
+    this.master.gain.value = this.volume;
+    this.master.connect(ctx.destination);
+    this.white = noiseBuffer(ctx, 2, "white");
+    const pink = noiseBuffer(ctx, 4, "pink");
+    const brown = noiseBuffer(ctx, 4, "brown");
+    const loop = (buf: AudioBuffer, filter: BiquadFilterType, freq: number, q = 0.7) => {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.loopStart = Math.random() * 1;
+      const f = ctx.createBiquadFilter();
+      f.type = filter;
+      f.frequency.value = freq;
+      f.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f).connect(g).connect(this.master);
+      src.start(0, Math.random() * 2);
+      return { g, f };
+    };
+    // surf: deep rumble + a brighter wash, both swelling in slow sets
+    this.layers.surf = loop(brown, "lowpass", 420).g;
+    const wash = loop(pink, "bandpass", 1100, 0.6);
+    this.layers.wash = wash.g;
+    this.layers.wind = loop(pink, "bandpass", 520, 1.4).g;
+    this.layers.leaves = loop(this.white, "highpass", 3200, 0.5).g;
+    this.layers.rain = loop(pink, "highpass", 1400, 0.4).g;
+    this.layers.rainLow = loop(brown, "lowpass", 900).g;
+  }
+
+  /** Weather: rain hiss (muffled under a roof) and gale. */
+  private rain = 0;
+  private storm = 0;
+  setWeather(rain: number, storm: number) {
+    this.rain = rain;
+    this.storm = storm;
+  }
+
+  /** A thunderclap `delay` seconds after the flash (distance). */
+  thunder(delay: number) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    window.setTimeout(() => {
+      this.burst("lowpass", 160, 0.5, 0.05, 2.6, 0.9, 0.6);
+      this.burst("lowpass", 420, 0.6, 0.01, 0.9, 0.35);
+    }, delay * 1000);
+  }
+
+  setVolume(v: number) {
+    this.volume = v;
+    if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
+  }
+
+  /** Per frame: crossfade the ambient layers toward what the environment calls for. */
+  update(dt: number, env: Env) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    const t = ctx.currentTime;
+    this.swellPhase += dt;
+    const swell = 0.55 + 0.45 * Math.sin(this.swellPhase * 0.55) * Math.sin(this.swellPhase * 0.17 + 1.3);
+    const set = (k: string, v: number) => this.layers[k]?.gain.setTargetAtTime(v, t, 0.25);
+    set("surf", 0.55 * env.sea * (0.6 + 0.4 * swell));
+    set("wash", 0.22 * env.sea * swell * swell);
+    const gust = 0.6 + 0.4 * Math.sin(this.swellPhase * 0.31) * Math.sin(this.swellPhase * 0.09 + 2);
+    set("wind", 0.12 + 0.3 * env.wind * gust);
+    set("leaves", 0.05 * env.forest * gust * (1 + 2 * this.storm) * (1 - 0.5 * env.night));
+    set("rain", 0.16 * this.rain);
+    set("rainLow", 0.12 * this.rain + 0.1 * this.storm);
+    if (this.storm > 0) set("wind", (0.12 + 0.3 * env.wind * gust) * (1 + 1.6 * this.storm));
+    // birds by day in the trees and fields, crickets at night on land
+    if (t > this.nextBird) {
+      this.nextBird = t + 1.5 + Math.random() * 5;
+      if (env.night < 0.4 && env.sea < 0.8 && Math.random() < 0.4 + 0.5 * env.forest) this.bird(0.06 + 0.06 * env.forest);
+    }
+    if (t > this.nextCricket) {
+      this.nextCricket = t + 0.35 + Math.random() * 0.9;
+      if (env.night > 0.5 && env.sea < 0.85) this.cricket(0.025 * env.night);
+    }
+  }
+
+  private env(attack: number, hold: number, release: number, peak: number) {
+    const ctx = this.ctx!;
+    const g = ctx.createGain();
+    const t = ctx.currentTime;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + attack);
+    g.gain.setValueAtTime(peak, t + attack + hold);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + hold + release);
+    g.connect(this.master);
+    return { g, t, end: t + attack + hold + release + 0.05 };
+  }
+
+  private burst(filter: BiquadFilterType, freq: number, q: number, attack: number, release: number, peak: number, rate = 1) {
+    if (!this.ctx || this.ctx.state !== "running") return;
+    const ctx = this.ctx;
+    const { g, t, end } = this.env(attack, 0, release, peak);
+    const src = ctx.createBufferSource();
+    src.buffer = this.white;
+    src.playbackRate.value = rate;
+    const f = ctx.createBiquadFilter();
+    f.type = filter;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    src.connect(f).connect(g);
+    src.start(t, Math.random());
+    src.stop(end);
+  }
+
+  private tone(freq: number, to: number, attack: number, release: number, peak: number, type: OscillatorType = "sine", delay = 0) {
+    if (!this.ctx || this.ctx.state !== "running") return;
+    const ctx = this.ctx;
+    const o = ctx.createOscillator();
+    o.type = type;
+    const { g, t, end } = this.env(attack, 0, release, peak);
+    o.frequency.setValueAtTime(freq, t + delay);
+    o.frequency.exponentialRampToValueAtTime(to, t + delay + attack + release);
+    o.connect(g);
+    o.start(t + delay);
+    o.stop(end + delay);
+  }
+
+  private bird(vol: number) {
+    const base = 2600 + Math.random() * 2200;
+    const n = 2 + Math.floor(Math.random() * 4);
+    for (let i = 0; i < n; i++) this.tone(base * (0.9 + Math.random() * 0.3), base * (1.15 + Math.random() * 0.4), 0.01, 0.07, vol, "sine", i * (0.09 + Math.random() * 0.05));
+  }
+
+  private cricket(vol: number) {
+    for (let i = 0; i < 3; i++) this.tone(4300, 4200, 0.004, 0.025, vol, "triangle", i * 0.055);
+  }
+
+  // ------------------------------------------------------------------ effects
+  footstep(surface: Surface, loud = 1) {
+    if (surface === "wood") this.burst("bandpass", 420, 2.5, 0.003, 0.09, 0.22 * loud, 0.7);
+    else if (surface === "stone") this.burst("bandpass", 1800, 1.8, 0.002, 0.05, 0.16 * loud);
+    else if (surface === "sand") this.burst("highpass", 2500, 0.6, 0.01, 0.12, 0.07 * loud);
+    else this.burst("lowpass", 1400, 0.8, 0.008, 0.1, 0.1 * loud);
+  }
+  oar() {
+    this.burst("bandpass", 700, 0.9, 0.04, 0.45, 0.22, 0.8);
+    this.burst("highpass", 2200, 0.5, 0.02, 0.25, 0.06);
+  }
+  splash(big = false) {
+    this.burst("bandpass", big ? 600 : 1200, 0.7, 0.005, big ? 0.5 : 0.25, big ? 0.3 : 0.15);
+  }
+  chop() {
+    this.tone(170, 70, 0.003, 0.16, 0.35, "sine");
+    this.burst("bandpass", 1500, 2, 0.001, 0.05, 0.2);
+  }
+  rustle() {
+    this.burst("highpass", 2600, 0.5, 0.04, 0.3, 0.1);
+  }
+  coin() {
+    this.tone(1320, 1320, 0.003, 0.18, 0.12, "triangle");
+    this.tone(1760, 1760, 0.003, 0.3, 0.1, "triangle", 0.07);
+  }
+  craft() {
+    this.tone(660, 660, 0.003, 0.12, 0.1, "triangle");
+    this.tone(990, 990, 0.003, 0.2, 0.1, "triangle", 0.09);
+  }
+  bite() {
+    this.tone(880, 1320, 0.01, 0.12, 0.12, "square");
+  }
+  ping() {
+    this.tone(1180, 1180, 0.003, 0.14, 0.07, "sine");
+  }
+}

@@ -1,0 +1,127 @@
+// Quảng Ngãi, the market town on the Trà Khúc: laid out as ordinary building records (the same ones players
+// build), so it gets houses with residents, lamp posts, market stalls, working stations and a river jetty for free.
+import type { Structure } from "../../shared/buildings";
+import { BRIDGE, mainlandHeight, TOWN, VILLAGES } from "./mainland";
+
+/** The end of the town jetty on the Trà Khúc (deck height 1.25): where the ferry from An Vĩnh lands. */
+export function townJettyEnd() {
+  const docks = townLayout().filter((s) => s.kind === "dock");
+  const d = docks[docks.length - 1];
+  return { x: d.x, z: d.z + 1 };
+}
+
+/** Market and guild board spots in the square (stations without a building). */
+export const TOWN_SQUARE = { x: TOWN.x + 62, z: TOWN.z };
+
+export function townLayout(): Structure[] {
+  const out: Structure[] = [];
+  let n = 0;
+  const add = (kind: Structure["kind"], x: number, z: number, yaw: number) => out.push({ id: `town_${n++}`, kind, x, z, yaw, owner: "town" });
+  const dry = (x: number, z: number, r: number) => [[0, 0], [r, r], [-r, r], [r, -r], [-r, -r]].every(([a, b]) => mainlandHeight(x + a, z + b) > 0.8);
+  // the main street runs east–west, houses on both sides facing it
+  for (let i = 0; i < 7; i++) {
+    const x = TOWN.x - 48 + i * 15;
+    const big = i % 3 === 1;
+    if (dry(x, TOWN.z - 12, 5)) add(big ? "house" : "hut", x, TOWN.z - (big ? 13 : 11), 0);
+    if (dry(x + 6, TOWN.z + 12, 5)) add(i % 3 === 2 ? "house" : "hut", x + 6, TOWN.z + (i % 3 === 2 ? 13 : 11), Math.PI);
+    if (i % 2 === 0) add("lamp", x + 3, TOWN.z - 4.5, 0);
+  }
+  // the market square at the east end
+  const sx = TOWN_SQUARE.x, sz = TOWN_SQUARE.z;
+  add("stall", sx - 6, sz - 9, 0);
+  add("stall", sx + 2, sz - 10, 0.15);
+  add("stall", sx + 10, sz - 8, -0.2);
+  add("stall", sx + 9, sz + 9, Math.PI + 0.2);
+  add("workbench", sx - 8, sz + 9, Math.PI);
+  add("anvil", sx - 1, sz + 10, Math.PI);
+  add("maptable", sx + 16, sz + 1, -Math.PI / 2);
+  add("hearth", sx - 15, sz + 9, 0);
+  add("lamp", sx - 12, sz - 3, 0);
+  add("lamp", sx + 18, sz - 6, 0);
+  add("garden", sx + 26, sz + 14, 0);
+  add("garden", sx + 26, sz - 14, 0);
+  // lamps down the lane to the river, and a jetty out into the Trà Khúc
+  let jz = sz + 20;
+  while (jz < sz + 260 && mainlandHeight(sx, jz) > -0.6) jz += 2;
+  for (let z = sz + 24; z < jz - 8; z += 24) add("lamp", sx + 3, z, 0);
+  for (let k = 0; k < 3; k++) add("dock", sx, jz + 1 + k * 4, 0);
+  return out;
+}
+
+/** A settlement the game builds when you come near: its buildings and its unbuilt stations (market, board). */
+export interface Settlement {
+  id: string;
+  x: number;
+  z: number;
+  structures: () => Structure[];
+  stations: { kind: "market" | "quests"; x: number; z: number; market?: "anvinh" | "quangngai" }[];
+}
+
+function layoutVillage(v: (typeof VILLAGES)[number]): Structure[] {
+  const out: Structure[] = [];
+  let n = 0;
+  const add = (kind: Structure["kind"], x: number, z: number, yaw: number) => out.push({ id: `town_${v.id}_${n++}`, kind, x, z, yaw, owner: "town" });
+  const dry = (x: number, z: number, r: number) => [[0, 0], [r, r], [-r, r], [r, -r], [-r, -r]].every(([a, b]) => mainlandHeight(x + a, z + b) > 0.8);
+  // houses in a ring around the little square, doors facing in
+  const homes = v.kind === "fishing" ? 7 : 5;
+  for (let i = 0; i < homes; i++) {
+    const a = (i / homes) * Math.PI * 2 + 0.3;
+    const r = 22 + (i % 2) * 4;
+    const x = v.x + Math.cos(a) * r, z = v.z + Math.sin(a) * r;
+    // front (+z local) should point at the centre: yaw so that (sin yaw, cos yaw) = direction to centre
+    const yaw = Math.atan2(v.x - x, v.z - z);
+    if (dry(x, z, 4)) add("hut", x, z, yaw);
+  }
+  add("hearth", v.x + 4, v.z - 3, 0);
+  add("lamp", v.x - 6, v.z + 5, 0);
+  add("lamp", v.x + 7, v.z + 6, 0);
+  if (v.kind === "fishing") {
+    add("stall", v.x - 5, v.z - 7, 0.4);
+    add("workbench", v.x + 9, v.z - 8, -0.6);
+    // a long jetty south into the Trà Khúc mouth
+    let jz = v.z + 15;
+    while (jz < v.z + 220 && mainlandHeight(v.x, jz) > -0.6) jz += 2;
+    for (let k = 0; k < 4; k++) add("dock", v.x, jz + 1 + k * 4, 0);
+  } else {
+    for (let i = 0; i < 3; i++) add("garden", v.x - 14 + i * 5, v.z - 34, 0);
+    add("workbench", v.x - 9, v.z - 6, 0.5);
+    add("anvil", v.x + 10, v.z - 4, -0.4);
+    // a little landing on the lake
+    let jz = v.z + 15;
+    while (jz < v.z + 260 && mainlandHeight(v.x, jz) > -0.6) jz += 2;
+    if (jz < v.z + 260) for (let k = 0; k < 2; k++) add("dock", v.x, jz + 1 + k * 4, 0);
+  }
+  return out;
+}
+
+/** Plank bridge where the west road crosses the Trà Khúc (dock sections over the water, bank to bank). */
+function layoutBridge(): Structure[] {
+  const out: Structure[] = [];
+  let first: number | null = null, last = 0;
+  for (let z = BRIDGE.z0; z <= BRIDGE.z1; z += 1) {
+    if (mainlandHeight(BRIDGE.x, z) < 0.6) {
+      first ??= z;
+      last = z;
+    }
+  }
+  if (first === null) return out;
+  let n = 0;
+  for (let z = first - 6; z <= last + 6; z += 4) out.push({ id: `town_br_${n++}`, kind: "dock", x: BRIDGE.x, z, yaw: 0, owner: "town" });
+  return out;
+}
+
+export const SETTLEMENTS: Settlement[] = [
+  {
+    id: "qn",
+    x: TOWN.x,
+    z: TOWN.z,
+    structures: townLayout,
+    stations: [
+      { kind: "market", x: TOWN_SQUARE.x + 2, z: TOWN_SQUARE.z - 6, market: "quangngai" },
+      { kind: "quests", x: TOWN_SQUARE.x - 12, z: TOWN_SQUARE.z + 2 },
+    ],
+  },
+  { id: "cd", x: VILLAGES[0].x, z: VILLAGES[0].z, structures: () => layoutVillage(VILLAGES[0]), stations: [{ kind: "market", x: VILLAGES[0].x - 5, z: VILLAGES[0].z - 4, market: "quangngai" }] },
+  { id: "nn", x: VILLAGES[1].x, z: VILLAGES[1].z, structures: () => layoutVillage(VILLAGES[1]), stations: [] },
+  { id: "br", x: BRIDGE.x, z: (BRIDGE.z0 + BRIDGE.z1) / 2, structures: layoutBridge, stations: [] },
+];

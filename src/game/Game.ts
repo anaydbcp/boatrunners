@@ -9,24 +9,75 @@ import { Dressing, type DressingInfo } from "../world/Dressing";
 import { NAMED_AREAS } from "../world/island";
 import { Water } from "../world/Water";
 import { Sky } from "../world/Sky";
-import { waveHeight, waveTime } from "../world/waves";
+import { waveHeight, waveTime, sea } from "../world/waves";
 import { PlayerController } from "../player/PlayerController";
 import { ThirdPersonCamera } from "../player/ThirdPersonCamera";
 import { CharacterView } from "../player/CharacterView";
 import { Boat } from "../boats/Boat";
 import { rowboatSpec } from "../boats/Rowboat";
+import { thungChaiSpec } from "../boats/ThungChai";
 import type { BoatSpec } from "../boats/Boat";
 import type { Net, WelcomeMsg } from "../net/NetClient";
 import { RemotePlayers } from "../net/RemotePlayers";
 import { Hud } from "../ui/Hud";
 import { PauseMenu } from "../ui/PauseMenu";
-import { DAY_LENGTH_MS, type BoatState, type ServerMsg, type WorldSummary } from "../../shared/protocol";
+import { DAY_LENGTH_MS, PROTOCOL_VERSION, isLook, isNightAt, type BoatState, type LookId, type ServerMsg, type WorldSummary } from "../../shared/protocol";
+import { loadIdentity, loadLook, loadStyle, prefGet, prefSet } from "../net/identity";
+const loadIdentityId = () => loadIdentity().id;
+import { settings, type Settings } from "./Settings";
+import { SettingsPanel } from "../ui/SettingsPanel";
+import { Notice } from "../ui/Notice";
+import { Inventory } from "./Inventory";
+import { Hotbar } from "../ui/Hotbar";
+import { ITEMS, STARTER_INV, STATION_NAMES, type ItemId, FOOD } from "../../shared/items";
+import { CraftingPanel } from "../ui/CraftingPanel";
+import { MapView } from "../ui/MapView";
+import { BagPanel } from "../ui/BagPanel";
+import { Quests } from "./Quests";
+import { MarketPanel, QuestBoardPanel } from "../ui/GuildPanels";
+import type { Resource } from "../world/Nature";
+import { GameAudio, type Surface } from "./Audio";
+import { Npcs } from "./Npcs";
+import { Wildlife } from "./Wildlife";
+import { impostorLight } from "../world/Impostors";
+import { Structures } from "../world/Structures";
+import { SETTLEMENTS, townJettyEnd } from "../world/town";
+import { Lanterns } from "../world/Lanterns";
+import { Rain, seedFor, weatherAt, type WeatherState } from "../world/Weather";
+import type { StationSpot } from "../world/Dressing";
+import { HARBOUR } from "../../shared/harbour";
+
+const FERRY_FARE = 15;
+import { coastX, TOWN } from "../world/mainland";
+import { MainlandNature } from "../world/MainlandNature";
+import { BuildPanel } from "../ui/BuildPanel";
+import { BP, type BlueprintId, type Structure } from "../../shared/buildings";
+import { BIOME, sampleField } from "../world/island";
+
+/** What E does at each kind of gatherable, and what it gives. */
+const GATHER: Record<Resource["kind"], { verb: string; anim: "chop" | "gather"; needs?: ItemId; give: () => [ItemId, number][] }> = {
+  tree: { verb: "chop wood", anim: "chop", give: () => [["wood", 1 + (Math.random() < 0.4 ? 1 : 0)]] },
+  deadtree: { verb: "chop dry wood", anim: "chop", give: () => [["wood", 2]] },
+  rock: { verb: "break stone", anim: "chop", give: () => [["stone", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
+  ironrock: { verb: "mine the dark rock", anim: "chop", give: () => [["stone", 1], ...(Math.random() < 0.55 ? ([["iron_ore", 1]] as [ItemId, number][]) : [])] },
+  bush: { verb: "gather fiber", anim: "gather", give: () => [["fiber", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
+  berrybush: { verb: "pick berries", anim: "gather", give: () => [["berries", 1 + Math.floor(Math.random() * 3)], ...(Math.random() < 0.3 ? ([["fiber", 1]] as [ItemId, number][]) : [])] },
+  plant: { verb: "gather fiber", anim: "gather", give: () => [["fiber", 1 + (Math.random() < 0.3 ? 1 : 0)]] },
+  bamboo: { verb: "cut bamboo", anim: "chop", give: () => [["bamboo", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
+  palm: { verb: "knock down coconuts", anim: "gather", give: () => [["coconut", 1 + (Math.random() < 0.4 ? 1 : 0)]] },
+  oyster: { verb: "open oysters", anim: "gather", give: () => (Math.random() < 0.28 ? [["pearl", 1]] : []) },
+  rice: { verb: "harvest rice", anim: "gather", needs: "sickle", give: () => [["rice", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
+  garlic: { verb: "pull garlic", anim: "gather", give: () => [["garlic", 1 + (Math.random() < 0.35 ? 1 : 0)]] },
+};
+const REGROW_MS = 75_000;
 
 export interface PlaySession {
   net: Net;
   welcome: WelcomeMsg;
   summary: WorldSummary | null;
   onLeave: () => void;
+  /** Leave and join the same world again (after a disconnect). */
+  onRetry: () => void;
 }
 
 /**
@@ -44,8 +95,11 @@ export class Game {
   dressing!: Dressing;
   lySon!: DressingInfo;
   private boatSpec!: BoatSpec;
-  private charM: CharacterAsset | null = null;
-  private charF: CharacterAsset | null = null;
+  private basketSpec!: BoatSpec;
+  private looks = new Map<LookId, Promise<CharacterAsset | null>>();
+  private loaded = new Map<LookId, CharacterAsset | null>();
+  private myLook: LookId = "villager_m";
+  private viewExact = true;
   private labels!: CSS2DRenderer;
   private clock = new THREE.Clock();
   private mode: "preview" | "play" = "preview";
@@ -59,6 +113,50 @@ export class Game {
   private boats = new Map<string, Boat>();
   private myBoat: Boat | null = null;
   private pendingBoard: string | null = null;
+  /** boat we're riding in as a passenger (someone else rows) */
+  private myRide: Boat | null = null;
+  private pendingRide: { id: string; at: number } | null = null;
+  private pendingRecall = false;
+  private inv: Inventory | null = null;
+  private hotbar: Hotbar | null = null;
+  private fovNow = 70;
+  private zoomed = false;
+  private craft: CraftingPanel | null = null;
+  private mapView: MapView | null = null;
+  private bag: BagPanel | null = null;
+  private quests: Quests | null = null;
+  private board: QuestBoardPanel | null = null;
+  private market: MarketPanel | null = null;
+  private regrow = new Map<number, number>(); // resource id -> time it can be gathered again
+  private gathering: { res: Resource; until: number; anim: "chop" | "gather" } | null = null;
+  private fishing: { state: "waiting" | "bite"; until: number; at: THREE.Vector3; offshore: number } | null = null;
+  private bobber: THREE.Mesh | null = null;
+  private lantern: THREE.PointLight | null = null;
+  readonly audio = new GameAudio();
+  npcs: Npcs | null = null;
+  wildlife: Wildlife | null = null;
+  private hp = 100;
+  /** well fed until (performance.now ms): heal faster */
+  private fedUntil = 0;
+  private lastHurt = 0;
+  private swingCd = 0;
+  private wildTimer = 0;
+  structures: Structures | null = null;
+  private buildPanel: BuildPanel | null = null;
+  private placing: { kind: BlueprintId; ghost: THREE.Group | null; yaw: number; pos: THREE.Vector3; ok: boolean } | null = null;
+  private hooks = new Map<string, { res?: number }>();
+  private builtSettlements = new Set<string>();
+  private lanterns: Lanterns | null = null;
+  /** the sleep overlay while you're in bed */
+  private sleeping: HTMLElement | null = null;
+  private wakeKey: ((e: KeyboardEvent) => void) | null = null;
+  private ferrying = false;
+  private swinging = 0;
+  private stepDist = 0;
+  private emoting: { anim: "wave" | "dance" | "talk"; until: number } | null = null;
+  private oarTimer = 0;
+  private lastCoins = 0;
+  private notice: Notice | null = null;
   private remotes: RemotePlayers | null = null;
   private hud: Hud | null = null;
   private pause: PauseMenu | null = null;
@@ -78,13 +176,55 @@ export class Game {
     return v === null ? null : Number(v);
   })();
 
+  /** ?weather=storm|squall|clear pins the weather (testing) */
+  weatherOverride: WeatherState["kind"] | null = (new URLSearchParams(location.search).get("weather") as WeatherState["kind"] | null) ?? null;
+  wx: WeatherState = { rain: 0, storm: 0, kind: "clear" };
+  private rain: Rain | null = null;
+  private weatherSeed = 0;
+
   constructor(private container: HTMLElement) {}
 
-  /** Each player id deterministically gets the male or female villager. */
-  charFor = (id: string): CharacterAsset | null => {
+  /** Today's weather here, its effects on sky, sea, rain and sound, and the odd lightning strike. */
+  private updateWeather(dt: number, t: number, camPos: THREE.Vector3) {
+    const prev = this.wx.kind;
+    if (this.mode !== "play" || !this.session) this.wx = { rain: 0, storm: 0, kind: "clear" };
+    else if (this.weatherOverride) this.wx = { kind: this.weatherOverride, rain: this.weatherOverride === "clear" ? 0 : this.weatherOverride === "squall" ? 0.75 : 1, storm: this.weatherOverride === "storm" ? 1 : 0 };
+    else this.wx = weatherAt(this.session.net.now(), this.weatherSeed);
+    const w = this.wx;
+    this.sky.gloom = Math.min(1, w.rain * 0.8 + w.storm * 0.25);
+    sea.scale = 1 + 1.5 * w.storm + 0.15 * w.rain;
+    this.rain?.update(t, camPos, w, false);
+    this.audio.setWeather(w.rain, w.storm);
+    if (w.storm > 0.6 && Math.random() < dt / 14) {
+      this.sky.flash = 1;
+      this.audio.thunder(0.4 + Math.random() * 3);
+    }
+    if (this.mode === "play" && w.kind !== prev && this.hud)
+      this.hud.toast(w.kind === "storm" ? "⛈ A storm is coming in: the sea is getting rough. Make for shore!" : w.kind === "squall" ? "🌧 A rain squall is blowing in." : "🌤 The rain is clearing.");
+  }
+
+  /** Load (once) and cache a player look. */
+  loadLook = (look: LookId): Promise<CharacterAsset | null> => {
+    let p = this.looks.get(look);
+    if (!p) {
+      p = this.assets.character(look).then((a) => (this.loaded.set(look, a), a));
+      this.looks.set(look, p);
+    }
+    return p;
+  };
+
+  /**
+   * Character for a player: their chosen look if it's loaded (fetching it on demand), otherwise the default villager
+   * for their id. `exact` is false while a stand-in is shown, so callers can swap once the real look arrives.
+   */
+  charFor = (id: string, look?: string): { asset: CharacterAsset | null; exact: boolean } => {
     let h = 0;
     for (const c of id) h = (h * 31 + c.charCodeAt(0)) | 0;
-    return (h & 1 ? this.charF : this.charM) ?? this.charM ?? this.charF;
+    const fallback = this.loaded.get(h & 1 ? "villager_f" : "villager_m") ?? this.loaded.get("villager_m") ?? null;
+    if (!isLook(look)) return { asset: fallback, exact: true };
+    if (this.loaded.has(look)) return { asset: this.loaded.get(look) ?? fallback, exact: true };
+    void this.loadLook(look);
+    return { asset: fallback, exact: false };
   };
 
   async init(onProgress: (msg: string) => void) {
@@ -105,17 +245,49 @@ export class Game {
     this.water = new Water({ shallow: "#5fd3c6", deep: "#1f6f93" }, false);
     this.ctx.scene.add(this.water.group);
     this.sky = new Sky(this.ctx.scene, this.ctx.renderer);
+    // Downloads that don't depend on the island start now and overlap with building it. Only the player's own look
+    // blocks the title screen; the default villagers (stand-ins for other players) stream in afterwards.
+    const ownLook = this.loadLook(loadLook(loadIdentityId()));
+    const rowboatP = this.assets.instance("boats/rowboat");
     onProgress("Shaping Lý Sơn…");
+    const tT = performance.now();
     this.world = new Terrain(this.ctx.scene, this.physics, this.water);
+    console.info(`[boot] terrain ${Math.round(performance.now() - tT)} ms`);
     onProgress("Building An Vĩnh…");
+    const tD = performance.now();
     this.dressing = new Dressing(this.ctx.scene, this.world, this.assets, this.physics);
+    this.dressing.nature.renderer = this.ctx.renderer; // for baking distant-tree impostors
+    this.structures = new Structures(this.ctx.scene, this.world, this.assets, this.physics);
     this.lySon = await this.dressing.build();
     console.info("[island] spawn", this.lySon.spawn.toArray(), "boat slots", this.lySon.boatSlots.map((v) => v.toArray()));
+    console.info(`[boot] dressing ${Math.round(performance.now() - tD)} ms`);
     this.world.prime(this.lySon.spawn);
     onProgress("Waking the villagers…");
-    [this.charM, this.charF] = await Promise.all([this.assets.character("villager_m"), this.assets.character("villager_f")]);
-    const rowboat = await this.assets.instance("boats/rowboat");
+    await ownLook;
+    void this.loadLook("villager_m");
+    void this.loadLook("villager_f");
+    const rowboat = await rowboatP;
     this.boatSpec = rowboatSpec(rowboat);
+    this.basketSpec = thungChaiSpec();
+    // audio may only start after a user gesture
+    window.addEventListener("pointerdown", () => this.audio.start());
+    window.addEventListener("keydown", () => this.audio.start());
+    settings.subscribe((s) => this.audio.setVolume(s.volume));
+    this.settingsPanel = new SettingsPanel(document.getElementById("ui")!);
+    // villagers stream in after the title screen is up
+    this.npcs = new Npcs(this.ctx.scene, this.world, this.dressing, this.loadLook);
+    void this.npcs.spawn();
+    this.wildlife = new Wildlife(this.ctx.scene, this.world, {
+      hurt: (dmg, from) => this.hurt(dmg, from),
+      hurtOther: (to, dmg, from) => this.session?.net.send({ t: "hurt", to, dmg, x: from.x, z: from.z }),
+      sendHit: (id, dmg) => this.session?.net.send({ t: "hit", id, dmg }),
+      killed: (id, by, items, what) => {
+        this.session?.net.send({ t: "wkill", id, by });
+        if (by === this.myId) this.loot(items, what);
+      },
+    });
+    void this.wildlife.load();
+    settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
     this.ctx.renderer.setAnimationLoop(() => this.frame());
   }
@@ -129,9 +301,15 @@ export class Game {
     this.myId = w.you.id;
     this.summary = s.summary;
     this.hud = new Hud(document.getElementById("ui")!);
-    this.hud.onChat = (text) => s.net.send({ t: "chat", text });
+    this.hud.onChat = (text) => {
+      // /wave, /dance, /talk play an emote instead of chatting
+      const em = /^\/(wave|dance|talk)$/i.exec(text.trim());
+      if (em) return this.emote(em[1].toLowerCase() as "wave" | "dance" | "talk");
+      s.net.send({ t: "chat", text });
+    };
     this.hud.onChatClosed = () => this.input.lock();
     this.hud.setOnline(this.summary, this.myId);
+    this.notice = new Notice(document.getElementById("ui")!);
     this.pause = new PauseMenu(document.getElementById("ui")!, {
       worldName: w.world.name,
       summary: this.summary,
@@ -142,35 +320,337 @@ export class Game {
         this.leave();
         s.onLeave();
       },
+      onSettings: () => this.settingsPanel.open(),
+      onSkipTutorial: () => this.quests?.skipTutorial(),
+      tutorialActive: () => (this.quests?.tutorial ?? -1) >= 0,
+      onRecall: () => {
+        this.recallBoat();
+        this.resume();
+      },
       onRespawn: () => {
         this.respawn("Back at An Vĩnh harbour.");
         this.resume();
       },
     });
 
+    this.inv = new Inventory(w.inv ?? (w.save?.inv && Object.keys(w.save.inv).length ? w.save.inv : (STARTER_INV as Record<string, number>)), (inv) => s.net.send({ t: "inv", inv }));
+    this.hotbar = new Hotbar(this.hud.el, this.inv);
+    this.bag = new BagPanel(this.hud.el, this.inv);
+    this.bag.onEat = (id) => this.eat(id);
+    this.inv.onHotbarFull = (id) => this.hud?.toast(`${ITEMS[id].icon} ${ITEMS[id].name} is in your bag: open it (Tab) and click it to put it in your hand.`);
+    this.lastCoins = this.inv.count("coin");
+    this.inv.onChange = () => {
+      this.hotbar?.render();
+      if (this.bag?.visible) this.bag.render();
+      const c = this.inv?.count("coin") ?? 0;
+      if (c > this.lastCoins) this.audio.coin();
+      this.lastCoins = c;
+    };
+    this.craft = new CraftingPanel(document.getElementById("ui")!, this.inv);
+    this.craft.onCraft = () => this.audio.craft();
+    this.quests = new Quests(this.hud.el, this.inv, w.world.id, w.world.createdAt, () => s.net.now(), !w.save);
+    this.quests.onToast = (m) => this.hud?.toast(m);
+    this.board = new QuestBoardPanel(document.getElementById("ui")!, this.quests);
+    this.market = new MarketPanel(document.getElementById("ui")!, this.inv);
+    this.buildPanel = new BuildPanel(document.getElementById("ui")!, this.inv);
+    this.buildPanel.onPick = (kind) => this.startPlacing(kind);
+    this.mapView = new MapView(this.hud.el, this.world, this.dressing.stations);
+    this.rain = new Rain(this.ctx.scene);
+    this.lanterns = new Lanterns(this.ctx.scene);
+    this.lanterns.buildAnVinh(this.world);
+    this.weatherSeed = seedFor(w.world.id);
+    this.wx = this.weatherOverride ? this.wx : weatherAt(s.net.now(), this.weatherSeed); // no "rain is coming" toast on arrival
+    // the ferry: An Vĩnh's dock head ⇄ the Quảng Ngãi jetty
+    const qn = townJettyEnd();
+    const av = { x: HARBOUR.x, y: HARBOUR.deck, z: HARBOUR.z0 + HARBOUR.len - 1.5 };
+    this.dressing.stations.push({ kind: "ferry", sid: "ferry_av", ...av, dest: { x: qn.x, y: 1.25, z: qn.z - 1, yaw: 0, name: "Quảng Ngãi" } });
+    this.dressing.stations.push({ kind: "ferry", sid: "ferry_qn", x: qn.x, y: 1.25, z: qn.z, dest: { ...av, z: av.z - 2, yaw: Math.PI, name: "An Vĩnh" } });
+
     this.player = new PlayerController(this.physics, this.world);
-    this.view = new CharacterView(this.charFor(this.myId));
+    this.myLook = loadLook(this.myId);
+    const mine = this.charFor(this.myId, this.myLook);
+    this.view = new CharacterView(mine.asset, loadStyle());
+    this.viewExact = mine.exact;
     this.ctx.scene.add(this.view.root);
     this.cam = new ThirdPersonCamera(this.ctx.camera, this.world);
+    this.cam.occlusion = (from, dir, maxDist) => this.cameraOcclusion(from, dir, maxDist);
+    this.applySettings(settings.value);
     this.remotes = new RemotePlayers(this.ctx.scene, this.charFor, this.boats);
 
     this.applyWelcome(w);
+    // wildlife: older servers (no host) and the solo world mean we simulate our own animals
+    if (this.wildlife) this.wildlife.host = s.net.offline || w.host === undefined || w.host === null || w.host === this.myId;
     s.net.onMessage = (m) => this.onNet(m);
     s.net.onStatus = (st, reason) => {
       if (st === "reconnecting") this.hud?.setNetStatus("Reconnecting…");
       else if (st === "connected") this.hud?.setNetStatus("");
       else {
         this.hud?.setNetStatus(`Disconnected${reason ? `: ${reason}` : ""}`);
+        this.disconnected(reason ?? "");
       }
     };
+    if (w.protocol > PROTOCOL_VERSION)
+      this.blockWith("Update available", "Boatrunners has been updated since you opened this page. Reload to get the latest version.", [
+        { label: "Reload", primary: true, run: () => location.reload() },
+        { label: "Keep playing", run: () => this.resume() },
+      ]);
+    else if (w.protocol < PROTOCOL_VERSION && !s.net.offline)
+      this.hud.toast("This world's server is a little out of date — riding along and boat recall may not work yet.");
     this.hud.showLocation("Lý Sơn", "Quảng Ngãi · đảo tiền tiêu");
     this.lastPlace = "Lý Sơn";
     this.input.lock();
   }
 
+  // ------------------------------------------------------------------ citybuilding
+
+  /** Show a structure and hook it into the game: stations, harvestable gardens, settlers for homes. */
+  private async addStructure(s: Structure) {
+    if (!this.structures || this.structures.built.has(s.id)) return;
+    this.hookStructure(await this.structures.add(s));
+  }
+
+  private hookStructure(b: { s: Structure; base: number }) {
+    const s = b.s;
+    const bp = BP[s.kind];
+    const hook: { res?: number } = {};
+    if (bp.station) this.dressing.stations.push({ kind: bp.station, x: s.x, y: b.base, z: s.z, sid: s.id });
+    if (s.kind === "garden") hook.res = this.dressing.nature.addDynamicResource("berrybush", s.x, s.z);
+    // in town, only every other house has someone at home (keeps the crowd affordable)
+    if (bp.home && !(s.owner === "town" && Number(/(\d+)$/.exec(s.id)?.[1] ?? 0) % 2)) {
+      const depth = s.kind === "house" ? 4 : 3;
+      const door = new THREE.Vector3(0, 0, depth + 1.3).applyAxisAngle(new THREE.Vector3(0, 1, 0), s.yaw).add(new THREE.Vector3(s.x, 0, s.z));
+      void this.npcs?.addResident(s.id, door);
+    }
+    this.hooks.set(s.id, hook);
+  }
+
+  private removeStructure(id: string) {
+    this.structures?.remove(id);
+    const i = this.dressing.stations.findIndex((st) => st.sid === id);
+    if (i >= 0) this.dressing.stations.splice(i, 1);
+    const h = this.hooks.get(id);
+    if (h?.res !== undefined) this.dressing.nature.removeResource(h.res);
+    this.npcs?.removeResident(id);
+    this.hooks.delete(id);
+  }
+
+  private async startPlacing(kind: BlueprintId) {
+    this.resume();
+    this.cancelPlacing();
+    const placing = { kind, ghost: null as THREE.Group | null, yaw: this.cam!.yaw + Math.PI, pos: new THREE.Vector3(), ok: false };
+    this.placing = placing;
+    const ghost = await this.structures!.ghost(kind);
+    if (this.placing !== placing) return; // cancelled while loading
+    placing.ghost = ghost;
+    this.ctx.scene.add(ghost);
+  }
+
+  private cancelPlacing() {
+    this.placing?.ghost?.removeFromParent();
+    this.placing = null;
+  }
+
+  /** Aim point: where the view ray meets the ground (or, for docks, the water), up to ~14 m away. */
+  private aimPoint(water: boolean, t: number): THREE.Vector3 {
+    const cam = this.ctx.camera;
+    const dir = cam.getWorldDirection(new THREE.Vector3());
+    const o = cam.position;
+    for (let d = 2; d < 14; d += 0.25) {
+      const x = o.x + dir.x * d, y = o.y + dir.y * d, z = o.z + dir.z * d;
+      const ground = water ? Math.max(this.world.heightAt(x, z), waveHeight(x, z, t)) : this.world.heightAt(x, z);
+      if (y <= ground) return new THREE.Vector3(x, ground, z);
+    }
+    const p = this.player!.pos;
+    return new THREE.Vector3(p.x + Math.sin(this.cam!.yaw + Math.PI) * 6, 0, p.z + Math.cos(this.cam!.yaw + Math.PI) * 6);
+  }
+
+  /** Hammer: right click opens blueprints; while placing, the ghost follows your aim. */
+  private updateBuilding(held: ItemId | null, t: number) {
+    const input = this.input;
+    if (held !== "hammer") {
+      if (this.placing) this.cancelPlacing();
+      return;
+    }
+    if (!this.placing) {
+      if (input.pressed("Mouse2")) {
+        this.input.unlock();
+        this.input.suspended = true;
+        this.buildPanel?.open(() => this.resume());
+      }
+      return;
+    }
+    const pl = this.placing;
+    if (input.pressed("Mouse2")) return this.cancelPlacing();
+    if (input.pressed("KeyR")) pl.yaw += BP[pl.kind].home ? Math.PI / 2 : Math.PI / 8;
+    const bp = BP[pl.kind];
+    const aim = this.aimPoint(!!bp.water, t);
+    pl.pos.set(aim.x, 0, aim.z);
+    const afford = this.buildPanel!.afford(pl.kind);
+    pl.ok = afford && this.structures!.valid(pl.kind, aim.x, aim.z, t) && Math.hypot(aim.x - this.player!.pos.x, aim.z - this.player!.pos.z) > bp.r * 0.6;
+    if (pl.ghost) {
+      pl.ghost.position.set(aim.x, this.structures!.baseY(pl.kind, aim.x, aim.z), aim.z);
+      pl.ghost.rotation.y = pl.yaw;
+      (pl.ghost.userData.mat as THREE.MeshBasicMaterial).color.set(pl.ok ? 0x66ff88 : 0xff5544);
+    }
+    this.hud?.setPrompt(pl.ok ? `Left click — build ${bp.name.toLowerCase()} · R rotate · right click cancel` : afford ? "Can't build here: too steep, too wet, or crowded" : `Not enough materials for a ${bp.name.toLowerCase()}`);
+    if (pl.ok && input.pressed("Mouse0")) {
+      for (const [id, n] of Object.entries(bp.cost) as [ItemId, number][]) this.inv!.remove(id, n);
+      this.session!.net.send({ t: "build", kind: pl.kind, x: pl.pos.x, z: pl.pos.z, yaw: pl.yaw });
+      this.audio.craft();
+      if (!this.buildPanel!.afford(pl.kind)) this.cancelPlacing();
+    }
+  }
+
+  /** Your own structure within reach (for taking it down with the hammer). */
+  private nearestOwnStructure(): Structure | null {
+    const p = this.player!.pos;
+    let best: Structure | null = null, bd = Infinity;
+    for (const b of this.structures?.built.values() ?? []) {
+      const d = Math.hypot(b.s.x - p.x, b.s.z - p.z) - BP[b.s.kind].r;
+      if (b.s.owner === "town") continue;
+      if (d < 1.6 && d < bd && (b.s.owner === this.myId || this.summary?.role === "owner" || this.session?.net.offline)) {
+        bd = d;
+        best = b.s;
+      }
+    }
+    return best;
+  }
+
+  /** Set your thúng chai down in the water in front of you (it's yours to carry: launching again moves it). */
+  private launchBasket(t: number) {
+    const p = this.player!.pos;
+    const yaw = this.cam!.yaw;
+    for (const d of [2.5, 3.5, 4.5, 6]) {
+      const x = p.x - Math.sin(yaw) * d, z = p.z - Math.cos(yaw) * d;
+      if (waveHeight(x, z, t) - this.world.heightAt(x, z) > 0.45) {
+        this.session!.net.send({ t: "launch", x, z, yaw: yaw + Math.PI });
+        this.audio.splash();
+        return this.hud?.toast("🧺 You set your thúng chai in the water. E to climb in. (It spins: paddle with W, steer with A/D.)");
+      }
+    }
+    this.hud?.toast("Face the water from its edge to launch your basket boat.");
+  }
+
+  // ------------------------------------------------------------------ fish traps
+
+  private static TRAP_EVERY = 90_000; // one fish per 90 s, up to 4
+  private nearestOwnTrap(): Structure | null {
+    const p = this.player?.pos;
+    if (!p) return null;
+    for (const b of this.structures?.built.values() ?? []) {
+      if (b.s.kind !== "trap" || (b.s.owner !== this.myId && !this.session?.net.offline)) continue;
+      if (Math.hypot(b.s.x - p.x, b.s.z - p.z) < (this.myBoat ? 4 : 2.6)) return b.s;
+    }
+    return null;
+  }
+
+  private trapCatch(s: Structure) {
+    const key = `trap_${s.id}`;
+    const since = Number(prefGet(key) ?? 0) || 0;
+    if (!since) prefSet(key, String(Date.now())); // first seen: start soaking now
+    const n = since ? Math.min(4, Math.floor((Date.now() - since) / Game.TRAP_EVERY)) : 0;
+    return { key, n };
+  }
+
+  private emptyTrap(s: Structure) {
+    const { key, n } = this.trapCatch(s);
+    if (!n) return this.hud?.toast("Nothing in it yet. Traps fill up slowly: come back in a few minutes.");
+    const fresh = MainlandNature.inMainland(s.x, s.z) && s.x < coastX(s.z) - 25;
+    const got: Partial<Record<ItemId, number>> = {};
+    for (let i = 0; i < n; i++) {
+      const r = Math.random();
+      const id: ItemId = fresh ? (r < 0.55 ? "snakehead" : "catfish") : r < 0.75 ? "fish" : "squid";
+      got[id] = (got[id] ?? 0) + 1;
+    }
+    const msg = (Object.entries(got) as [ItemId, number][]).filter(([id, k]) => this.inv!.add(id, k)).map(([id, k]) => `${ITEMS[id].icon} +${k}`);
+    prefSet(key, String(Date.now()));
+    this.audio.splash();
+    this.hud?.toast(`You empty the trap: ${msg.join(" ")}`);
+  }
+
+  // ------------------------------------------------------------------ homes & sleeping
+
+  private homeKey() {
+    return `home_${this.session?.welcome.world.id ?? "none"}`;
+  }
+
+  /** The doorstep of a cottage/townhouse (front = +z in its own frame). */
+  private doorOf(s: Structure) {
+    const depth = s.kind === "house" ? 4 : 3;
+    return new THREE.Vector3(0, 0, depth + 1.3).applyAxisAngle(new THREE.Vector3(0, 1, 0), s.yaw).add(new THREE.Vector3(s.x, 0, s.z));
+  }
+
+  /** One of your own homes whose door you're standing at. */
+  private nearestOwnHome(): Structure | null {
+    if (this.myBoat || this.myRide || this.inv?.held === "hammer") return null;
+    const p = this.player!.pos;
+    for (const b of this.structures?.built.values() ?? []) {
+      if (!BP[b.s.kind].home || (b.s.owner !== this.myId && !this.session?.net.offline)) continue;
+      if (b.s.owner === "town") continue;
+      const d = this.doorOf(b.s);
+      if (Math.hypot(d.x - p.x, d.z - p.z) < 2.2) return b.s;
+    }
+    return null;
+  }
+
+  private nightNow() {
+    return !!this.session && isNightAt(this.session.net.now(), this.session.welcome.world.createdAt);
+  }
+
+  /** Make this your home (respawn point), and at night, sleep: the night passes once everyone online is in bed. */
+  private goToBed(home: Structure) {
+    prefSet(this.homeKey(), home.id);
+    if (!this.nightNow()) return this.hud?.toast("🏠 This is your home now: if you're knocked out, you'll wake up here. Come back at night to sleep.");
+    if (this.sleeping) return;
+    const el = document.createElement("div");
+    el.className = "fade sleep";
+    el.innerHTML = `<div>💤 Sleeping…<br><small>…</small><br><span class="muted small">press any key to get up</span></div>`;
+    document.getElementById("ui")!.appendChild(el);
+    requestAnimationFrame(() => el.classList.add("on"));
+    this.sleeping = el;
+    this.input.suspended = true;
+    this.session!.net.send({ t: "sleep", on: true });
+    this.wakeKey = () => this.getUp(null);
+    window.setTimeout(() => this.wakeKey && window.addEventListener("keydown", this.wakeKey, { once: true }), 600);
+  }
+
+  private getUp(msg: string | null) {
+    const el = this.sleeping;
+    if (!el) return;
+    this.sleeping = null;
+    if (this.wakeKey) window.removeEventListener("keydown", this.wakeKey);
+    this.wakeKey = null;
+    if (!msg) this.session?.net.send({ t: "sleep", on: false });
+    el.classList.remove("on");
+    window.setTimeout(() => el.remove(), 900);
+    this.input.suspended = false;
+    if (msg) this.hud?.toast(msg);
+  }
+
+  /** Quảng Ngãi is built the first time you come within sight of it. */
+  private ensureTown(p: THREE.Vector3) {
+    if (!this.structures) return;
+    for (const st of SETTLEMENTS) {
+      if (this.builtSettlements.has(st.id) || Math.hypot(p.x - st.x, p.z - st.z) > 900) continue;
+      this.builtSettlements.add(st.id);
+      void this.structures.addMany(st.structures()).then((list) => list.forEach((b) => this.hookStructure(b)));
+      st.stations.forEach((s, i) => this.dressing.stations.push({ ...s, y: this.world.heightAt(s.x, s.z), sid: `town_${st.id}_st${i}` }));
+      if (st.id === "qn") this.lanterns?.build(this.world);
+    }
+  }
+
   private applyWelcome(w: WelcomeMsg) {
+    if (w.structures) for (const s of w.structures) void this.addStructure(s);
+    // reconnecting mid-ride: ask for our seat back before the welcome's boat list (which no longer has us) lands
+    if (this.myRide && !this.pendingRide) this.pendingRide = { id: this.myRide.id, at: Date.now() };
     // boats
     for (const b of w.boats) this.upsertBoat(b);
+    // The server frees boats when a socket drops; after a reconnect, re-claim the one we're still sitting in.
+    if (this.myBoat && this.myBoat.driver !== this.myId) {
+      this.pendingBoard = this.myBoat.id;
+      this.session!.net.send({ t: "board", id: this.myBoat.id });
+    }
+    if (this.myRide && this.pendingRide?.id === this.myRide.id) this.session!.net.send({ t: "ride", id: this.myRide.id });
     // remotes
     this.remotes!.clear();
     const now = this.session!.net.now();
@@ -194,14 +674,15 @@ export class Game {
     let boat = this.boats.get(b.id);
     const now = this.session?.net.now() ?? Date.now();
     if (!boat) {
-      boat = new Boat(b, this.boatSpec, this.physics, this.world);
+      boat = new Boat(b, b.kind === "thung_chai" ? this.basketSpec : this.boatSpec, this.physics, this.world);
       this.boats.set(b.id, boat);
       this.ctx.scene.add(boat.group);
     }
     if (b.driver === this.myId) {
       if (this.pendingBoard === b.id) {
         this.pendingBoard = null;
-        this.enterBoat(boat);
+        if (this.myBoat !== boat) this.enterBoat(boat);
+        else boat.setMode("local"); // re-claimed after a reconnect: keep rowing
       }
     } else if (b.driver) {
       if (this.myBoat === boat) this.exitBoatLocal();
@@ -210,6 +691,15 @@ export class Game {
       boat.setMode("idle");
     }
     boat.applyNetwork(b, now);
+    const riding = boat.passengers.includes(this.myId);
+    if (riding && this.pendingRide?.id === b.id) {
+      this.pendingRide = null;
+      if (this.myRide !== boat) this.enterRide(boat);
+    } else if (!riding && this.myRide === boat && this.pendingRide?.id !== b.id) this.exitRideLocal(true); // the server dropped us
+    if (this.pendingRecall && b.owner === this.myId && !b.driver) {
+      this.pendingRecall = false;
+      this.hud?.toast("Your rowboat is back at its mooring by the An Vĩnh dock.");
+    }
   }
 
   private onNet(m: ServerMsg) {
@@ -226,7 +716,7 @@ export class Game {
         this.remotes!.remove(m.id);
         break;
       case "state":
-        this.remotes!.state(m.id, m.p, m.r, m.a, m.boatId, now);
+        this.remotes!.state(m.id, m.p, m.r, m.a, m.boatId, now, m.h);
         break;
       case "boat":
         this.upsertBoat(m.boat);
@@ -236,14 +726,52 @@ export class Game {
         this.hud?.setOnline(m.world, this.myId);
         this.pause?.setSummary(m.world);
         break;
+      case "host":
+        if (this.wildlife) this.wildlife.host = m.id === this.myId || m.id === null;
+        break;
+      case "wild":
+        if (this.wildlife && !this.wildlife.host) this.wildlife.applySnapshot(m.a);
+        break;
+      case "hit":
+        if (this.wildlife?.host) this.wildlife.applyHit(m.id, m.dmg, m.from);
+        break;
+      case "hurt":
+        this.hurt(m.dmg, new THREE.Vector3(m.x, this.player?.pos.y ?? 0, m.z));
+        break;
+      case "time":
+        if (this.session) this.session.welcome.world.createdAt = m.createdAt;
+        if (this.sleeping) this.getUp("☀️ You wake up rested. Good morning!");
+        break;
+      case "sleepers":
+        if (this.sleeping) this.sleeping.querySelector("small")!.textContent = m.of > 1 ? `${m.n} of ${m.of} in bed: the night passes when everyone sleeps` : "…";
+        break;
+      case "built":
+        void this.addStructure(m.s);
+        break;
+      case "demolished":
+        this.removeStructure(m.id);
+        break;
+      case "wkill":
+        if (m.by === this.myId && this.wildlife && !this.wildlife.host) this.loot(...this.wildlife.dropsFor(m.id));
+        break;
       case "chat":
         this.hud?.chat(m.name, m.text);
+        if (m.from !== this.myId) this.audio.ping();
         break;
       case "kicked":
         this.hud?.setNetStatus(m.reason === "revoked" ? "You were removed from this world." : `Disconnected: ${m.reason}`);
         break;
       case "error":
         if (this.pendingBoard) this.pendingBoard = null;
+        this.pendingRide = null;
+        this.pendingRecall = false;
+        // a re-claim after reconnect failed (someone else took the boat): step out where we are
+        if (this.myBoat && this.myBoat.driver !== this.myId) {
+          const b = this.myBoat;
+          this.exitBoatLocal();
+          this.placeBeside(b, this.footingNear(b));
+        }
+        if (this.myRide && !this.myRide.passengers.includes(this.myId)) this.exitRideLocal(true);
         this.hud?.toast(m.message);
         break;
     }
@@ -257,6 +785,7 @@ export class Game {
     p.setCollisionEnabled(false);
     this.cam!.distance = Math.max(this.cam!.distance, 8);
     this.hud?.toast("Row with W/S, steer with A/D, Shift to pull hard. E to step out.");
+    this.quests?.flag("boat");
   }
 
   /** Leave the boat: find dry footing (land or dock) next to it, else drop into the water. */
@@ -265,6 +794,49 @@ export class Game {
     if (!boat) return;
     const st = boat.netState();
     this.session!.net.send({ t: "unboard", id: boat.id, p: st.p, q: st.q });
+    const best = this.footingNear(boat);
+    this.exitBoatLocal();
+    this.placeBeside(boat, best);
+  }
+
+  private placeBeside(boat: Boat, best: THREE.Vector3 | null) {
+    const p = this.player!;
+    const c = boat.group.position;
+    if (best) p.teleport(best.x, best.y, best.z);
+    else p.teleport(c.x + 1.8, c.y - 0.6, c.z);
+  }
+
+  private enterRide(boat: Boat) {
+    const p = this.player!;
+    this.myRide = boat;
+    p.mode = "boat";
+    p.setCollisionEnabled(false);
+    this.cam!.distance = Math.max(this.cam!.distance, 8);
+    this.hud?.toast(boat.driver ? `Riding along with ${this.remotes?.nameOf(boat.driver) ?? "your friend"}. E to hop out.` : "Sitting in the boat. E to hop out.");
+  }
+
+  private leaveRide() {
+    const boat = this.myRide;
+    if (!boat) return;
+    this.session!.net.send({ t: "unride", id: boat.id });
+    const best = this.footingNear(boat);
+    this.exitRideLocal(false);
+    this.placeBeside(boat, best);
+  }
+
+  private exitRideLocal(dropped: boolean) {
+    const boat = this.myRide;
+    if (!boat) return;
+    this.myRide = null;
+    const p = this.player!;
+    p.mode = "walk";
+    p.setCollisionEnabled(true);
+    this.cam!.distance = Math.min(this.cam!.distance, 6);
+    if (dropped) this.placeBeside(boat, this.footingNear(boat));
+  }
+
+  /** Dry footing (land or dock) within a few metres of a boat, if any. */
+  private footingNear(boat: Boat): THREE.Vector3 | null {
     const c = boat.group.position;
     const t = waveTime(this.session!.net.now());
     let best: THREE.Vector3 | null = null;
@@ -280,10 +852,7 @@ export class Game {
           break;
         }
       }
-    this.exitBoatLocal();
-    const p = this.player!;
-    if (best) p.teleport(best.x, best.y, best.z);
-    else p.teleport(c.x + 1.8, c.y - 0.6, c.z);
+    return best;
   }
 
   private exitBoatLocal() {
@@ -297,11 +866,76 @@ export class Game {
     this.cam!.distance = Math.min(this.cam!.distance, 6);
   }
 
+  /** Dev/testing: drop the player at (x, z) and point the camera (also exposed as window.game in dev builds). */
+  debugTeleport(x: number, z: number, camYaw?: number, pitch?: number, dist?: number) {
+    if (!this.player || this.myBoat) return;
+    this.player.teleport(x, this.world.heightAt(x, z) + 0.3, z);
+    if (camYaw !== undefined) this.cam!.yaw = camYaw;
+    if (pitch !== undefined) this.cam!.pitch = pitch;
+    if (dist !== undefined) this.cam!.distance = dist;
+  }
+
   private respawn(msg: string) {
     if (this.myBoat) this.exitBoat();
+    if (this.myRide) this.leaveRide();
+    // wake up at your own home if you've slept in one (and it's still standing)
+    const home = this.structures?.built.get(prefGet(this.homeKey()) ?? "");
+    if (home) {
+      const d = this.doorOf(home.s);
+      this.player!.teleport(d.x, this.world.heightAt(d.x, d.z) + 0.4, d.z);
+      this.hud?.toast("🏠 You come to at home.");
+      return;
+    }
     const s = this.lySon.spawn;
     this.player!.teleport(s.x, s.y + 0.1, s.z);
     this.hud?.toast(msg);
+  }
+
+  private camProbe = new R.Ball(0.22);
+  private static readonly ID_ROT = { x: 0, y: 0, z: 0, w: 1 };
+  /** Sphere-cast from the camera target toward the camera; ignores the player and the boat they're in. */
+  private cameraOcclusion(from: THREE.Vector3, dir: THREE.Vector3, maxDist: number): number | null {
+    const p = this.player;
+    if (!p) return null;
+    const hit = this.physics.world.castShape(
+      { x: from.x, y: from.y, z: from.z }, Game.ID_ROT, { x: dir.x, y: dir.y, z: dir.z }, this.camProbe, 0, maxDist, true,
+      undefined, undefined, p.collider, this.myBoat?.body,
+    );
+    return hit ? hit.time_of_impact : null;
+  }
+
+  /** Pause menu → "Recall my boat": the server moors it back at the dock (we step out first if we're in it). */
+  private recallBoat() {
+    if (this.myBoat && this.myBoat.owner === this.myId) this.exitBoat();
+    if (this.myRide && this.myRide.owner === this.myId) this.leaveRide();
+    this.pendingRecall = true;
+    this.session?.net.send({ t: "recall" });
+  }
+
+  private blockWith(title: string, body: string, actions: { label: string; primary?: boolean; run: () => void }[]) {
+    this.input.suspended = true;
+    this.input.unlock();
+    this.pause?.hide();
+    this.notice?.show(title, body, actions);
+  }
+
+  /** The connection is gone for good (kicked, outdated, or out of retries): stop and say why. */
+  private disconnected(reason: string) {
+    const s = this.session;
+    if (!s) return;
+    const back = { label: "Back to menu", run: () => (this.leave(), s.onLeave()) };
+    const retry = (label: string) => ({ label, primary: true, run: () => (this.leave(), s.onRetry()) });
+    if (reason === "outdated")
+      this.blockWith("Update available", "Boatrunners was updated and this world now needs the new version. Reload to keep playing.", [
+        { label: "Reload", primary: true, run: () => location.reload() },
+        back,
+      ]);
+    else if (reason === "revoked") this.blockWith("Removed from world", "The owner removed you from this world.", [back]);
+    else if (reason === "deleted") this.blockWith("World deleted", "The owner deleted this world.", [back]);
+    else if (reason === "left") this.blockWith("You left this world", "You can rejoin any time with its invite code.", [back]);
+    else if (/another session/.test(reason))
+      this.blockWith("Playing somewhere else", "You joined this world from another tab or device.", [retry("Play here instead"), back]);
+    else this.blockWith("Disconnected", "Lost connection to the world server.", [retry("Reconnect"), back]);
   }
 
   private resume() {
@@ -311,6 +945,34 @@ export class Game {
   }
 
   leave() {
+    this.notice?.dispose();
+    this.notice = null;
+    this.hotbar = null;
+    this.inv = null;
+    this.zoomed = false;
+    this.craft?.dispose();
+    this.craft = null;
+    this.mapView = null; // lives inside the HUD element
+    this.rain?.dispose();
+    this.rain = null;
+    this.lanterns?.dispose();
+    this.lanterns = null;
+    this.bag = null;
+    this.quests?.dispose();
+    this.quests = null;
+    this.board?.dispose();
+    this.board = null;
+    this.market?.dispose();
+    this.market = null;
+    this.buildPanel?.dispose();
+    this.buildPanel = null;
+    this.cancelPlacing();
+    for (const id of [...(this.structures?.built.keys() ?? [])]) this.removeStructure(id);
+    this.builtSettlements.clear();
+    for (let i = this.dressing.stations.length - 1; i >= 0; i--) if (/^(town|ferry)_/.test(this.dressing.stations[i].sid ?? "")) this.dressing.stations.splice(i, 1);
+    if (this.fishing) this.endFishing(null);
+    this.updateLantern(null);
+    this.gathering = null;
     this.session?.net.close();
     this.session = null;
     this.mode = "preview";
@@ -323,6 +985,8 @@ export class Game {
     for (const b of this.boats.values()) b.dispose();
     this.boats.clear();
     this.myBoat = null;
+    this.myRide = null;
+    this.pendingRide = null;
     if (this.player) this.physics.world.removeRigidBody(this.player.body);
     this.player = null;
     this.input.unlock();
@@ -364,14 +1028,79 @@ export class Game {
         p.yaw = this.myBoat.yaw;
         p.anim = Math.abs(this.myBoat.throttle) + Math.abs(this.myBoat.turn) > 0.1 ? "paddle" : "sit";
         p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
+      } else if (this.myRide) {
+        this.myRide.passengerSeatWorld(this.myId, p.pos);
+        p.renderPos.copy(p.pos);
+        p.yaw = this.myRide.yaw;
+        p.anim = "sit";
+        p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
+      }
+      if (this.pendingRide && Date.now() - this.pendingRide.at > 4000) {
+        this.pendingRide = null;
+        this.hud?.toast("Couldn't get in — this world's server may not support riding along yet.");
+      }
+      if (!this.viewExact) {
+        // our chosen look finished downloading: swap the stand-in for it
+        const c = this.charFor(this.myId, this.myLook);
+        if (c.exact) {
+          this.view!.dispose();
+          this.view = new CharacterView(c.asset, loadStyle());
+          this.ctx.scene.add(this.view.root);
+          this.viewExact = true;
+        }
       }
       this.view!.root.position.copy(p.renderPos);
       this.view!.root.rotation.y = p.yaw;
       // swim clips expect the character origin at the water surface
       if (p.mode === "swim") this.view!.root.position.y = waveHeight(p.renderPos.x, p.renderPos.z, t) - 0.05;
-      this.view!.setAnim(p.anim);
+      if (this.emoting && (performance.now() > this.emoting.until || p.speed > 0.6 || !p.grounded || p.mode !== "walk")) this.emoting = null;
+      if (this.emoting) p.anim = this.emoting.anim; // also what other players receive
+      if (this.swinging > 0 && !this.myBoat && !this.myRide) p.anim = "attack";
+      const shownAnim = this.gathering?.anim ?? (this.fishing && !this.myBoat && !this.myRide ? "fish" : p.anim);
+      this.view!.setAnim(shownAnim, p.mode === "walk" && shownAnim === p.anim ? p.speed : undefined);
       this.view!.update(dt);
-      this.cam!.update(dt, input, p.renderPos, this.myBoat ? 1.2 : 1.55);
+      const seated = !!(this.myBoat || this.myRide);
+      // held tools: compass shows the dial; binoculars zoom while right mouse (or left trigger) is held;
+      // the map opens while right mouse is held; the rod casts with left click; a lantern lights the night
+      const held = this.inv?.held ?? null;
+      const rmb = !input.suspended && (input.isDown("Mouse2") || input.pad.lt > 0.5);
+      this.mapView?.show(held === "map" && rmb);
+      if (held === "basket_boat" && !seated && input.pressed("Mouse2")) this.launchBasket(t);
+      if (this.mapView?.visible && input.pressed("Mouse0")) this.mapView.toggleChart();
+      this.mapView?.setPlayer(p.pos, THREE.MathUtils.radToDeg(-this.cam!.yaw) + 180);
+      this.updateFishing(dt, held, t);
+      this.updateCombat(dt, held);
+      this.updateBuilding(held, t);
+      this.wildlife?.update(dt, this.wildPlayers(p, input.suspended), p.pos, this.sky.night, t);
+      this.wildTimer -= dt;
+      if (this.wildlife?.host && this.wildTimer <= 0 && !this.session.net.offline && (this.remotes?.count ?? 0) > 0) {
+        this.wildTimer = 0.25; // share the herd ~4×/s while anyone else is here
+        this.session.net.send({ t: "wild", a: this.wildlife.snapshot(this.wildPlayers(p, input.suspended)) });
+      }
+      this.updateLantern(held);
+      if (this.gathering && performance.now() > this.gathering.until) this.finishGather();
+      this.updateSounds(dt, p);
+      this.npcs?.update(dt, p.pos, this.sky.night);
+      this.quests?.update(p.pos);
+      if (this.gathering) p.anim = this.gathering.anim;
+      else if (this.fishing && !this.myBoat && !this.myRide) p.anim = "fish";
+      this.zoomed = held === "binoculars" && !input.suspended && (input.isDown("Mouse2") || input.pad.lt > 0.5);
+      this.hud!.setHeld(held === "compass", this.zoomed);
+      const baseFov = settings.value.fov;
+      const fovTarget = this.zoomed ? 14 : baseFov;
+      this.fovNow += (fovTarget - this.fovNow) * (1 - Math.exp(-dt * 12));
+      if (Math.abs(this.ctx.camera.fov - this.fovNow) > 0.01) {
+        this.ctx.camera.fov = this.fovNow;
+        this.ctx.camera.updateProjectionMatrix();
+      }
+      this.cam!.sensitivity = 0.0024 * settings.value.sensitivity * (this.fovNow / baseFov); // steadier when zoomed in
+      // binoculars force first person; emotes swing a first-person camera out so you can see yourself
+      this.cam!.mode = this.zoomed ? "first" : this.emoting ? "third" : settings.value.camera;
+      const fp = this.cam!.mode === "first";
+      // first person: our own body would fill the view, and we face wherever we look
+      this.view!.root.visible = !fp;
+      if (fp && !seated && p.mode !== "boat") p.yaw = this.cam!.yaw;
+      this.cam!.update(dt, input, p.renderPos, seated ? 1.2 : 1.55, seated ? 1.08 : p.mode === "swim" ? 1.5 : 1.62, seated ? 0 : p.speed);
       focus.copy(p.renderPos);
 
       // interaction prompt
@@ -379,14 +1108,17 @@ export class Game {
       this.updatePrompt();
       this.hud!.setHeading(THREE.MathUtils.radToDeg(-this.cam!.yaw));
       if (p.pos.y < -70) this.respawn("Lost at sea… washed up at An Vĩnh harbour.");
-      this.remotes!.update(dt, now);
+      this.remotes!.update(dt, now, this.sky.night);
       this.netSend(dt);
       this.updatePlace(dt, p.pos);
+      this.ensureTown(p.pos);
       this.hud!.setDebug(this.debugText(p.pos));
     } else {
       tod = 0.36 + ((Date.now() / 1000) % 600) / 6000;
       this.physics.step(dt, () => {});
       this.previewAngle += dt * 0.04;
+      this.audio.update(dt, { sea: 0.75, wind: 0.35, forest: 0, night: this.sky.night }); // title screen: the sea
+      this.npcs?.update(dt, this.lySon.spawn, this.sky.night, false); // villagers go about their day, no nameplates
       const sp = this.lySon.spawn;
       const c = this.ctx.camera;
       c.position.set(Math.sin(this.previewAngle) * 330, 70, 40 + Math.cos(this.previewAngle) * 330);
@@ -397,7 +1129,12 @@ export class Game {
     const camPos = this.ctx.camera.position;
     this.world.update(camPos, focus);
     this.dressing.update(focus);
+    this.updateWeather(dt, t, camPos);
     this.sky.update(tod, focus, camPos, this.ctx.renderer);
+    this.dressing.setNight(this.sky.night);
+    this.structures?.setNight(this.sky.night);
+    this.lanterns?.setNight(this.sky.night);
+    impostorLight.value = 0.35 + 0.65 * (1 - this.sky.night); // billboards dim with the day
     this.water.update(camPos, t, this.sky.night);
     this.ctx.renderer.render(this.ctx.scene, this.ctx.camera);
     this.labels.render(this.ctx.scene, this.ctx.camera);
@@ -409,6 +1146,21 @@ export class Game {
     const hud = this.hud!;
     if (hud.chatOpen) {
       input.suspended = true;
+      return;
+    }
+    if (this.notice?.visible) {
+      input.suspended = true;
+      return;
+    }
+    for (const panel of [this.craft, this.board, this.market, this.buildPanel])
+      if (panel?.visible) {
+        input.suspended = true;
+        if (input.pressedRaw("Escape")) panel.close();
+        return;
+      }
+    if (this.settingsPanel.visible) {
+      input.suspended = true;
+      if (input.pressedRaw("Escape")) this.settingsPanel.close();
       return;
     }
     if (this.pause!.visible) {
@@ -424,6 +1176,38 @@ export class Game {
       return;
     }
     if (input.pressed("F3")) hud.debugOn = !hud.debugOn;
+    if (input.pressed("KeyV")) settings.set({ camera: settings.value.camera === "first" ? "third" : "first" });
+    if (input.pressed("KeyZ")) this.emote("wave");
+    if (input.pressed("KeyX")) this.emote("dance");
+    if (input.pressed("KeyC")) this.emote("talk");
+    if (input.pressed("KeyF")) this.eat();
+    if (input.pressed("Tab") || input.pressed("KeyI")) {
+      this.bag?.toggle();
+      // the bag needs the mouse (click tools to equip them)
+      if (this.bag?.visible) input.unlock();
+      else input.lock();
+      this.quests?.flag("bag");
+    }
+    // hotbar: number keys, or the mouse wheel in first person (in third person the wheel zooms the camera)
+    for (let i = 0; i < 6; i++)
+      if (input.pressed(`Digit${i + 1}`)) {
+        this.inv?.select(i);
+        this.hotbar?.flashName();
+      }
+    if (input.wheel && this.cam?.mode === "first" && !this.zoomed) {
+      this.inv?.select((this.inv?.selected ?? 0) + Math.sign(input.wheel));
+      this.hotbar?.flashName();
+      input.wheel = 0;
+    }
+    if (this.bag?.visible) {
+      // the bag holds the mouse: Esc just closes it, and losing pointer lock isn't "pause"
+      if (input.pressedRaw("Escape")) {
+        this.bag.toggle(false);
+        input.lock();
+      }
+      this.wasLocked = false;
+      return;
+    }
     // Browsers swallow Esc to release pointer lock; treat losing the lock as "open menu".
     if (input.pressedRaw("Escape") || (!input.locked && document.hasFocus() && this.wasLocked)) {
       this.wasLocked = false;
@@ -434,43 +1218,423 @@ export class Game {
     if (input.locked) this.wasLocked = true;
   }
   private wasLocked = false;
+  settingsPanel!: SettingsPanel;
 
-  private nearestFreeBoat(): Boat | null {
+  private applySettings(s: Settings) {
+    const r = this.ctx.renderer;
+    const dpr = window.devicePixelRatio || 1;
+    const ratio = s.quality === "low" ? 1 : s.quality === "medium" ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
+    if (r.getPixelRatio() !== ratio) {
+      r.setPixelRatio(ratio);
+      r.setSize(window.innerWidth, window.innerHeight);
+    }
+    const sun = this.sky.sun;
+    sun.castShadow = s.quality !== "low";
+    const size = s.quality === "high" ? 2048 : 1024;
+    if (sun.shadow.mapSize.x !== size) {
+      sun.shadow.mapSize.set(size, size);
+      sun.shadow.map?.dispose();
+      sun.shadow.map = null;
+    }
+    // grass carpet density, and how far small/mid detail (flowers, ferns, mushrooms, pebbles) is drawn
+    if (s.quality === "low") this.dressing.setGrassDensity(0.35, 0.55);
+    else if (s.quality === "medium") this.dressing.setGrassDensity(0.65, 0.8);
+    else this.dressing.setGrassDensity(1, 1);
+    if (this.ctx.camera.fov !== s.fov) {
+      this.ctx.camera.fov = s.fov;
+      this.ctx.camera.updateProjectionMatrix();
+    }
+    if (this.cam) {
+      this.cam.sensitivity = 0.0024 * s.sensitivity;
+      this.cam.invertY = s.invertY;
+      this.cam.mode = s.camera;
+      this.ctx.camera.near = s.camera === "first" ? 0.06 : 0.25;
+      this.ctx.camera.updateProjectionMatrix();
+      this.hud?.setCrosshair(s.camera === "first");
+    }
+  }
+
+  /** Closest boat in reach: free ones can be rowed; ones someone else rows can be ridden if there's a seat. */
+  private nearestBoat(): { boat: Boat; ride: boolean } | null {
     const p = this.player!.pos;
     let best: Boat | null = null, bd = 3.4;
     for (const b of this.boats.values()) {
-      if (b.driver && b.driver !== this.myId) continue;
+      if (b.driver && b.driver !== this.myId && b.passengerRoom <= 0) continue;
       const d = Math.hypot(b.group.position.x - p.x, b.group.position.z - p.z);
       if (d < bd && Math.abs(b.group.position.y - p.y) < 2.5) {
         bd = d;
         best = b;
       }
     }
+    return best ? { boat: best, ride: !!best.driver && best.driver !== this.myId } : null;
+  }
+
+  private nearestStation() {
+    const p = this.player!.pos;
+    let best: (typeof this.dressing.stations)[number] | null = null, bd = 2.8;
+    for (const s of this.dressing.stations) {
+      const d = Math.hypot(s.x - p.x, s.z - p.z);
+      if (d < bd && Math.abs(s.y - p.y) < 2) {
+        bd = d;
+        best = s;
+      }
+    }
     return best;
   }
 
-  private interact() {
-    if (this.myBoat) {
-      this.exitBoat();
+  private nearestGatherable() {
+    const p = this.player!;
+    const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
+    return this.dressing.nature.nearestResource(p.pos, 2.2, dir);
+  }
+
+  /** Pay the boatman and cross the strait (a fade to black and back). */
+  private takeFerry(st: StationSpot) {
+    const d = st.dest!;
+    if (this.myBoat || this.myRide) return this.hud?.toast("Step off your boat first.");
+    if (this.ferrying) return;
+    if (!this.inv!.remove("coin", FERRY_FARE)) return this.hud?.toast(`The boatman wants 🪙 ${FERRY_FARE} for the crossing.`);
+    this.ferrying = true;
+    const fade = document.createElement("div");
+    fade.className = "fade";
+    fade.innerHTML = `<div>The boatman rows you across to ${d.name}…</div>`;
+    document.getElementById("ui")!.appendChild(fade);
+    this.audio.splash();
+    requestAnimationFrame(() => fade.classList.add("on"));
+    window.setTimeout(() => {
+      this.player?.teleport(d.x, d.y + 0.3, d.z);
+      if (this.cam) this.cam.yaw = d.yaw;
+      this.world.prime(new THREE.Vector3(d.x, 0, d.z));
+    }, 900);
+    window.setTimeout(() => {
+      fade.classList.remove("on");
+      this.ferrying = false;
+      window.setTimeout(() => fade.remove(), 900);
+    }, 2400);
+  }
+
+  private openStation(kind: (typeof this.dressing.stations)[number]["kind"]) {
+    if (kind === "ferry") {
+      const st = this.nearestStation();
+      if (st?.kind === "ferry") this.takeFerry(st);
       return;
     }
-    const b = this.nearestFreeBoat();
-    if (b) {
-      this.pendingBoard = b.id;
-      this.session!.net.send({ t: "board", id: b.id });
+    this.input.unlock();
+    this.input.suspended = true;
+    if (kind === "quests") {
+      this.quests?.flag("board");
+      this.board?.open(() => this.resume());
+    } else if (kind === "market") {
+      this.market!.market = this.nearestStation()?.market ?? "anvinh";
+      this.market?.open(() => this.resume());
+    }
+    else this.craft?.open(kind, () => this.resume());
+  }
+
+  private startGather(res: Resource) {
+    const ready = this.regrow.get(res.id) ?? 0;
+    if (Date.now() < ready) {
+      this.hud?.toast("Nothing left here yet. It grows back in a minute or so.");
+      return;
+    }
+    const g = GATHER[res.kind];
+    if (g.needs && this.inv?.held !== g.needs) {
+      this.hud?.toast(`You need to hold a ${ITEMS[g.needs].name.toLowerCase()} to ${g.verb}. Smith one, or buy one at a market.`);
+      return;
+    }
+    this.gathering = { res, until: performance.now() + (g.anim === "chop" ? 900 : 600), anim: g.anim };
+    if (g.anim === "chop") {
+      this.audio.chop();
+      window.setTimeout(() => this.gathering && this.audio.chop(), 450);
+    } else this.audio.rustle();
+  }
+
+  private finishGather() {
+    const g = this.gathering!;
+    this.gathering = null;
+    const p = this.player!.pos;
+    if (Math.hypot(g.res.x - p.x, g.res.z - p.z) > 3.6) return; // walked away
+    this.regrow.set(g.res.id, Date.now() + REGROW_MS);
+    const got: string[] = [];
+    for (const [id, n] of GATHER[g.res.kind].give()) {
+      const added = this.inv!.add(id, n);
+      if (added > 0) got.push(`${ITEMS[id].icon} +${added} ${ITEMS[id].name}`);
+      else this.hud?.toast(`Your ${ITEMS[id].name.toLowerCase()} pouch is full.`);
+    }
+    if (got.length) this.hud?.toast(got.join("   "));
+    else if (g.res.kind === "oyster") this.hud?.toast("Only empty shells this time…");
+  }
+
+  /** Fishing rod: left click casts toward where you're looking if there's deep enough water; click on the bite. */
+  private updateFishing(dt: number, held: ItemId | null, t: number) {
+    const input = this.input;
+    const p = this.player!;
+    const click = input.pressed("Mouse0") || input.padPressed.b;
+    const rod = held === "fishing_rod" || held === "bamboo_rod";
+    const better = held === "bamboo_rod" ? 1 : 0;
+    if (!rod || (this.myBoat && this.myBoat.speed > 2.2)) {
+      if (this.fishing) this.endFishing(null);
+      return;
+    }
+    const now = performance.now();
+    if (!this.fishing) {
+      if (!click) return;
+      const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
+      const at = p.pos.clone().addScaledVector(dir, this.myBoat || this.myRide ? 6 : 7);
+      const depth = waveHeight(at.x, at.z, t) - this.world.heightAt(at.x, at.z);
+      if (depth < 0.8) {
+        this.hud?.toast("Cast toward deeper water: from the dock, the rocks, or your boat.");
+        return;
+      }
+      // fish bite better in the rain
+      this.fishing = { state: "waiting", until: now + (2500 + Math.random() * 5000) * (better ? 0.55 : 1) * (this.wx.rain > 0.5 ? 0.7 : 1), at, offshore: Math.max(0, -this.world.coastAt(at.x, at.z)) };
+      this.audio.splash();
+      if (!this.bobber) {
+        this.bobber = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), new THREE.MeshStandardMaterial({ color: 0xe8412e, roughness: 0.4 }));
+        const band = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.092, 0.05, 12), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+        this.bobber.add(band);
+      }
+      this.ctx.scene.add(this.bobber);
+      return;
+    }
+    const f = this.fishing;
+    const bob = f.state === "bite" ? -0.12 + Math.sin(now * 0.04) * 0.05 : Math.sin(now * 0.004) * 0.03;
+    this.bobber!.position.set(f.at.x, waveHeight(f.at.x, f.at.z, t) + 0.02 + bob, f.at.z);
+    if (f.state === "waiting") {
+      if (click) return this.endFishing("You reel in an empty hook.");
+      if (now > f.until) {
+        f.state = "bite";
+        f.until = now + 1150;
+        this.audio.bite();
+        this.hud?.setPrompt("Something's biting! Click!");
+      }
+    } else {
+      if (click) {
+        // farther from shore = bigger catches
+        const r = Math.random(), far = Math.min(1, f.offshore / 90 + 0.25 * better);
+        // inland water (rivers, lakes, lagoons behind the coast) has its own fish
+        const fresh = MainlandNature.inMainland(f.at.x, f.at.z) && f.at.x < coastX(f.at.z) - 25;
+        const id: ItemId = fresh ? (r < 0.55 + 0.1 * better ? "snakehead" : "catfish") : r < 0.05 + 0.12 * far ? "tuna" : r < 0.25 + 0.2 * far ? "squid" : "fish";
+        const added = this.inv!.add(id, 1);
+        this.audio.splash(true);
+        return this.endFishing(added ? `${ITEMS[id].icon} Caught a ${ITEMS[id].name.toLowerCase()}!` : "Your fish basket is full.");
+      }
+      if (now > f.until) return this.endFishing("It got away…");
+    }
+    void dt;
+  }
+
+  private endFishing(msg: string | null) {
+    this.fishing = null;
+    this.bobber?.removeFromParent();
+    this.hud?.setPrompt(null);
+    if (msg) this.hud?.toast(msg);
+  }
+
+  /** An animal hit you: lose health, get shoved back, and wake up at the harbour if it's too much. */
+  private hurt(dmg: number, from: THREE.Vector3) {
+    const p = this.player;
+    if (!p || !this.session) return;
+    this.hp -= dmg;
+    this.lastHurt = performance.now();
+    this.hud?.hurtFlash();
+    this.audio.chop();
+    const push = new THREE.Vector3(p.pos.x - from.x, 0, p.pos.z - from.z).setLength(1.1);
+    if (p.mode === "walk") p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
+    if (this.hp <= 0) {
+      this.hp = 100;
+      const lost = Math.min(10, this.inv?.count("coin") ?? 0);
+      if (lost) this.inv?.remove("coin", lost);
+      this.respawn(`You come to on the An Vĩnh beach…${lost ? ` (dropped 🪙 ${lost})` : ""}`);
+    }
+    this.hud?.setHealth(this.hp, 100);
+  }
+
+  /** Eat `id` (or, with none given, the best food you have). */
+  private eat(id?: ItemId) {
+    const inv = this.inv!;
+    if (!id) {
+      const best = (Object.keys(FOOD) as ItemId[]).filter((k) => inv.count(k) > 0).sort((a, b) => FOOD[b]!.heal - FOOD[a]!.heal);
+      // at full health only cooked food is worth it (for the well-fed bonus)
+      id = this.hp >= 100 ? best.find((k) => FOOD[k]!.fed) : best[0];
+      if (!id) return this.hud?.toast(this.hp >= 100 ? "You're not hungry." : "You have nothing to eat. Fish, pick berries, or cook at a hearth.");
+    }
+    const f = FOOD[id];
+    if (!f || !inv.remove(id, 1)) return;
+    this.hp = Math.min(100, this.hp + f.heal);
+    this.hud?.setHealth(this.hp, 100);
+    if (f.fed) this.fedUntil = performance.now() + f.fed * 1000;
+    this.audio.rustle();
+    this.hud?.toast(`${ITEMS[id].icon} Ate ${ITEMS[id].name.toLowerCase()} · ❤ +${f.heal}${f.fed ? " · well fed for a while" : ""}`);
+  }
+
+  private loot(items: [ItemId, number][], what: string) {
+    const got = items.map(([id, n]) => (this.inv?.add(id, n) ? `${ITEMS[id].icon} +${n}` : "")).filter(Boolean);
+    this.hud?.toast(`You beat the ${what}! ${got.join(" ")}`);
+  }
+
+  /** Everyone the animals can see: you first, then other players (from their last state). */
+  private wildPlayers(p: PlayerController, menu: boolean) {
+    const me = { id: this.myId, pos: p.pos, swimming: p.mode === "swim", exposed: !this.myBoat && !this.myRide && !menu };
+    return [me, ...(this.remotes?.wildPlayers() ?? [])];
+  }
+
+  /** Spear / sword: left click strikes whatever's in front of you. */
+  private updateCombat(dt: number, held: ItemId | null) {
+    const input = this.input;
+    this.swingCd -= dt;
+    this.swinging = Math.max(0, this.swinging - dt);
+    // health comes back after a few quiet seconds (sooner and faster when well fed)
+    const fed = performance.now() < this.fedUntil;
+    if (this.hp < 100 && performance.now() - this.lastHurt > (fed ? 2500 : 5000)) {
+      this.hp = Math.min(100, this.hp + (fed ? 12 : 6) * dt);
+      this.hud?.setHealth(this.hp, 100);
+    }
+    const weapon = held === "spear" ? { range: 2.8, dmg: 30, cd: 0.8 } : held === "sword" ? { range: 2.2, dmg: 40, cd: 0.55 } : null;
+    if (!weapon || this.swingCd > 0 || !(input.pressed("Mouse0") || input.padPressed.b)) return;
+    this.swingCd = weapon.cd;
+    this.swinging = 0.45;
+    const p = this.player!;
+    const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
+    const hit = this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId);
+    if (hit) this.audio.chop();
+    else this.audio.rustle();
+  }
+
+  /** Play an emote (others see it through the normal state updates); moving cancels it. */
+  private emote(anim: "wave" | "dance" | "talk") {
+    if (this.myBoat || this.myRide || this.player?.mode !== "walk") return;
+    this.emoting = { anim, until: performance.now() + (anim === "wave" ? 2200 : 60_000) };
+  }
+
+  /** Ambient mix from where you are; footsteps by surface; oar strokes while rowing. */
+  private updateSounds(dt: number, p: PlayerController) {
+    const x = p.pos.x, z = p.pos.z;
+    const coast = this.world.coastAt(x, z);
+    const h = this.world.heightAt(x, z);
+    const onWater = p.mode !== "walk" || coast < 0;
+    const forest = this.world.biomeAt(x, z) === BIOME.FOREST ? 1 : sampleField(this.world.data, this.world.data.forest, x, z);
+    this.audio.update(dt, {
+      sea: onWater ? 1 : 1 - THREE.MathUtils.smoothstep(coast, 0, 50),
+      wind: THREE.MathUtils.clamp((h - 6) / 18, 0, 1) + (onWater ? 0.4 : 0),
+      forest: THREE.MathUtils.clamp(forest * 1.4, 0, 1),
+      night: this.sky.night,
+    });
+    if (p.mode === "walk" && p.grounded && p.speed > 0.5) {
+      this.stepDist += p.speed * dt;
+      const stride = p.speed > 5.6 ? 1.0 : 0.8;
+      if (this.stepDist > stride) {
+        this.stepDist = 0;
+        const b = this.world.biomeAt(x, z);
+        const surface: Surface = p.pos.y > h + 0.4 ? "wood" : b === BIOME.PATH || this.world.coastAt(x, z) > 0 && Math.hypot(x + 22, z - 34) < 8 ? "stone" : b === BIOME.SAND ? "sand" : "grass";
+        this.audio.footstep(surface, p.speed > 5.6 ? 1.3 : 1);
+      }
+    }
+    if (this.myBoat && Math.abs(this.myBoat.throttle) + Math.abs(this.myBoat.turn) > 0.1) {
+      this.oarTimer -= dt;
+      if (this.oarTimer <= 0) {
+        this.oarTimer = this.input.isDown("ShiftLeft") ? 0.8 : 1.1;
+        this.audio.oar();
+      }
+    } else this.oarTimer = 0.2;
+  }
+
+  /** A held lantern is a warm point light at hand height, strong at night and faint by day. */
+  private updateLantern(held: ItemId | null) {
+    if (held === "lantern") {
+      if (!this.lantern) {
+        this.lantern = new THREE.PointLight(0xffb259, 0, 22, 1.6);
+        this.ctx.scene.add(this.lantern);
+      }
+      const p = this.player!.renderPos;
+      const fwd = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
+      this.lantern.position.set(p.x + fwd.x * 0.5, p.y + 1.25, p.z + fwd.z * 0.5);
+      this.lantern.intensity = 1.5 + 26 * this.sky.night;
+    } else if (this.lantern) {
+      this.lantern.removeFromParent();
+      this.lantern.dispose();
+      this.lantern = null;
+    }
+  }
+
+  private interact() {
+    const trap = this.nearestOwnTrap();
+    if (trap && this.inv?.held !== "hammer") return this.emptyTrap(trap);
+    if (this.myRide) return this.leaveRide();
+    if (this.myBoat) return this.exitBoat();
+    if (this.inv?.held === "hammer") {
+      const own = this.nearestOwnStructure();
+      if (own) {
+        // take it down: half the materials come back
+        const back: string[] = [];
+        for (const [id, n] of Object.entries(BP[own.kind].cost) as [ItemId, number][]) {
+          const r = Math.floor(n / 2);
+          if (r > 0 && this.inv.add(id, r)) back.push(`${ITEMS[id].icon} +${r}`);
+        }
+        this.session!.net.send({ t: "demolish", id: own.id });
+        this.hud?.toast(`Took down the ${BP[own.kind].name.toLowerCase()}. ${back.join(" ")}`);
+        return;
+      }
+    }
+    const st = this.nearestStation();
+    if (st) return this.openStation(st.kind);
+    const npc = this.npcs?.nearest(this.player!.pos);
+    if (npc) return this.hud?.toast(this.npcs!.greet(npc, this.player!.pos));
+    const home = this.nearestOwnHome();
+    if (home) return this.goToBed(home);
+    const n = this.nearestBoat();
+    if (!n) {
+      const res = this.nearestGatherable();
+      if (res && !this.gathering) this.startGather(res);
+      return;
+    }
+    if (n.ride) {
+      this.pendingRide = { id: n.boat.id, at: Date.now() };
+      this.session!.net.send({ t: "ride", id: n.boat.id });
+    } else {
+      this.pendingBoard = n.boat.id;
+      this.session!.net.send({ t: "board", id: n.boat.id });
     }
   }
 
   private updatePrompt() {
-    if (this.myBoat) {
-      this.hud!.setPrompt(null);
+    if (this.fishing || this.placing) return; // fishing / building own the prompt
+    const trap = this.inv?.held !== "hammer" ? this.nearestOwnTrap() : null;
+    if (trap) {
+      const n = this.trapCatch(trap).n;
+      return this.hud!.setPrompt(n ? `E — empty your fish trap (${n} waiting)` : "Your fish trap is empty · check back later");
+    }
+    if (this.inv?.held !== "hammer" && !this.myBoat && !this.myRide) {
+      const home = this.nearestOwnHome();
+      if (home) return this.hud!.setPrompt(this.nightNow() ? "E — go to bed (sleep through the night)" : "E — make this your home (wake up here)");
+    }
+    if (this.inv?.held === "hammer" && !this.myBoat && !this.myRide) {
+      const own = this.nearestOwnStructure();
+      if (own) return this.hud!.setPrompt(`E — take down your ${BP[own.kind].name.toLowerCase()} (half back) · right click — blueprints`);
+    }
+    if (this.myBoat || this.myRide) {
+      this.hud!.setPrompt(this.inv?.held === "fishing_rod" || this.inv?.held === "bamboo_rod" ? "Click to cast" : null);
       return;
     }
-    const b = this.nearestFreeBoat();
-    if (b) {
-      const whose = b.owner === this.myId ? "your" : "a";
-      this.hud!.setPrompt(`E — board ${whose} rowboat`);
-    } else this.hud!.setPrompt(null);
+    const st = this.nearestStation();
+    const npc = st ? null : this.npcs?.nearest(this.player!.pos);
+    if (npc) return this.hud!.setPrompt(`E — talk to ${npc.name}`);
+    if (st)
+      return this.hud!.setPrompt(
+        st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? "E — trade at the market" : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
+      );
+    const n = this.nearestBoat();
+    if (!n) {
+      const res = this.gathering ? null : this.nearestGatherable();
+      const need = res && GATHER[res.kind].needs;
+      if (res)
+        this.hud!.setPrompt(
+          Date.now() < (this.regrow.get(res.id) ?? 0) ? "Picked clean · grows back soon" : need && this.inv?.held !== need ? `Hold a ${ITEMS[need].name.toLowerCase()} to ${GATHER[res.kind].verb}` : `E — ${GATHER[res.kind].verb}`,
+        );
+      else this.hud!.setPrompt(this.inv?.held === "fishing_rod" || this.inv?.held === "bamboo_rod" ? "Click to cast toward deep water" : null);
+    }
+    else if (n.ride) this.hud!.setPrompt(`E — ride along with ${this.remotes?.nameOf(n.boat.driver!) ?? "them"}`);
+    else this.hud!.setPrompt(`E — board ${n.boat.owner === this.myId ? "your" : "a"} ${n.boat.spec.label}`);
   }
 
   private netSend(dt: number) {
@@ -481,8 +1645,9 @@ export class Game {
     if (this.sendTimer > 0) return;
     this.sendTimer = 0.1;
     const f = (n: number) => Math.round(n * 100) / 100;
-    const boatId = this.myBoat?.id ?? null;
-    const msg = { t: "state" as const, p: [f(p.pos.x), f(p.pos.y), f(p.pos.z)] as [number, number, number], r: f(p.yaw), a: p.anim, boatId };
+    const boatId = this.myBoat?.id ?? this.myRide?.id ?? null;
+    const held = this.inv?.held;
+    const msg = { t: "state" as const, p: [f(p.pos.x), f(p.pos.y), f(p.pos.z)] as [number, number, number], r: f(p.yaw), a: p.anim, boatId, ...(held ? { h: held } : {}) };
     const key = JSON.stringify(msg);
     if (key !== this.lastSent || this.heartbeat <= 0) {
       s.net.send(msg);

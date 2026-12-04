@@ -27,7 +27,10 @@ export interface BoatSpec {
   reverse: number;
   turnTorque: number;
   boostMul: number;
-  seat: [number, number, number]; // local rider feet position
+  seat: [number, number, number]; // local rower feet position
+  passengerSeats: [number, number, number][]; // local feet positions for riders
+  /** Depth-only lid over the open hull (local ellipse), so the sea surface isn't drawn inside the boat. */
+  waterMask?: { y: number; rx: number; rz: number };
   build(): THREE.Object3D;
 }
 
@@ -38,6 +41,7 @@ export class Boat {
   readonly id: string;
   readonly owner: string;
   driver: string | null;
+  passengers: string[] = [];
   readonly group = new THREE.Group();
   readonly body: RAPIER.RigidBody;
   mode: BoatMode = "idle";
@@ -60,8 +64,20 @@ export class Boat {
     this.id = state.id;
     this.owner = state.owner;
     this.driver = state.driver;
+    this.passengers = state.passengers ?? [];
     this.group.add(spec.build());
-    this.group.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
+    if (spec.waterMask) {
+      // invisible lid: written to depth after the boat and its riders (renderOrder), before the transparent water,
+      // so water fragments inside the hull fail the depth test
+      const { y, rx, rz } = spec.waterMask;
+      const lid = new THREE.Mesh(new THREE.CircleGeometry(1, 28), new THREE.MeshBasicMaterial({ colorWrite: false }));
+      lid.rotation.x = -Math.PI / 2;
+      lid.scale.set(rx, rz, 1);
+      lid.position.y = y;
+      lid.renderOrder = 10;
+      this.group.add(lid);
+    }
+    this.group.traverse((o) => ((o as THREE.Mesh).isMesh && o.renderOrder !== 10 ? ((o as THREE.Mesh).castShadow = true) : 0)); // not the water lid
     const [x, y, z] = state.p;
     const q = state.q;
     this.body = physics.world.createRigidBody(
@@ -103,6 +119,7 @@ export class Boat {
   /** Network update for a boat someone else drives (or a resting transform). */
   applyNetwork(state: BoatState, now: number) {
     this.driver = state.driver;
+    this.passengers = state.passengers ?? [];
     if (this.mode === "remote") this.snaps.push(now, state.p, state.q);
     else if (this.mode === "idle") this.setRest(state.p, state.q);
   }
@@ -213,9 +230,20 @@ export class Boat {
     this.group.quaternion.slerpQuaternions(this.prevQ, this.curQ, alpha);
   }
 
-  /** World-space feet position for the rider (render-interpolated). */
+  /** World-space feet position for the rower (render-interpolated). */
   seatWorld(out = new THREE.Vector3()) {
     return out.set(...this.spec.seat).applyQuaternion(this.group.quaternion).add(this.group.position);
+  }
+
+  /** World-space feet position for passenger `pid` (their index in the passenger list picks the seat). */
+  passengerSeatWorld(pid: string, out = new THREE.Vector3()) {
+    const seats = this.spec.passengerSeats;
+    const i = Math.max(0, this.passengers.indexOf(pid)) % Math.max(1, seats.length);
+    return out.set(...(seats[i] ?? this.spec.seat)).applyQuaternion(this.group.quaternion).add(this.group.position);
+  }
+
+  get passengerRoom() {
+    return this.spec.passengerSeats.length - this.passengers.length;
   }
 
   get yaw() {

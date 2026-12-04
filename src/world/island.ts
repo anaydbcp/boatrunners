@@ -3,6 +3,7 @@
 // south shore, and the small islet Đảo Bé to the north-west.
 // Units: metres. x = east, z = south (north is -z). Sea level y = 0.
 import { lerp, makeNoise, smoothstep } from "./noise";
+import { LAKES, RIVERS, TOWN, VILLAGES } from "./mainland";
 
 export type V2 = [number, number];
 
@@ -38,8 +39,40 @@ export const PLACES = {
   be: { x: -286, z: -262 },
   beHarbour: { x: -270, z: -214 },
   hangCau: { x: 182, z: -128 }, // NE cliffs / sea arch
-  fields: { x: 40, z: 40 },
+  fields: { x: 44, z: 20 }, // terraced fields between the two roads (kept clear of both)
 };
+
+/** Outlying islands, each with its own landscape and resource (see Nature.ts / shared/items.ts). */
+export interface Isle {
+  name: string;
+  sub: string;
+  kind: "bamboo" | "basalt" | "atoll";
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  rot: number;
+}
+export const ISLES: Isle[] = [
+  { name: "Hòn Tre", sub: "Rừng tre · bamboo island", kind: "bamboo", x: 330, z: 330, rx: 115, rz: 80, rot: 0.5 },
+  { name: "Hòn Đen", sub: "Đá bazan · black basalt, pearl beds", kind: "basalt", x: -390, z: 290, rx: 70, rz: 55, rot: -0.3 },
+  { name: "Bãi San Hô", sub: "Đảo san hô · coral atoll", kind: "atoll", x: 380, z: -360, rx: 85, rz: 60, rot: 0.9 },
+];
+
+/** Signed distance (m, + inside) to a wobbly rotated ellipse; `norm` is the elliptical radius (1 = coast). */
+function isleDist(x: number, z: number, s: Isle): { d: number; norm: number } {
+  const dx = x - s.x, dz = z - s.z;
+  const c = Math.cos(s.rot), sn = Math.sin(s.rot);
+  const u = dx * c + dz * sn, v = -dx * sn + dz * c;
+  const a = Math.atan2(v / s.rz, u / s.rx);
+  const norm = Math.hypot(u / s.rx, v / s.rz);
+  const wob = 1 + 0.12 * Math.sin(a * 3 + s.x * 0.01) + 0.07 * Math.sin(a * 5 - s.z * 0.01);
+  return { d: (wob - norm) * Math.min(s.rx, s.rz), norm: norm / wob };
+}
+export function isleAt(x: number, z: number): Isle | null {
+  for (const s of ISLES) if (isleDist(x, z, s).norm < 1.5) return s;
+  return null;
+}
 
 /** Named areas for the location banner. Larger radius = lower priority. */
 export const NAMED_AREAS: { name: string; sub: string; x: number; z: number; r: number }[] = [
@@ -49,7 +82,17 @@ export const NAMED_AREAS: { name: string; sub: string; x: number; z: number; r: 
   { name: "Giếng Tiền", sub: "Miệng núi lửa · crater", x: -132, z: -22, r: 48 },
   { name: "Hang Câu", sub: "Vách đá · sea cliffs", x: 182, z: -122, r: 45 },
   { name: "Đảo Bé", sub: "An Bình · islet", x: -286, z: -262, r: 90 },
+  ...ISLES.map((s) => ({ name: s.name, sub: s.sub, x: s.x, z: s.z, r: Math.max(s.rx, s.rz) + 20 })),
   { name: "Lý Sơn", sub: "Đảo · island", x: 0, z: 0, r: 270 },
+  // the mainland
+  { name: TOWN.name, sub: "Thị xã · market town", x: TOWN.x, z: TOWN.z, r: 170 },
+  { name: "Núi Ấn", sub: "Núi · the seal mountain", x: -1780, z: -700, r: 150 },
+  ...VILLAGES.map((v) => ({ name: v.name, sub: v.sub, x: v.x, z: v.z, r: v.r + 25 })),
+  ...LAKES.map((l) => ({ name: l.name, sub: l.sub, x: l.x, z: l.z, r: Math.max(l.rx, l.rz) })),
+  ...RIVERS.slice(0, 4).flatMap((rv) => rv.pts.slice(0, -1).map(([x, z]) => ({ name: rv.name, sub: rv.name.startsWith("Suối") ? "Suối · stream" : "Sông · river", x, z, r: 75 }))),
+  { name: "Cửa Đại", sub: "Cửa sông · Trà Khúc river mouth", x: -1040, z: -100, r: 110 },
+  { name: "Trường Sơn", sub: "Dãy núi · the long mountains", x: -3700, z: 0, r: 900 },
+  { name: "Đất liền", sub: "Quảng Ngãi · the mainland", x: -2900, z: 0, r: 1950 },
 ];
 
 function polyDist(x: number, z: number, poly: V2[]): number {
@@ -68,7 +111,7 @@ function polyDist(x: number, z: number, poly: V2[]): number {
   return (inside ? 1 : -1) * Math.sqrt(d);
 }
 
-export const BIOME = { SEA: 0, SAND: 1, GRASS: 2, FOREST: 3, ROCK: 4, PATH: 5, FIELD: 6, CRATER: 7 } as const;
+export const BIOME = { SEA: 0, SAND: 1, GRASS: 2, FOREST: 3, ROCK: 4, PATH: 5, FIELD: 6, CRATER: 7, BAMBOO: 8 } as const;
 
 export interface IslandData {
   n: number; // samples per edge
@@ -112,7 +155,9 @@ export function buildIsland(seed = 1553): IslandData {
   for (let j = 0; j < cn; j++)
     for (let i = 0; i < cn; i++) {
       const x = min + i * cs, z = min + j * cs;
-      coarse[j * cn + i] = Math.max(polyDist(x, z, MAIN), polyDist(x, z, BE));
+      let c = Math.max(polyDist(x, z, MAIN), polyDist(x, z, BE));
+      for (const s of ISLES) c = Math.max(c, isleDist(x, z, s).d);
+      coarse[j * cn + i] = c;
     }
   const coastAt = (x: number, z: number) => {
     const fx = (x - min) / cs, fz = (z - min) / cs;
@@ -144,6 +189,13 @@ export function buildIsland(seed = 1553): IslandData {
         const t = -d;
         h = -0.5 - Math.min(t * 0.1, 10) - Math.max(0, t - 120) * 0.06;
         h = Math.max(h, -30) + fbm(x * 0.02, z * 0.02, 2) * 0.8;
+      } else if (isleAt(x, z)) {
+        const s = isleAt(x, z)!;
+        const n1 = fbm(x * 0.02 + s.x, z * 0.02, 3) * 0.5 + 0.5;
+        if (s.kind === "bamboo") h = -0.5 + smoothstep(0, 14, d) * 2.4 + smoothstep(8, 55, d) * (5 + 9 * n1);
+        else if (s.kind === "basalt") h = -0.5 + smoothstep(0, 5, d) * (8 + 7 * n1) + smoothstep(8, 40, d) * 9 * n1;
+        else h = -0.5 + smoothstep(0, 22, d) * 2.0 + smoothstep(20, 50, d) * 1.2 * n1; // low coral cay
+        h += fbm(x * 0.09, z * 0.09, 2) * 0.2 * smoothstep(4, 20, d);
       } else {
         // cliffs: north shore (z << 0), the NE hook and the west tip; beaches on the south
         const north = smoothstep(-30, -85, z + fbm(x * 0.01, 3.1, 2) * 25);
@@ -186,11 +238,19 @@ export function buildIsland(seed = 1553): IslandData {
       const slope = Math.hypot(hx, hz) / (2 * step);
       const x = min + i * step, z = min + j * step;
       let b: number = BIOME.GRASS;
+      const isle = d > -2 ? isleAt(x, z) : null;
+      if (isle && h >= -0.2) {
+        if (isle.kind === "bamboo") b = slope > 1.15 ? BIOME.ROCK : d < 12 && h < 2.2 ? BIOME.SAND : BIOME.BAMBOO;
+        else if (isle.kind === "basalt") b = slope > 0.7 ? BIOME.ROCK : d < 7 && h < 2 ? BIOME.SAND : BIOME.GRASS;
+        else b = d > 34 ? BIOME.GRASS : BIOME.SAND;
+        biome[k] = b;
+        continue;
+      }
       if (h < -0.2) b = BIOME.SEA;
       else if (slope > 1.15) b = BIOME.ROCK;
       else if (d < 14 && h < 2.2) b = BIOME.SAND;
       else if (roadDist(x, z) < 2.2) b = BIOME.PATH;
-      else if (Math.hypot(x - PLACES.fields.x, z - PLACES.fields.z) < 34) b = BIOME.FIELD;
+      else if (Math.abs(x - PLACES.fields.x) < 21 && Math.abs(z - PLACES.fields.z) < 15) b = BIOME.FIELD; // fenced 36x24 plot + margin
       else if (Math.hypot(x - PLACES.thoiLoi.x, z - PLACES.thoiLoi.z) < PLACES.thoiLoi.bowl * 0.8) b = BIOME.CRATER;
       else if (forest[k] > 0.5) b = BIOME.FOREST;
       biome[k] = b;

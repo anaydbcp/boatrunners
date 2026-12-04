@@ -1,7 +1,7 @@
 import "./ui/style.css";
 import { Game } from "./game/Game";
 import { MainMenu } from "./ui/MainMenu";
-import { loadIdentity } from "./net/identity";
+import { loadIdentity, loadLook } from "./net/identity";
 import { LocalNet, WsNet, type Net } from "./net/NetClient";
 import type { WorldSummary } from "../shared/protocol";
 
@@ -15,20 +15,28 @@ const me = loadIdentity();
 const game = new Game(app);
 
 let menu: MainMenu;
+let ready: Promise<void>;
 
 async function play(world: WorldSummary | null) {
   menu.hide();
-  loading.classList.remove("hidden");
+  loading.classList.remove("hidden", "behind");
+  loadingMsg.textContent = world ? `Sailing to ${world.name}…` : "Starting solo test world…";
+  try {
+    await ready; // the island may still be building if Play was pressed right away
+  } catch {
+    return;
+  }
   loadingMsg.textContent = world ? `Sailing to ${world.name}…` : "Starting solo test world…";
   const net: Net = world ? new WsNet(world.id, me) : new LocalNet(me);
   try {
-    const welcome = await net.connect();
+    const [welcome] = await Promise.all([net.connect(), game.loadLook(loadLook(me.id))]);
     loading.classList.add("hidden");
     game.enterPlay({
       net,
       welcome,
       summary: world,
       onLeave: () => menu.show(),
+      onRetry: () => void play(world),
     });
   } catch (e) {
     loading.classList.add("hidden");
@@ -38,12 +46,22 @@ async function play(world: WorldSummary | null) {
 }
 
 async function boot() {
-  await game.init((m) => (loadingMsg.textContent = m));
-  loading.classList.add("hidden");
+  // The title screen shows immediately; the island builds behind it (name, look and worlds are usable meanwhile).
+  loading.classList.add("behind");
+  ready = game.init((m) => {
+    loadingMsg.textContent = m;
+    menu?.setStatus(m);
+  });
   menu = new MainMenu(ui, me, {
     onPlay: (w) => void play(w),
     onOffline: () => void play(null),
+    loadLook: (look) => ready.then(() => game.loadLook(look)),
+    onSettings: () => void ready.then(() => game.settingsPanel.open()),
   });
+  await ready;
+  if (loading.classList.contains("behind")) loading.classList.add("hidden");
+  menu.setStatus(null);
+  console.info(`[boot] island ready in ${Math.round(performance.now())} ms`);
   let auto: string | null = null;
   try {
     auto = sessionStorage.getItem("br_autojoin");

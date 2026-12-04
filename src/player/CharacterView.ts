@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { AnimState } from "../../shared/protocol";
+import { DYE_COLORS, HAIR_COLORS, SKIN_TONES, type AnimState, type LookStyle } from "../../shared/protocol";
 import type { CharacterAsset } from "../assets/Assets";
 
 /** Animated Quaternius villager. AnimState names map to clip keys from characters.json. */
@@ -8,11 +8,13 @@ export class CharacterView {
   private mixer: THREE.AnimationMixer | null = null;
   private actions: Record<string, THREE.AnimationAction> = {};
   private current: string | null = null;
+  private landTimer = 0;
   anim: AnimState = "idle";
 
-  constructor(charAsset: CharacterAsset | null) {
+  constructor(charAsset: CharacterAsset | null, style?: LookStyle) {
     if (charAsset) {
       const c = charAsset.create();
+      if (style && style.some((n) => n > 0)) CharacterView.applyStyle(c.root, style);
       this.root.add(c.root);
       this.mixer = c.mixer;
       this.actions = c.actions;
@@ -26,40 +28,100 @@ export class CharacterView {
     }
   }
 
+  /** Tint this character's hair / outfit / skin (materials are cloned so other characters are unaffected). */
+  private static applyStyle(root: THREE.Object3D, [hair, dye, skin]: LookStyle) {
+    const clones = new Map<THREE.Material, THREE.Material>();
+    const tint = (m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial => {
+      const n = m.name;
+      let col: string | null = null;
+      if (/^MI_Hair/.test(n) && hair > 0) col = HAIR_COLORS[hair];
+      else if (/^MI_(Peasant|Ranger)/.test(n) && dye > 0) col = DYE_COLORS[dye];
+      else if (/^MI_(Superhero|Regular)/.test(n) && skin > 0) col = SKIN_TONES[skin];
+      if (!col) return m;
+      let c = clones.get(m) as THREE.MeshStandardMaterial | undefined;
+      if (!c) {
+        c = m.clone();
+        c.color.set(col);
+        clones.set(m, c);
+      }
+      return c;
+    };
+    root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => tint(m as THREE.MeshStandardMaterial)) : tint(mesh.material as THREE.MeshStandardMaterial);
+    });
+  }
+
   private static FALLBACK: Record<string, string[]> = {
     idle: ["idle"],
     // the game's walk speed (4.2 m/s) is a jog; Shift-sprint uses the sprint clip
     walk: ["run", "walk"],
     run: ["sprint", "run", "walk"],
+    stroll: ["walk", "run"],
+    land: ["land", "idle"],
     jump: ["jump", "fall", "idle"],
     fall: ["fall", "jump", "idle"],
     swim: ["swim", "swim_idle", "walk"],
     swim_idle: ["swim_idle", "swim", "idle"],
     sit: ["sit", "row", "idle"],
     paddle: ["row", "sit", "idle"],
+    chop: ["chop", "interact", "idle"],
+    gather: ["pickup", "interact", "idle"],
+    fish: ["fish", "idle"],
+    wave: ["wave", "idle"],
+    dance: ["dance", "idle"],
+    talk: ["talk", "idle"],
+    attack: ["punch", "chop", "idle"],
   };
 
-  private play(name: string) {
+  private play(name: string, fade = 0.2) {
     const key = (CharacterView.FALLBACK[name] ?? [name]).find((k) => this.actions[k]);
     if (!key || key === this.current) return;
     const next = this.actions[key];
     const prev = this.current ? this.actions[this.current] : null;
     next.reset();
-    if (key === "jump") {
+    next.timeScale = 1;
+    if (key === "jump" || key === "land" || key === "wave") {
       next.setLoop(THREE.LoopOnce, 1);
       next.clampWhenFinished = true;
     }
-    next.setEffectiveWeight(1).fadeIn(0.2).play();
-    prev?.fadeOut(0.2);
+    // keep the foot cycle in step when blending between walk / jog / sprint
+    const loco = ["walk", "run", "sprint"];
+    if (prev && loco.includes(key) && this.current && loco.includes(this.current))
+      next.time = (prev.time / prev.getClip().duration) * next.getClip().duration;
+    next.setEffectiveWeight(1).fadeIn(fade).play();
+    prev?.fadeOut(fade);
     this.current = key;
   }
 
-  setAnim(a: AnimState) {
+  /**
+   * Drive the character from a gameplay state + horizontal ground speed (m/s). Locomotion picks walk / jog / sprint
+   * by speed and scales playback so the feet don't skate; landing from a fall plays a short recovery.
+   */
+  setAnim(a: AnimState, speed?: number) {
+    const prev = this.anim;
     this.anim = a;
-    this.play(a);
+    if ((prev === "fall" || prev === "jump") && (a === "idle" || a === "walk") && (speed ?? 0) < 3 && this.actions.land) {
+      this.landTimer = 0.32;
+      this.play("land", 0.08);
+      return;
+    }
+    if (this.landTimer > 0 && (a === "idle" || a === "walk") && (speed ?? 0) < 3) return;
+    this.landTimer = 0;
+    if (speed !== undefined && (a === "walk" || a === "run")) {
+      // clip reference speeds (m/s) for the Universal Animation Library walk / jog / sprint loops
+      const [clip, ref, lo, hi] = speed < 2.4 ? ["stroll", 1.5, 0.6, 1.5] : speed < 5.6 ? ["walk", 3.9, 0.75, 1.35] : ["run", 6.6, 0.85, 1.3];
+      this.play(clip as string, 0.25);
+      const act = this.current ? this.actions[this.current] : null;
+      if (act) act.timeScale = THREE.MathUtils.clamp(speed / (ref as number), lo as number, hi as number);
+      return;
+    }
+    this.play(a, a === "jump" ? 0.1 : 0.2);
   }
 
   update(dt: number) {
+    if (this.landTimer > 0) this.landTimer -= dt;
     this.mixer?.update(dt);
   }
 

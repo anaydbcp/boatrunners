@@ -29,6 +29,9 @@ export class PlayerController {
   vy = 0;
   grounded = false;
   speed = 0;
+  /** seconds since last on the ground (to ignore tiny hops over steps and slope changes) */
+  private airTime = 0;
+  private jumped = false;
   anim: AnimState = "idle";
 
   constructor(
@@ -87,7 +90,10 @@ export class PlayerController {
       dz = wz * spd * dt;
       if (this.grounded) {
         this.vy = Math.max(this.vy, -2);
-        if (input.pressed("Space") || input.padPressed.a) this.vy = JUMP_V;
+        if (input.pressed("Space") || input.padPressed.a) {
+          this.vy = JUMP_V;
+          this.jumped = true;
+        }
       }
       this.vy += GRAVITY * dt;
       dy = this.vy * dt;
@@ -128,13 +134,15 @@ export class PlayerController {
     this.speed = (Math.hypot(mv.x, mv.z) / dt) || 0;
 
 
-    // animation state
+    // animation state (brief air time from stepping off a kerb or a bump keeps the ground pose)
+    this.airTime = this.grounded ? 0 : this.airTime + dt;
+    if (this.grounded && this.vy <= 0) this.jumped = false;
+    const airborne = this.mode === "walk" && !this.grounded && (this.jumped || this.airTime > 0.18);
     if (this.mode === "swim") this.anim = this.speed > 0.4 ? "swim" : "swim_idle";
-    else if (!this.grounded) this.anim = this.vy > 0 ? "jump" : "fall";
-    else if (this.speed > 5) this.anim = "run";
+    else if (airborne) this.anim = this.vy > 0 && this.jumped ? "jump" : "fall";
+    else if (this.speed > 5.6) this.anim = "run";
     else if (this.speed > 0.4) this.anim = "walk";
     else this.anim = "idle";
-    if (!this.grounded && this.mode === "walk" && this.vy < 0 && this.vy > -4) this.anim = "idle";
   }
 
   interpolate(alpha: number) {

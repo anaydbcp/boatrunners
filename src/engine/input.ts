@@ -42,9 +42,16 @@ export class Input {
       },
       { passive: false },
     );
-    canvas.addEventListener("mousedown", () => {
+    canvas.addEventListener("mousedown", (e) => {
       if (!this.locked && !this.suspended) this.lock();
+      else if (this.locked) {
+        const code = `Mouse${e.button}`;
+        if (!this.down.has(code)) this.pressedNow.add(code);
+        this.down.add(code);
+      }
     });
+    window.addEventListener("mouseup", (e) => this.down.delete(`Mouse${e.button}`));
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   }
 
   lock() {

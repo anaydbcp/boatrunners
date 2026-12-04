@@ -1,0 +1,215 @@
+// Client-side villagers: each village has residents who walk between the square, doorsteps, stalls, workstations
+// and (in An Vĩnh) the dock by day, stop to chat with each other, and go home at night. Press E to hear what they
+// have to say. They're decorative and identical for everyone only in spirit (not networked).
+import * as THREE from "three";
+import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
+import { LOOKS, type LookId, type LookStyle } from "../../shared/protocol";
+import { HARBOUR } from "../../shared/harbour";
+import type { CharacterAsset } from "../assets/Assets";
+import { CharacterView } from "../player/CharacterView";
+import type { Dressing } from "../world/Dressing";
+import type { Terrain } from "../world/Terrain";
+import { mulberry32 } from "../world/noise";
+
+const NAMES = ["Bà Lan", "Ông Tư", "Chị Hoa", "Anh Minh", "Cô Thảo", "Chú Bảy", "Bé Na", "Anh Tuấn", "Chị Mai", "Ông Sáu", "Cô Hằng", "Anh Phúc"];
+const SETTLERS = ["Cô Ngọc", "Anh Hải", "Chị Thu", "Ông Đức", "Bà Hương", "Anh Khoa", "Chị Linh", "Chú Nam"];
+const LINES = [
+  "Chào! The squid boats go out before dawn. The deeper the water, the better the catch.",
+  "The guild posts new contracts on the board every day. Good coin in them.",
+  "Need iron? The dark volcanic rock along the north cliffs has ore in it.",
+  "Hang Câu's sea cliffs are a sight at sunset. Row around the north-east point.",
+  "Lost your way? A map from the cartography table will help. Paper and a little berry ink.",
+  "The fishmonger at the cart buys mackerel, squid, and tuna if you're lucky.",
+  "Our garlic fields are the pride of Lý Sơn. Mind the fences!",
+  "At night, carry a lantern. The smith can make you one.",
+  "Đảo Bé is just across the strait to the north-west. A calm row on a good day.",
+  "Climb Thới Lới and you can see the whole island.",
+];
+
+interface Npc {
+  name: string;
+  village: number;
+  /** settlers (player-built homes) wander their own yard instead of a village */
+  ownSpots?: THREE.Vector3[];
+  homeId?: string;
+  home: THREE.Vector3;
+  pos: THREE.Vector3;
+  yaw: number;
+  target: THREE.Vector3 | null;
+  wait: number;
+  talk: boolean;
+  view: CharacterView;
+  label: CSS2DObject;
+  rnd: () => number;
+  away: boolean; // indoors for the night
+}
+
+export class Npcs {
+  private list: Npc[] = [];
+  private spots: THREE.Vector3[][] = [];
+  private tmp = new THREE.Vector3();
+
+  constructor(
+    private scene: THREE.Scene,
+    private terrain: Terrain,
+    private dressing: Dressing,
+    private loadLook: (l: LookId) => Promise<CharacterAsset | null>,
+  ) {}
+
+  async spawn() {
+    const d = this.dressing;
+    const counts = [7, 3, 2];
+    const rnd = mulberry32(4242);
+    // places worth walking to, per village
+    this.spots = d.squares.map((sq, v) => {
+      const s: THREE.Vector3[] = [];
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        s.push(new THREE.Vector3(sq.x + Math.cos(a) * 4.5, 0, sq.z + Math.sin(a) * 4.5));
+      }
+      for (const door of d.doors.filter((x) => x.village === v)) s.push(new THREE.Vector3(door.x, 0, door.z));
+      if (v === 0) {
+        for (const st of d.stations) s.push(new THREE.Vector3(st.x + 1.6, 0, st.z + 1.2));
+        s.push(new THREE.Vector3(HARBOUR.x + 2.6, 0, HARBOUR.z0 - 3)); // dock head on the beach
+      }
+      return s;
+    });
+    let n = 0;
+    for (let v = 0; v < d.squares.length; v++) {
+      const homes = d.doors.filter((x) => x.village === v);
+      for (let i = 0; i < counts[v] && homes.length; i++) {
+        const look = LOOKS[Math.floor(rnd() * LOOKS.length)];
+        const style: LookStyle = [Math.floor(rnd() * 7), Math.floor(rnd() * 7), Math.floor(rnd() * 5)];
+        const asset = await this.loadLook(look);
+        const home = homes[i % homes.length];
+        const view = new CharacterView(asset, style);
+        const el = document.createElement("div");
+        el.className = "nameplate npc";
+        const name = NAMES[n++ % NAMES.length];
+        el.textContent = name;
+        const label = new CSS2DObject(el);
+        label.position.set(0, 2.15, 0);
+        view.root.add(label);
+        this.scene.add(view.root);
+        const start = this.spots[v][Math.floor(rnd() * this.spots[v].length)].clone();
+        const r = mulberry32(n * 977);
+        this.list.push({ name, village: v, home: new THREE.Vector3(home.x, 0, home.z), pos: start, yaw: r() * 6, target: null, wait: r() * 4, talk: false, view, label, rnd: r, away: false });
+      }
+    }
+  }
+
+  /** A settler moves into a player-built home (`door` = doorstep) and pootles around it. */
+  async addResident(homeId: string, door: THREE.Vector3) {
+    if (this.list.some((n) => n.homeId === homeId)) return;
+    const seed = [...homeId].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);
+    const rnd = mulberry32(seed);
+    const look = LOOKS[Math.floor(rnd() * LOOKS.length)];
+    const asset = await this.loadLook(look);
+    const view = new CharacterView(asset, [Math.floor(rnd() * 7), Math.floor(rnd() * 7), Math.floor(rnd() * 5)]);
+    const el = document.createElement("div");
+    el.className = "nameplate npc";
+    const name = SETTLERS[Math.abs(seed) % SETTLERS.length];
+    el.textContent = name;
+    const label = new CSS2DObject(el);
+    label.position.set(0, 2.15, 0);
+    view.root.add(label);
+    this.scene.add(view.root);
+    const ownSpots = [door.clone(), ...[0, 1, 2, 3].map((i) => new THREE.Vector3(door.x + Math.cos(i * 1.7) * 5, 0, door.z + Math.sin(i * 1.7) * 5))];
+    this.list.push({ name, village: 0, ownSpots, homeId, home: door.clone(), pos: door.clone(), yaw: 0, target: null, wait: 2, talk: false, view, label, rnd, away: false });
+  }
+
+  removeResident(homeId: string) {
+    const i = this.list.findIndex((n) => n.homeId === homeId);
+    if (i < 0) return;
+    const n = this.list[i];
+    n.label.element.remove();
+    n.view.dispose();
+    this.list.splice(i, 1);
+  }
+
+  /** Nearest villager you could talk to. */
+  nearest(p: THREE.Vector3, maxD = 2.6): Npc | null {
+    let best: Npc | null = null, bd = maxD;
+    for (const n of this.list) {
+      if (n.away) continue;
+      const d = Math.hypot(n.pos.x - p.x, n.pos.z - p.z);
+      if (d < bd) {
+        bd = d;
+        best = n;
+      }
+    }
+    return best;
+  }
+
+  /** Face the player and say something useful. */
+  greet(n: Npc, p: THREE.Vector3): string {
+    n.target = null;
+    n.wait = 4;
+    n.yaw = Math.atan2(-(p.x - n.pos.x), -(p.z - n.pos.z));
+    return `${n.name}: “${LINES[Math.floor(n.rnd() * LINES.length)]}”`;
+  }
+
+  update(dt: number, player: THREE.Vector3, night: number, labels = true) {
+    for (const n of this.list) {
+      const far = Math.hypot(n.pos.x - player.x, n.pos.z - player.z) > 160;
+      n.view.root.visible = !far && !n.away;
+      n.label.element.style.display = labels && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 14 ? "" : "none";
+      if (far) continue;
+      const goHome = night > 0.6;
+      if (n.away) {
+        if (!goHome) n.away = false;
+        continue;
+      }
+      let anim: "idle" | "walk" | "talk" = "idle";
+      let speed = 0;
+      if (n.target) {
+        const dx = n.target.x - n.pos.x, dz = n.target.z - n.pos.z;
+        const d = Math.hypot(dx, dz);
+        // politely stop for the player
+        const blocked = Math.hypot(player.x - n.pos.x, player.z - n.pos.z) < 1.1;
+        if (d < 0.4) {
+          n.target = null;
+          if (goHome && n.pos.distanceTo(this.tmp.set(n.home.x, n.pos.y, n.home.z)) < 1) n.away = true;
+          n.wait = 3 + n.rnd() * 8;
+        } else if (!blocked) {
+          speed = 1.25;
+          const step = Math.min(d, speed * dt);
+          n.pos.x += (dx / d) * step;
+          n.pos.z += (dz / d) * step;
+          const want = Math.atan2(-dx, -dz);
+          let dy = want - n.yaw;
+          dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+          n.yaw += dy * Math.min(1, dt * 6);
+          anim = "walk";
+        }
+      } else {
+        n.wait -= dt;
+        // chat with a neighbour if one is close
+        n.talk = this.list.some((o) => o !== n && !o.away && !o.target && Math.hypot(o.pos.x - n.pos.x, o.pos.z - n.pos.z) < 2.6);
+        anim = n.talk ? "talk" : "idle";
+        if (n.wait <= 0) {
+          if (goHome) n.target = n.home.clone();
+          else {
+            const s = n.ownSpots ?? this.spots[n.village];
+            n.target = s[Math.floor(n.rnd() * s.length)].clone();
+            n.target.x += (n.rnd() - 0.5) * 1.5;
+            n.target.z += (n.rnd() - 0.5) * 1.5;
+          }
+        }
+      }
+      n.pos.y = this.terrain.heightAt(n.pos.x, n.pos.z);
+      n.view.root.position.copy(n.pos);
+      n.view.root.rotation.y = n.yaw;
+      n.view.setAnim(anim, anim === "walk" ? speed : undefined);
+      n.view.update(dt);
+    }
+  }
+
+  dispose() {
+    for (const n of this.list) {
+      n.label.element.remove();
+      n.view.dispose();
+    }
+    this.list = [];
+  }
+}

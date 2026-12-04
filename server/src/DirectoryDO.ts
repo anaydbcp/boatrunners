@@ -48,6 +48,12 @@ export class DirectoryDO extends DurableObject<Env> {
     this.sql.exec("DELETE FROM player_worlds WHERE player_id = ? AND world_id = ?", playerId, worldId);
   }
 
+  /** Forget a deleted world: its invite code and everyone's membership entries. */
+  deleteWorld(worldId: string, invite: string): void {
+    this.sql.exec("DELETE FROM invites WHERE code = ? AND world_id = ?", invite, worldId);
+    this.sql.exec("DELETE FROM player_worlds WHERE world_id = ?", worldId);
+  }
+
   listWorlds(playerId: string): string[] {
     return this.sql
       .exec<{ world_id: string }>("SELECT world_id FROM player_worlds WHERE player_id = ? LIMIT 100", playerId)

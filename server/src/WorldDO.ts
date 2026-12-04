@@ -8,8 +8,15 @@
 //    survive hibernation without a storage write.
 import { DurableObject } from "cloudflare:workers";
 import {
+  MIN_CLIENT_PROTOCOL,
   PROTOCOL_VERSION,
+  isNightAt,
+  morningClock,
   type AnimState,
+  asStyle,
+  isLook,
+  type LookId,
+  type LookStyle,
   type BoatState,
   type OnlinePlayer,
   type PlayerIdentity,
@@ -21,7 +28,9 @@ import {
   type WorldInfo,
   type WorldSummary,
 } from "../../shared/protocol";
-import { MAX_PLAYERS_PER_WORLD, STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
+import { BOAT_PASSENGERS, MAX_PLAYERS_PER_WORLD, STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
+import { STARTER_INV, isItem, sanitizeInv } from "../../shared/items";
+import { MAX_STRUCTURES, isBlueprint, type Structure } from "../../shared/buildings";
 import type { Env } from "./index";
 import {
   asAnim,
@@ -55,7 +64,7 @@ type MemberRow = {
   idx: number;
 };
 
-type Meta = { id: string; name: string; seed: number; createdAt: number; ownerId: string; invite: string };
+type Meta = { id: string; name: string; seed: number; createdAt: number; ownerId: string; invite: string; clock: number };
 
 type PlayerSt = { p: Vec3; r: number; a: AnimState; boatId: string | null };
 
@@ -65,6 +74,10 @@ interface Attachment {
   role: Role;
   st: PlayerSt;
   bt: { id: string; p: Vec3; q: Quat } | null; // latest transform of the boat this socket drives
+  look?: LookId;
+  style?: LookStyle;
+  ride?: string | null; // boat this socket's player is riding in as a passenger
+  inv?: Record<string, number>;
   gone?: boolean;
 }
 
@@ -90,6 +103,10 @@ export class WorldDO extends DurableObject<Env> {
   private boats = new Map<string, BoatState>();
   private boatPersistAt = new Map<string, number>();
   private runtime = new Map<string, Runtime>();
+  private lastHost: string | null = null;
+  /** players in bed right now (sleep vote) */
+  private sleepers = new Set<string>();
+  private structures = new Map<string, Structure>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -108,7 +125,15 @@ export class WorldDO extends DurableObject<Env> {
       );
       CREATE TABLE IF NOT EXISTS saves (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS boats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, owner TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS structures (id TEXT PRIMARY KEY, json TEXT NOT NULL);
     `);
+    for (const row of this.sql.exec<{ id: string; json: string }>("SELECT * FROM structures")) {
+      try {
+        this.structures.set(row.id, JSON.parse(row.json) as Structure);
+      } catch {
+        /* skip corrupt row */
+      }
+    }
 
     // Load boats, then overlay live transforms kept in socket attachments (we may be waking from hibernation).
     for (const row of this.sql.exec<{ id: string; kind: string; owner: string; json: string }>("SELECT * FROM boats")) {
@@ -121,6 +146,11 @@ export class WorldDO extends DurableObject<Env> {
     }
     for (const ws of this.liveSockets()) {
       const a = this.att(ws)!;
+      if (a.ride) {
+        // passengers aren't persisted to SQL; rebuild them from live sockets after hibernation
+        const b = this.boats.get(a.ride);
+        if (b && b.driver !== a.pid) (b.passengers ??= []).includes(a.pid) || b.passengers.push(a.pid);
+      }
       if (a.bt) {
         const b = this.boats.get(a.bt.id);
         if (b && b.driver === a.pid) {
@@ -213,6 +243,71 @@ export class WorldDO extends DurableObject<Env> {
     return { ok: true, world: this.summary(player.id) };
   }
 
+  /** A member leaves for good (they can come back with the invite code; their save is kept). */
+  async leave(player: PlayerIdentity): Promise<{ ok: true } | Fail> {
+    const auth = await this.auth(player.id, player.secret);
+    if (!auth.ok) return auth;
+    if (auth.member.role === "owner") return fail(400, "the owner can't leave; delete the world instead");
+    this.kickAll(player.id, "left");
+    this.sql.exec("DELETE FROM members WHERE id = ?", player.id);
+    for (const b of this.boats.values()) if (b.owner === player.id && !b.driver) this.boats.delete(b.id);
+    this.sql.exec("DELETE FROM boats WHERE owner = ?", player.id);
+    this.broadcastMembers();
+    return { ok: true };
+  }
+
+  /** Owner deletes the world: everyone is disconnected and all of its storage is wiped. Returns the invite to free. */
+  async destroy(player: PlayerIdentity): Promise<{ ok: true; invite: string } | Fail> {
+    const auth = await this.auth(player.id, player.secret);
+    if (!auth.ok) return auth;
+    if (auth.member.role !== "owner") return fail(403, "only the owner can delete the world");
+    const invite = this.meta()!.invite;
+    for (const ws of this.liveSockets()) {
+      this.send(ws, { t: "kicked", reason: "deleted" });
+      try {
+        ws.close(4003, "deleted");
+      } catch {
+        /* already closed */
+      }
+    }
+    await this.ctx.storage.deleteAll();
+    this.metaCache = null;
+    this.boats.clear();
+    return { ok: true, invite };
+  }
+
+  /** Wildlife host: the online member who joined the world earliest. */
+  private host(): string | null {
+    let best: string | null = null, bi = Infinity;
+    for (const pid of this.onlineIds()) {
+      const m = this.member(pid);
+      if (m && m.idx < bi) {
+        bi = m.idx;
+        best = pid;
+      }
+    }
+    return best;
+  }
+
+  private announceHost() {
+    const h = this.host();
+    if (h === this.lastHost) return;
+    this.lastHost = h;
+    this.broadcast({ t: "host", id: h });
+  }
+
+  private kickAll(pid: string, reason: string) {
+    for (const ws of this.socketsFor(pid)) {
+      this.send(ws, { t: "kicked", reason });
+      this.handleGone(ws);
+      try {
+        ws.close(4003, reason);
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+
   // -------------------------------------------------------------------------
   // WebSocket upgrade: GET /worlds/:id/ws?pid=..&secret=..&name=..
   // -------------------------------------------------------------------------
@@ -223,11 +318,26 @@ export class WorldDO extends DurableObject<Env> {
     if (!meta) return new Response("world not found", { status: 404 });
     const url = new URL(req.url);
     const pid = url.searchParams.get("pid");
-    const secret = url.searchParams.get("secret");
+    // The secret travels in the WebSocket subprotocol header ("boatrunners", "s.<secret>") so it never appears in
+    // URLs or request logs; older clients still put it in the query string.
+    const protos = (req.headers.get("Sec-WebSocket-Protocol") ?? "").split(",").map((s) => s.trim());
+    const fromHeader = protos.find((p) => p.startsWith("s."))?.slice(2) ?? null;
+    const secret = fromHeader ?? url.searchParams.get("secret");
+    const wsHeaders = fromHeader ? { "Sec-WebSocket-Protocol": "boatrunners" } : undefined;
     if (!isValidId(pid) || !isValidSecret(secret)) return new Response("invalid identity", { status: 400 });
     const auth = await this.auth(pid, secret);
     if (!auth.ok) return new Response(auth.error, { status: auth.status });
     const member = auth.member;
+
+    // Too-old client: accept just long enough to say why (an HTTP error on upgrade reaches the browser as a bare 1006).
+    const cv = Number(url.searchParams.get("v") ?? 1);
+    if (!Number.isFinite(cv) || cv < MIN_CLIENT_PROTOCOL) {
+      const [oc, os] = [new WebSocketPair()].map((p) => [p[0], p[1]])[0];
+      os.accept();
+      os.send(JSON.stringify({ t: "kicked", reason: "outdated" } satisfies ServerMsg));
+      os.close(4003, "outdated client");
+      return new Response(null, { status: 101, webSocket: oc, headers: wsHeaders });
+    }
 
     let name = member.name;
     const newName = sanitizeText(url.searchParams.get("name"), 20);
@@ -266,12 +376,22 @@ export class WorldDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server, [pid]);
-    const att: Attachment = { pid, name, role: member.role as Role, st, bt: carried?.bt ?? null };
+    const lookParam = url.searchParams.get("look");
+    const att: Attachment = {
+      pid,
+      name,
+      role: member.role as Role,
+      st,
+      bt: carried?.bt ?? null,
+      look: isLook(lookParam) ? lookParam : undefined,
+      style: asStyle(url.searchParams.get("style")) ?? undefined,
+      inv: carried?.inv ?? (dbSave ? (sanitizeInv(dbSave.inv) ?? {}) : { ...STARTER_INV }),
+    };
     this.setAtt(server, att);
     this.runtime.set(pid, { win: 0, count: 0, lastSave: Date.now() });
     this.sql.exec("UPDATE members SET last_seen = ? WHERE id = ?", Date.now(), pid);
 
-    const world: WorldInfo = { id: meta.id, name: meta.name, seed: meta.seed, spawn: [...WORLD_SPAWN] as Vec3, createdAt: meta.createdAt };
+    const world: WorldInfo = { id: meta.id, name: meta.name, seed: meta.seed, spawn: [...WORLD_SPAWN] as Vec3, createdAt: meta.clock };
     const online: OnlinePlayer[] = [];
     for (const ws of this.liveSockets()) {
       const a = this.att(ws)!;
@@ -287,12 +407,16 @@ export class WorldDO extends DurableObject<Env> {
       online,
       boats: [...this.boats.values()],
       serverTime: Date.now(),
+      inv: att.inv,
+      host: this.host(),
+      structures: [...this.structures.values()],
     });
 
     if (!wasOnline) this.broadcast({ t: "join", player: this.onlinePlayer(att) }, pid);
+    this.announceHost();
     if (!wasOnline || nameChanged) this.broadcastMembers();
 
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, { status: 101, webSocket: client, headers: wsHeaders });
   }
 
   // -------------------------------------------------------------------------
@@ -331,7 +455,8 @@ export class WorldDO extends DurableObject<Env> {
         if (!p || r === null || !anim || boatId === undefined) return;
         a.st = { p, r, a: anim, boatId };
         this.setAtt(ws, a);
-        this.broadcast({ t: "state", id: a.pid, p, r, a: anim, boatId }, a.pid);
+        const h = isItem(msg.h) ? msg.h : undefined;
+        this.broadcast({ t: "state", id: a.pid, p, r, a: anim, boatId, ...(h ? { h } : {}) }, a.pid);
         if (now - rt.lastSave >= SAVE_INTERVAL_MS) {
           rt.lastSave = now;
           this.persistSave(a);
@@ -360,6 +485,9 @@ export class WorldDO extends DurableObject<Env> {
         if (b.driver === a.pid) return this.send(ws, { t: "boat", boat: b });
         if (b.driver && this.isOnline(b.driver)) return this.send(ws, { t: "error", message: "boat already has a driver" });
         this.releaseBoatsOf(a.pid); // can only drive one boat at a time
+        this.releaseRidesOf(a.pid, b.id); // a passenger can move to the oars of their own boat
+        if (b.passengers?.includes(a.pid)) b.passengers = b.passengers.filter((x) => x !== a.pid);
+        a.ride = null;
         b.driver = a.pid;
         this.persistBoat(b);
         a.bt = { id: b.id, p: b.p, q: b.q };
@@ -380,6 +508,137 @@ export class WorldDO extends DurableObject<Env> {
         this.persistBoat(b);
         a.bt = null;
         this.setAtt(ws, a);
+        this.broadcast({ t: "boat", boat: b });
+        return;
+      }
+
+      case "ride": {
+        const b = typeof msg.id === "string" ? this.boats.get(msg.id) : undefined;
+        if (!b) return this.send(ws, { t: "error", message: "no such boat" });
+        const riders = (b.passengers ?? []).filter((x) => x !== a.pid && this.isOnline(x));
+        if (b.passengers?.includes(a.pid)) return this.send(ws, { t: "boat", boat: b });
+        if (b.driver === a.pid) return this.send(ws, { t: "error", message: "you're rowing this boat" });
+        if (riders.length >= (BOAT_PASSENGERS[b.kind] ?? 1)) return this.send(ws, { t: "error", message: "no room in that boat" });
+        this.releaseBoatsOf(a.pid);
+        this.releaseRidesOf(a.pid);
+        b.passengers = [...riders, a.pid];
+        a.ride = b.id;
+        this.setAtt(ws, a);
+        this.broadcast({ t: "boat", boat: b });
+        return;
+      }
+
+      case "unride": {
+        const b = typeof msg.id === "string" ? this.boats.get(msg.id) : undefined;
+        if (!b) return;
+        if (!b.passengers?.includes(a.pid)) return this.send(ws, { t: "boat", boat: b }); // resync
+        b.passengers = b.passengers.filter((x) => x !== a.pid);
+        a.ride = null;
+        this.setAtt(ws, a);
+        this.broadcast({ t: "boat", boat: b });
+        return;
+      }
+
+      case "inv": {
+        const inv = sanitizeInv(msg.inv);
+        if (!inv) return;
+        a.inv = inv;
+        this.setAtt(ws, a);
+        if (now - rt.lastSave >= 2000) {
+          rt.lastSave = now;
+          this.persistSave(a);
+        }
+        return;
+      }
+
+      // ---- shared wildlife: the host client simulates, the server just routes
+      case "wild": {
+        if (a.pid !== this.host() || !Array.isArray(msg.a) || msg.a.length > 64) return;
+        const rows = (msg.a as unknown[]).filter((r): r is number[] => Array.isArray(r) && r.length <= 8 && r.every((n) => typeof n === "number" && Number.isFinite(n)));
+        this.broadcast({ t: "wild", a: rows }, a.pid);
+        return;
+      }
+      case "hit": {
+        const id = msg.id, dmg = msg.dmg;
+        if (!Number.isInteger(id) || typeof dmg !== "number" || !(dmg > 0 && dmg <= 100)) return;
+        const host = this.host();
+        if (!host || host === a.pid) return;
+        for (const hs of this.socketsFor(host)) this.send(hs, { t: "hit", from: a.pid, id: id as number, dmg });
+        return;
+      }
+      case "hurt": {
+        if (a.pid !== this.host() || typeof msg.to !== "string" || typeof msg.dmg !== "number" || !(msg.dmg > 0 && msg.dmg <= 50)) return;
+        const x = Number(msg.x), z = Number(msg.z);
+        if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+        for (const ts of this.socketsFor(msg.to)) this.send(ts, { t: "hurt", dmg: msg.dmg, x, z });
+        return;
+      }
+      case "wkill": {
+        if (a.pid !== this.host() || !Number.isInteger(msg.id) || typeof msg.by !== "string" || msg.by.length > 64) return;
+        this.broadcast({ t: "wkill", id: msg.id as number, by: msg.by });
+        return;
+      }
+
+      // ---- citybuilding: clients pay materials and check placement; the server keeps the shared record
+      case "build": {
+        const x = Number(msg.x), z = Number(msg.z), yaw = Number(msg.yaw);
+        if (!isBlueprint(msg.kind) || ![x, z, yaw].every((n) => Number.isFinite(n) && Math.abs(n) < 2000)) return;
+        if (this.structures.size >= MAX_STRUCTURES) return this.send(ws, { t: "error", message: "this world can't hold any more buildings" });
+        const s: Structure = { id: randomId("s_"), kind: msg.kind, x: round2(x), z: round2(z), yaw: round2(yaw), owner: a.pid };
+        this.structures.set(s.id, s);
+        this.sql.exec("INSERT INTO structures (id, json) VALUES (?, ?)", s.id, JSON.stringify(s));
+        this.broadcast({ t: "built", s });
+        return;
+      }
+      case "demolish": {
+        const s = typeof msg.id === "string" ? this.structures.get(msg.id) : undefined;
+        if (!s) return;
+        const owner = this.member(a.pid)?.role === "owner";
+        if (s.owner !== a.pid && !owner) return this.send(ws, { t: "error", message: "that isn't yours to take down" });
+        this.structures.delete(s.id);
+        this.sql.exec("DELETE FROM structures WHERE id = ?", s.id);
+        this.broadcast({ t: "demolished", id: s.id });
+        return;
+      }
+
+      case "sleep": {
+        if (msg.on === true) this.sleepers.add(a.pid);
+        else this.sleepers.delete(a.pid);
+        this.checkSleep(now);
+        return;
+      }
+
+      case "launch": {
+        // one basket boat each: launching again moves it (unless someone is in it)
+        const [lx, lz, lyaw] = [msg.x, msg.z, msg.yaw];
+        if (typeof lx !== "number" || typeof lz !== "number" || typeof lyaw !== "number" || ![lx, lz, lyaw].every(Number.isFinite) || Math.abs(lx) > 6000 || Math.abs(lz) > 6000) return;
+        const q: Quat = [0, round2(Math.sin(lyaw / 2)), 0, round2(Math.cos(lyaw / 2))];
+        let b = [...this.boats.values()].find((x) => x.owner === a.pid && x.kind === "thung_chai");
+        if (b && (b.driver || (b.passengers?.length ?? 0) > 0)) return this.send(ws, { t: "error", message: "someone is in your basket boat" });
+        if (!b) {
+          b = { id: randomId("b_"), kind: "thung_chai", owner: a.pid, p: [0, 0, 0], q, driver: null };
+          this.boats.set(b.id, b);
+          this.sql.exec("INSERT INTO boats (id, kind, owner, json) VALUES (?, ?, ?, ?)", b.id, b.kind, b.owner, JSON.stringify(b));
+        }
+        b.p = [round2(lx), 0.3, round2(lz)];
+        b.q = q;
+        this.persistBoat(b);
+        this.broadcast({ t: "boat", boat: b });
+        return;
+      }
+
+      case "recall": {
+        const b = [...this.boats.values()].find((x) => x.owner === a.pid && x.kind === "rowboat");
+        if (!b) return this.send(ws, { t: "error", message: "you don't have a boat yet" });
+        if (b.driver && b.driver !== a.pid && this.isOnline(b.driver)) return this.send(ws, { t: "error", message: "someone is rowing your boat right now" });
+        const member = this.member(a.pid);
+        b.p = this.slotFor(member?.idx ?? 0);
+        b.q = [...IDENTITY_Q] as Quat;
+        b.driver = null;
+        b.passengers = [];
+        if (a.bt?.id === b.id) a.bt = null;
+        this.setAtt(ws, a);
+        this.persistBoat(b);
         this.broadcast({ t: "boat", boat: b });
         return;
       }
@@ -425,11 +684,32 @@ export class WorldDO extends DurableObject<Env> {
     if (this.socketsFor(a.pid).length > 0) return; // replaced by a newer session; still online
 
     this.releaseBoatsOf(a.pid);
+    this.releaseRidesOf(a.pid);
+    if (this.sleepers.delete(a.pid)) this.checkSleep(Date.now());
     this.persistSave(a);
     this.runtime.delete(a.pid);
     this.sql.exec("UPDATE members SET last_seen = ? WHERE id = ?", Date.now(), a.pid);
     this.broadcast({ t: "leave", id: a.pid });
+    this.announceHost();
     this.broadcastMembers();
+  }
+
+  /** Everyone online in bed at night: jump the clock to morning. Otherwise tell everyone how many are asleep. */
+  private checkSleep(now: number): void {
+    const meta = this.meta();
+    if (!meta) return;
+    const online = this.onlineIds();
+    for (const p of [...this.sleepers]) if (!online.has(p)) this.sleepers.delete(p);
+    const n = this.sleepers.size;
+    if (n > 0 && n >= online.size && isNightAt(now, meta.clock)) {
+      const clock = morningClock(now, meta.clock);
+      this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('clock', ?)", String(clock));
+      this.metaCache = { ...meta, clock };
+      this.sleepers.clear();
+      this.broadcast({ t: "time", createdAt: clock });
+      return;
+    }
+    this.broadcast({ t: "sleepers", n, of: online.size });
   }
 
   /** Clears the driver on every boat `pid` drives, persisting and broadcasting each. */
@@ -442,17 +722,29 @@ export class WorldDO extends DurableObject<Env> {
     }
   }
 
-  private ensureStarterBoat(pid: string, idx: number): void {
-    for (const b of this.boats.values()) if (b.owner === pid) return;
+  /** Removes `pid` from every boat's passenger list (except `keep`), broadcasting each change. */
+  private releaseRidesOf(pid: string, keep?: string): void {
+    for (const b of this.boats.values()) {
+      if (b.id === keep || !b.passengers?.includes(pid)) continue;
+      b.passengers = b.passengers.filter((x) => x !== pid);
+      this.broadcast({ t: "boat", boat: b });
+    }
+  }
+
+  /** Mooring for member #idx: slot idx % n at the dock, pushed out on a ring for later members. */
+  private slotFor(idx: number): Vec3 {
     const n = STARTER_BOAT_SLOTS.length;
     const slot = STARTER_BOAT_SLOTS[idx % n];
     const ring = Math.floor(idx / n);
-    let p: Vec3 = [slot[0], slot[1], slot[2]];
-    if (ring > 0) {
-      const ang = idx * 2.399963; // golden angle, deterministic per member index
-      const rad = 2.5 * ring;
-      p = [round2(slot[0] + Math.cos(ang) * rad), slot[1], round2(slot[2] + Math.sin(ang) * rad)];
-    }
+    if (ring === 0) return [slot[0], slot[1], slot[2]];
+    const ang = idx * 2.399963; // golden angle, deterministic per member index
+    const rad = 2.5 * ring;
+    return [round2(slot[0] + Math.cos(ang) * rad), slot[1], round2(slot[2] + Math.sin(ang) * rad)];
+  }
+
+  private ensureStarterBoat(pid: string, idx: number): void {
+    for (const b of this.boats.values()) if (b.owner === pid && b.kind === "rowboat") return;
+    const p = this.slotFor(idx);
     const boat: BoatState = { id: randomId("b_"), kind: "rowboat", owner: pid, p, q: [...IDENTITY_Q] as Quat, driver: null };
     this.boats.set(boat.id, boat);
     this.sql.exec(
@@ -472,7 +764,7 @@ export class WorldDO extends DurableObject<Env> {
 
   private persistSave(a: Attachment): void {
     const prev = this.loadSave(a.pid);
-    const save: PlayerSave = { p: a.st.p, r: a.st.r, boatId: a.st.boatId, inv: prev?.inv ?? {} };
+    const save: PlayerSave = { p: a.st.p, r: a.st.r, boatId: a.st.boatId, inv: a.inv ?? prev?.inv ?? {} };
     this.sql.exec("INSERT OR REPLACE INTO saves (id, json) VALUES (?, ?)", a.pid, JSON.stringify(save));
   }
 
@@ -497,6 +789,8 @@ export class WorldDO extends DurableObject<Env> {
       name: m.name,
       seed: Number(m.seed),
       createdAt: Number(m.created_at),
+      // the day/night clock origin (sleeping moves it; the world's real creation date stays put)
+      clock: Number(m.clock ?? m.created_at),
       ownerId: m.owner_id,
       invite: m.invite,
     };
@@ -546,7 +840,7 @@ export class WorldDO extends DurableObject<Env> {
   }
 
   private onlinePlayer(a: Attachment): OnlinePlayer {
-    return { id: a.pid, name: a.name, p: a.st.p, r: a.st.r, a: a.st.a, boatId: a.st.boatId };
+    return { id: a.pid, name: a.name, p: a.st.p, r: a.st.r, a: a.st.a, boatId: a.st.boatId, ...(a.look ? { look: a.look } : {}), ...(a.style ? { style: a.style } : {}) };
   }
 
   private att(ws: WebSocket): Attachment | null {

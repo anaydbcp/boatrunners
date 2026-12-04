@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { wavesGLSL, WAVE_FADE_END, WAVE_FADE_START } from "./waves";
+import { wavesGLSL, WAVE_FADE_END, WAVE_FADE_START, sea } from "./waves";
 
 export interface WaterColors {
   shallow: string;
@@ -145,5 +145,6 @@ diffuseColor.a = mix(0.45, 0.94, smoothstep(0.0, 5.0, depth));`,
     this.uniforms.uCamXZ.value.set(camPos.x, camPos.z);
     this.uniforms.uTime.value = t;
     this.uniforms.uNight.value = night;
+    this.uniforms.uWaveScale.value = sea.scale;
   }
 }

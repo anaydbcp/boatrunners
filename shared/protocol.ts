@@ -2,7 +2,34 @@
 // Imported by the Vite client (src/) and the Cloudflare Worker (server/src/).
 // Keep this file dependency-free.
 
-export const PROTOCOL_VERSION = 1;
+/**
+ * Bump whenever messages change. Clients send theirs as `v` on the WebSocket URL; the server turns away clients
+ * older than MIN_CLIENT_PROTOCOL (kicked: "outdated"), and a client seeing a newer server asks the player to reload.
+ * v2: boat passengers + ride/unride, player looks, recall.
+ * v3: shared wildlife (host-simulated: wild/hit/hurt/wkill/host), held item in state.
+ * v4: citybuilding (build/demolish, structures in welcome).
+ * v6: launch a crafted basket boat (thúng chai).
+ * v5: sleeping (sleep vote; "time" moves the world clock to morning, "sleepers" reports the count).
+ */
+import type { Structure } from "./buildings";
+
+export const PROTOCOL_VERSION = 6;
+
+/** Where the world clock jumps to when everyone sleeps (time of day, 0.25 = sunrise). */
+export const WAKE_TOD = 0.27;
+/** Next clock origin so time of day is WAKE_TOD at `now` (always moving the day forward). */
+export function morningClock(now: number, clock: number): number {
+  const x = (now - clock) / DAY_LENGTH_MS + 0.3;
+  const target = Math.ceil(x - WAKE_TOD) + WAKE_TOD;
+  return now - (target - 0.3) * DAY_LENGTH_MS;
+}
+/** Is it sleeping time (late evening to before dawn)? */
+export function isNightAt(now: number, clock: number): boolean {
+  const tod = ((((now - clock) / DAY_LENGTH_MS + 0.3) % 1) + 1) % 1;
+  return tod > 0.76 || tod < 0.23;
+}
+/** Oldest client protocol the server still accepts (raise only when a change is not backward compatible). */
+export const MIN_CLIENT_PROTOCOL = 1;
 
 /** Real-time day length in ms for one full in-game day. */
 export const DAY_LENGTH_MS = 24 * 60 * 1000; // 24 real minutes
@@ -35,10 +62,10 @@ export interface PlayerSave {
   p: Vec3;
   r: number; // yaw radians
   boatId: string | null; // boat the player was driving when last saved
-  inv: Record<string, number>; // inventory (future)
+  inv: Record<string, number>; // inventory: item id -> count (see shared/items.ts)
 }
 
-export type BoatKind = "rowboat" | "thung_chai"; // thung_chai: legacy saves (rendered as rowboat)
+export type BoatKind = "rowboat" | "thung_chai"; // thung_chai: the round basket boat (craftable, v6)
 
 export interface BoatState {
   id: string;
@@ -47,6 +74,26 @@ export interface BoatState {
   p: Vec3;
   q: Quat;
   driver: string | null; // player id currently driving, if any
+  passengers?: string[]; // player ids riding along (not rowing); absent from older servers = none
+}
+
+/** Player appearance presets (character GLBs in public/assets/q/character, picked in the main menu). */
+export const LOOKS = ["villager_m", "villager_f", "fisher_m", "fisher_f", "ranger_m", "ranger_f"] as const;
+export type LookId = (typeof LOOKS)[number];
+export function isLook(v: unknown): v is LookId {
+  return typeof v === "string" && (LOOKS as readonly string[]).includes(v);
+}
+
+/** Customisation palettes; a player's style is [hair, dye, skin] indices into these (index 0 = as authored). */
+export const HAIR_COLORS = ["#3b2a20", "#17110e", "#6b4a2f", "#9a6a3a", "#c9a063", "#8e8a86", "#a3412c"] as const;
+export const DYE_COLORS = ["#ffffff", "#93a9dd", "#de9590", "#a3cf94", "#e6c77f", "#bb9fd9", "#8fd1cb"] as const; // multiplies the outfit
+export const SKIN_TONES = ["#ffffff", "#f3dcc6", "#ddb391", "#bb8a62", "#8f6242"] as const; // multiplies the skin
+export type LookStyle = [number, number, number];
+export function asStyle(v: unknown): LookStyle | null {
+  const a = typeof v === "string" ? v.split(",").map(Number) : v;
+  if (!Array.isArray(a) || a.length !== 3) return null;
+  const lim = [HAIR_COLORS.length, DYE_COLORS.length, SKIN_TONES.length];
+  return a.every((n, i) => Number.isInteger(n) && n >= 0 && n < lim[i]) ? (a as LookStyle) : null;
 }
 
 export interface OnlinePlayer {
@@ -56,9 +103,11 @@ export interface OnlinePlayer {
   r: number;
   a: AnimState;
   boatId: string | null;
+  look?: LookId; // absent for clients that predate looks -> default villager by id
+  style?: LookStyle; // hair / outfit dye / skin tone; absent = as authored
 }
 
-export type AnimState = "idle" | "walk" | "run" | "jump" | "fall" | "swim" | "swim_idle" | "sit" | "paddle";
+export type AnimState = "idle" | "walk" | "run" | "jump" | "fall" | "swim" | "swim_idle" | "sit" | "paddle" | "chop" | "gather" | "fish" | "wave" | "dance" | "talk" | "attack";
 
 export interface WorldInfo {
   id: string;
@@ -76,7 +125,7 @@ export interface WorldInfo {
 // POST /worlds/join            body JoinWorldReq    -> { world: WorldSummary }
 // POST /worlds/mine            body { player }      -> { worlds: WorldSummary[] }
 // POST /worlds/:id/revoke      body RevokeReq       -> { world: WorldSummary }   (owner only)
-// GET  /worlds/:id/ws?pid=..&secret=..&name=..      -> WebSocket upgrade (members only)
+// GET  /worlds/:id/ws?pid=..&secret=..&name=..&look=..&style=h,d,s&v=..  -> WebSocket upgrade (members only; look/style/v optional)
 // ---------------------------------------------------------------------------
 
 export interface CreateWorldReq {
@@ -97,10 +146,23 @@ export interface RevokeReq {
 // ---------------------------------------------------------------------------
 
 export type ClientMsg =
-  | { t: "state"; p: Vec3; r: number; a: AnimState; boatId: string | null } // ~10 Hz while moving
+  | { t: "state"; p: Vec3; r: number; a: AnimState; boatId: string | null; h?: string } // ~10 Hz while moving; h = held tool
+  // Wildlife is simulated by one client, the "host" (see ServerMsg host). Snapshot rows: [id, x, z, yaw, anim, hp].
+  | { t: "wild"; a: number[][] } // host only, ~4 Hz
+  | { t: "hit"; id: number; dmg: number } // you struck animal `id` (relayed to the host)
+  | { t: "hurt"; to: string; dmg: number; x: number; z: number } // host only: an animal bit player `to`
+  | { t: "wkill"; id: number; by: string } // host only: animal `id` died; `by` gets the loot
+  | { t: "build"; kind: string; x: number; z: number; yaw: number } // place a structure (materials already paid)
+  | { t: "demolish"; id: string } // remove one of your own structures
+  | { t: "sleep"; on: boolean } // v5: in bed (or got up)
+  | { t: "launch"; x: number; z: number; yaw: number } // v6: put your basket boat in the water here
   | { t: "boat"; id: string; p: Vec3; q: Quat } // sent by the boat's current driver, ~10 Hz
   | { t: "board"; id: string } // request to drive a boat; server replies with boat msg (driver set) or error
   | { t: "unboard"; id: string; p: Vec3; q: Quat } // leave boat, final resting transform
+  | { t: "ride"; id: string } // sit in a boat as a passenger; server replies with boat msg (passengers incl. you) or error
+  | { t: "unride"; id: string } // get out as a passenger
+  | { t: "recall" } // return your own boat to its mooring at the An Vĩnh dock (if nobody else is rowing it)
+  | { t: "inv"; inv: Record<string, number> } // your whole inventory after a change (validated against shared/items.ts)
   | { t: "chat"; text: string }
   | { t: "ping"; n: number };
 
@@ -114,10 +176,22 @@ export type ServerMsg =
       online: OnlinePlayer[]; // other players currently online (excludes you)
       boats: BoatState[]; // every boat in the world (your starter boat is created on first join)
       serverTime: number;
+      inv?: Record<string, number>; // your inventory (starter kit on first join); absent from older servers
+      host?: string | null; // wildlife host (v3)
+      structures?: Structure[]; // player-built (v4)
     }
   | { t: "join"; player: OnlinePlayer }
   | { t: "leave"; id: string }
-  | { t: "state"; id: string; p: Vec3; r: number; a: AnimState; boatId: string | null }
+  | { t: "state"; id: string; p: Vec3; r: number; a: AnimState; boatId: string | null; h?: string }
+  | { t: "host"; id: string | null } // who simulates wildlife now
+  | { t: "wild"; a: number[][] }
+  | { t: "hit"; from: string; id: number; dmg: number } // to the host only
+  | { t: "hurt"; dmg: number; x: number; z: number } // to the bitten player only
+  | { t: "wkill"; id: number; by: string }
+  | { t: "built"; s: Structure }
+  | { t: "demolished"; id: string }
+  | { t: "time"; createdAt: number } // v5: the world clock moved (everyone slept through the night)
+  | { t: "sleepers"; n: number; of: number }
   | { t: "boat"; boat: BoatState }
   | { t: "members"; world: WorldSummary } // membership list changed (join/revoke/online change)
   | { t: "chat"; from: string; name: string; text: string; at: number }

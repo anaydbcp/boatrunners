@@ -61,14 +61,18 @@ export class Assets {
         g.scene.traverse((o) => {
           const m = o as THREE.Mesh;
           if (!m.isMesh) return;
+          // MegaKit pieces share materials by name (one texture set per kit); standalone .glb files use generic
+          // names like "Atlas", so they only share within their own file
+          const scope = path.endsWith(".glb") ? `${path}:` : "";
           const swap = (mat: THREE.Material) => {
             if (!mat.name) return mat;
-            const existing = this.sharedMats.get(mat.name);
+            const key = scope + mat.name;
+            const existing = this.sharedMats.get(key);
             if (existing) {
               if (existing !== mat) mat.dispose();
               return existing;
             }
-            this.sharedMats.set(mat.name, mat);
+            this.sharedMats.set(key, mat);
             return mat;
           };
           m.material = Array.isArray(m.material) ? m.material.map(swap) : swap(m.material);

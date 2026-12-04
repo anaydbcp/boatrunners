@@ -5,9 +5,26 @@ import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { BIOME, PLACES, ROADS, roadDist } from "./island";
-import { mulberry32, smoothstep } from "./noise";
+import { makeNoise, mulberry32, smoothstep } from "./noise";
+import { setWindTime } from "./Wind";
+import { Nature, natureScale } from "./Nature";
+import { HARBOUR, HARBOUR_BOAT_SLOTS, HARBOUR_SPAWN, HARBOUR_SPAWN_YAW } from "../../shared/harbour";
+import type { Station } from "../../shared/items";
 import type { Terrain } from "./Terrain";
 import { composeHouse, DEFAULT_CONV, StaticBatch, type HouseSpec, type WallConvention } from "./Builder";
+
+export interface StationSpot {
+  kind: Station | "market" | "quests" | "ferry";
+  /** markets: which price list */
+  market?: "anvinh" | "quangngai";
+  /** ferry landings: where the boatman takes you */
+  dest?: { x: number; y: number; z: number; yaw: number; name: string };
+  /** set for stations players built (structure id) */
+  sid?: string;
+  x: number;
+  y: number;
+  z: number;
+}
 
 export interface DressingInfo {
   spawn: THREE.Vector3;
@@ -28,7 +45,13 @@ export class Dressing {
   readonly group = new THREE.Group();
   private blocked: Footprint[] = [];
   private body: ReturnType<Physics["world"]["createRigidBody"]>;
-  private grass: GrassField | null = null;
+  readonly nature: Nature;
+  /** House doorsteps (NPC homes), by village index (0 An Vĩnh, 1 An Hải, 2 Đảo Bé). */
+  readonly doors: { x: number; z: number; village: number }[] = [];
+  /** Village square centres, same indexing. */
+  readonly squares: { x: number; z: number }[] = [];
+  /** Workstations in the An Vĩnh square (E to craft). */
+  readonly stations: StationSpot[] = [];
 
   constructor(
     private scene: THREE.Scene,
@@ -40,6 +63,7 @@ export class Dressing {
     this.group.name = "dressing";
     scene.add(this.group);
     this.body = physics.world.createRigidBody(R.RigidBodyDesc.fixed());
+    this.nature = new Nature(scene, terrain, assets, physics, this.body, this.blocked);
   }
 
   private h(x: number, z: number) {
@@ -53,7 +77,31 @@ export class Dressing {
     this.physics.world.createCollider(R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(cx, cy, cz).setRotation(q), this.body);
   }
 
+  private glass: THREE.MeshStandardMaterial[] = [];
+
+  /**
+   * Window/door glass: opaque dark panes with a little sheen (the interiors are empty shells), glowing warm at
+   * night like lamplit rooms. `night` is 0 by day .. 1 at night.
+   */
+  setNight(night: number) {
+    for (const g of this.glass) g.emissiveIntensity = 0.05 + 1.1 * night;
+  }
+
   async build(): Promise<DressingInfo> {
+    for (const path of ["medieval/Window_Wide_Round1", "medieval/Window_Thin_Round1", "medieval/Door_1_Round", "medieval/Door_1_Flat"])
+      for (const p of (await this.assets.model(path)).parts) {
+        const m = p.material as THREE.MeshStandardMaterial;
+        if (!/Glass/i.test(m.name) || this.glass.includes(m)) continue;
+        Object.assign(m, { transparent: false, opacity: 1, depthWrite: true, roughness: 0.2, metalness: 0.3 });
+        m.color.set("#3b5160");
+        m.emissive.set("#ffb45c");
+        m.needsUpdate = true;
+        this.glass.push(m);
+      }
+    this.setNight(0);
+    // the kit's rock textures are a cool lavender grey that reads blue under the sky light; warm them to basalt/sandstone
+    for (const [path, tint] of [["nature/Rock_Medium_1", "#d9cbb6"], ["nature/RockPath_Round_Small_1", "#e4d6c0"]] as const)
+      for (const p of (await this.assets.model(path)).parts) (p.material as THREE.MeshStandardMaterial).color?.set(tint);
     const batch = new StaticBatch(this.assets);
     const info = await this.buildHarbour(batch);
     await this.buildVillage(batch, PLACES.village.x, PLACES.village.z, 9, 1, 26);
@@ -61,26 +109,30 @@ export class Dressing {
     await this.buildVillage(batch, PLACES.be.x + 6, PLACES.be.z + 14, 3, 3, 12);
     await this.buildFields(batch);
     await this.buildPaths(batch);
-    this.group.add(batch.build("buildings"));
-    await this.buildNature();
-    this.grass = new GrassField(this.scene, this.terrain, this.assets, this.blocked);
-    await this.grass.init();
+    this.group.add(await batch.build("buildings"));
+    await this.nature.build();
     return info;
   }
 
+  /** Grass density for the quality setting: cells around the player and blades per 16 m cell. */
+  setGrassDensity(density: number, detail: number) {
+    this.nature.setQuality(density, detail);
+  }
+
   update(player: THREE.Vector3) {
-    this.grass?.update(player);
+    this.nature.update(player);
+    setWindTime(performance.now() / 1000);
   }
 
   // ---------------------------------------------------------------- harbour
   private async buildHarbour(batch: StaticBatch): Promise<DressingInfo> {
-    // walk south from the harbour point until deep enough, dock runs along +z (seaward)
-    const x = PLACES.harbour.x;
-    let z0 = PLACES.harbour.z;
-    while (this.h(x, z0) > 0.3 && z0 < 140) z0 += 1; // waterline
-    z0 -= 4; // start on the sand
-    const deck = 1.25;
-    const len = 26;
+    // dock runs along +z (seaward) from the shared harbour layout, so the server's spawn/boat slots match it
+    const { x, z0, len, deck } = HARBOUR;
+    if (import.meta.env.DEV) {
+      let wl = PLACES.harbour.z;
+      while (this.h(x, wl) > 0.3 && wl < 140) wl += 1;
+      if (Math.abs(wl - 4 - z0) > 2) console.warn(`[harbour] terrain waterline moved: dock z0 should be ~${wl - 4}, shared/harbour.ts says ${z0}`);
+    }
     for (let t = 0; t < len; t += 2) {
       await batch.add("medieval/Floor_WoodDark", new THREE.Vector3(x - 1, deck, z0 + t + 1));
       await batch.add("medieval/Floor_WoodDark", new THREE.Vector3(x + 1, deck, z0 + t + 1));
@@ -101,9 +153,10 @@ export class Dressing {
     for (const [p, ox, oz, yaw] of props) await batch.add(p, new THREE.Vector3(x + ox, deck, z0 + oz), yaw);
     this.blocked.push({ x, z: z0 + len / 2, r: len / 2 + 3 });
     const dockEnd = new THREE.Vector3(x, deck, z0 + len);
-    const boatSlots = [-8.5, 8.5, -8.5, 8.5].map((sx, i) => new THREE.Vector3(x + sx, 0, z0 + len - 2 - (i >> 1) * 5));
-    const spawn = new THREE.Vector3(x + 2.5, this.h(x + 2.5, z0 - 2) + 0.05, z0 - 2);
-    return { spawn, spawnYaw: Math.PI, dockEnd, boatSlots };
+    const boatSlots = HARBOUR_BOAT_SLOTS.map((v) => new THREE.Vector3(...v));
+    const [sx, , sz] = HARBOUR_SPAWN;
+    const spawn = new THREE.Vector3(sx, this.h(sx, sz) + 0.05, sz);
+    return { spawn, spawnYaw: HARBOUR_SPAWN_YAW, dockEnd, boatSlots };
   }
 
   // ---------------------------------------------------------------- villages
@@ -124,6 +177,8 @@ export class Dressing {
     }
     // square in the middle
     this.blocked.push({ x: cx, z: cz, r: 7 });
+    const village = this.squares.length;
+    this.squares.push({ x: cx, z: cz });
     let placed = 0;
     for (let attempt = 0; attempt < 600 && placed < specs.length; attempt++) {
       const a = rnd() * Math.PI * 2;
@@ -159,11 +214,15 @@ export class Dressing {
       // a lantern/barrel by the door
       const door = new THREE.Vector3(1.6, 0, hd + 0.9).applyMatrix4(m);
       await batch.add(rnd() < 0.5 ? "props/Barrel" : "props/Crate_Wooden", new THREE.Vector3(door.x, this.h(door.x, door.z), door.z), rnd() * 6);
+      await this.dressYard(batch, s, m, yaw, hw, hd, rnd); // before blocking the house itself, the patch sits against it
+      const doorstep = new THREE.Vector3(-hw + 1 + Math.floor(s.w / 2) * 2, 0, hd + 1.3).applyMatrix4(m);
+      this.doors.push({ x: doorstep.x, z: doorstep.z, village });
       this.blocked.push({ x, z, r: rad + 1.5 });
       placed++;
     }
     // market in the square (main village only)
     if (count >= 6) {
+      this.buildStations(batch, cx, cz);
       const stalls: [string, number, number, number][] = [
         ["props/Stall_Empty", -3.5, 0, Math.PI / 2], ["props/Stall_Cart_Empty", 3.5, 1, -Math.PI / 2],
         ["props/FarmCrate_Apple", -2, 2.5, 0], ["props/FarmCrate_Carrot", -1, 2.8, 0.3], ["props/Barrel_Apples", 2.2, -2.4, 0],
@@ -177,6 +236,90 @@ export class Dressing {
           const px = cx + i * 2, pz = cz + j * 2;
           await batch.add("medieval/Floor_UnevenBrick", new THREE.Vector3(px, this.h(px, pz) + 0.02, pz));
         }
+    }
+  }
+
+  /**
+   * Village workstations around the square: a carpenter's bench (crafting), a smith's anvil and whetstone
+   * (smithing) and a map-maker's table with scrolls and books (cartography).
+   */
+  private buildStations(batch: StaticBatch, cx: number, cz: number) {
+    const place = (kind: StationSpot["kind"], ox: number, oz: number, pieces: [string, number, number, number, number][], half: [number, number]) => {
+      const x = cx + ox, z = cz + oz;
+      const yaw = Math.atan2(cx - x, cz - z); // face the middle of the square
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(x, this.h(x, z), z), new THREE.Quaternion().setFromAxisAngle(up, yaw), new THREE.Vector3(1, 1, 1));
+      for (const [path, lx, ly, lz, ry] of pieces) batch.add(path, new THREE.Vector3(lx, ly, lz), ry, 1, m);
+      this.box(x, this.h(x, z) + 0.5, z, half[0], 0.5, half[1], yaw);
+      this.stations.push({ kind, x, y: this.h(x, z), z });
+      this.blocked.push({ x, z, r: 1.6 });
+    };
+    place("crafting", 5.8, -3.2, [
+      ["props/Workbench", 0, 0, 0, 0],
+      ["props/Axe_Bronze", 0.55, 0.9 + 0.02, 0.1, Math.PI / 2],
+      ["props/Rope_2", -0.5, 0.9, 0, 0.4],
+      ["props/Crate_Wooden", 1.6, 0, -0.2, 0.2],
+    ], [1.1, 0.6]);
+    place("smithing", -5.9, -3.0, [
+      ["props/Anvil_Log", 0, 0, 0, 0],
+      ["props/Whetstone", 1.3, 0, -0.1, -0.5],
+      ["props/Bucket_Metal", -0.9, 0, 0.3, 0],
+      ["props/Pickaxe_Bronze", -0.8, 0.5, -0.4, 0.3],
+    ], [1.2, 0.6]);
+    place("cartography", 4.8, 4.6, [
+      ["props/Table_Large", 0, 0, 0, 0],
+      ["props/Scroll_1", -0.5, 0.815, 0.1, 0.3],
+      ["props/Scroll_1", 0.1, 0.815, -0.15, -0.2],
+      ["props/Book_Stack_1", 0.9, 0.815, 0.1, 0.5],
+      ["props/CandleStick", -1.0, 0.815, -0.2, 0],
+      ["props/BookStand", 1.9, 0, 0.3, -0.4],
+    ], [1.5, 0.6]);
+    // the guild's notice board on the north edge of the square, with contracts pinned along the top rail
+    place("quests", 0, -6.8, [
+      ["medieval/Prop_WoodenFence_Single", 0, 0, 0, 0],
+      ["medieval/Prop_WoodenFence_Single", 0, 0.8, 0, 0],
+      ["props/Scroll_2", -0.5, 1.62, 0, 0.2],
+      ["props/Scroll_1", 0.35, 1.62, 0, -0.3],
+      ["props/Banner_2", 1.45, 0, 0, 0],
+    ], [1.1, 0.3]);
+    // the fishmonger's cart already stands in the market; it doubles as the shop
+    this.stations.push({ kind: "market", x: cx + 3.5, y: this.h(cx + 3.5, cz + 1), z: cz + 1 });
+  }
+
+  /** Lived-in touches outside a house: a bench by the door and, where there's room, a small fenced vegetable patch. */
+  private async dressYard(batch: StaticBatch, s: HouseSpec, m: THREE.Matrix4, yaw: number, hw: number, hd: number, rnd: () => number) {
+    const local = (lx: number, lz: number) => new THREE.Vector3(lx, 0, lz).applyMatrix4(m);
+    const ground = (p: THREE.Vector3) => p.setY(this.h(p.x, p.z));
+    const doorX = -hw + 1 + Math.floor(s.w / 2) * 2;
+    if (rnd() < 0.6) {
+      const p = local(doorX - 2.1, hd + 0.55);
+      if (roadDist(p.x, p.z) > 2) await batch.add("props/Bench", ground(p), yaw);
+    }
+    // vegetable patch against one side wall (2 m wide, house-deep), only on flat, free ground off the road
+    const side = rnd() < 0.5 ? -1 : 1;
+    const gx = side * (hw + 1.4);
+    const c = local(gx, 0);
+    if (rnd() < 0.65 && this.free(c.x, c.z, hd) && roadDist(c.x, c.z) > hd + 1) {
+      let hmin = Infinity, hmax = -Infinity;
+      for (const [ox, oz] of [[-1, -hd], [1, -hd], [-1, hd], [1, hd]]) {
+        const p = local(gx + ox, oz);
+        const hh = this.h(p.x, p.z);
+        hmin = Math.min(hmin, hh);
+        hmax = Math.max(hmax, hh);
+      }
+      if (hmax - hmin < 0.8) {
+        const fence = "medieval/Prop_WoodenFence_Single";
+        const outer = side * (hw + 2.45);
+        for (let z = -hd + 1.03; z < hd - 0.5; z += 2.06) await batch.add(fence, ground(local(outer, z)), yaw + Math.PI / 2);
+        for (const z of [-hd, hd]) await batch.add(fence, ground(local(gx, z)), yaw);
+        for (let row = -hd + 0.8; row < hd - 0.5; row += 0.9)
+          for (const ox of [-0.45, 0.45]) {
+            const p = local(gx + ox + (rnd() - 0.5) * 0.15, row);
+            const kind = rnd() < 0.5 ? "nature/Plant_7" : "nature/Plant_1";
+            await batch.add(kind, ground(p), rnd() * 6, (0.7 + rnd() * 0.3) * natureScale(kind));
+          }
+        if (rnd() < 0.5) await batch.add("props/Bucket_Wooden_1", ground(local(gx - side * 0.4, hd + 0.5)), rnd() * 6);
+        this.blocked.push({ x: c.x, z: c.z, r: Math.max(1.6, hd) });
+      }
     }
   }
 
@@ -200,178 +343,49 @@ export class Dressing {
     this.blocked.push({ x: fx, z: fz, r: Math.hypot(W, D) / 2 + 1 });
   }
 
+  /**
+   * Cobbled centre strip along each road: rock-path tiles laid end to end, aligned with the road and tilted to the
+   * terrain, so the road reads as one continuous path instead of scattered clumps. The dirt verge is painted by
+   * Terrain (soft-edged); the stones skip the paved village square, the beach and overlaps at junctions.
+   */
   private async buildPaths(batch: StaticBatch) {
     const rnd = mulberry32(7);
-    const stones = ["nature/RockPath_Round_Small_1", "nature/RockPath_Round_Small_2", "nature/RockPath_Round_Small_3", "nature/RockPath_Round_Wide"];
-    for (const road of ROADS)
+    const stones = ["nature/RockPath_Round_Small_1", "nature/RockPath_Round_Small_2", "nature/RockPath_Round_Small_3"];
+    const STEP = 1.3; // tiles are ~1.4 m long along their local z
+    const laid: { x: number; z: number }[] = [];
+    const nrm = new THREE.Vector3(), q = new THREE.Quaternion(), qy = new THREE.Quaternion(), m = new THREE.Matrix4();
+    const origin = new THREE.Vector3();
+    for (const road of ROADS) {
+      // walk the polyline at a constant spacing, carrying the remainder across corners so joints don't bunch up
+      let carry = 0;
       for (let i = 1; i < road.length; i++) {
         const [ax, az] = road[i - 1], [bx, bz] = road[i];
         const len = Math.hypot(bx - ax, bz - az);
-        for (let t = 0; t < len; t += 1.4) {
+        const yaw = Math.atan2(bx - ax, bz - az);
+        let t = carry;
+        for (; t < len; t += STEP) {
           const k = t / len;
-          const x = ax + (bx - ax) * k + (rnd() - 0.5) * 1.2, z = az + (bz - az) * k + (rnd() - 0.5) * 1.2;
+          const x = ax + (bx - ax) * k, z = az + (bz - az) * k;
           if (this.terrain.coastAt(x, z) < 2) continue;
-          await batch.add(stones[Math.floor(rnd() * stones.length)], new THREE.Vector3(x, this.h(x, z) + 0.02, z), rnd() * 6, 0.9 + rnd() * 0.3);
+          if (Math.hypot(x - PLACES.village.x, z - PLACES.village.z) < 7.6) continue; // paved square
+          if (laid.some((p) => Math.hypot(p.x - x, p.z - z) < STEP * 0.8)) continue; // road junctions
+          laid.push({ x, z });
+          // two lanes of tiles, the second staggered by half a tile so the joints don't line up
+          const px = Math.cos(yaw), pz = -Math.sin(yaw); // perpendicular to the road
+          const dx = Math.sin(yaw), dz = Math.cos(yaw); // along the road
+          for (const [side, along] of [[-0.55, 0], [0.55, STEP / 2]]) {
+            const sx = x + px * side + dx * along, sz = z + pz * side + dz * along;
+            // sit on the lowest corner so no edge floats, and follow the slope
+            const y = Math.min(this.h(sx, sz), this.h(sx + 0.5, sz), this.h(sx - 0.5, sz), this.h(sx, sz + 0.6), this.h(sx, sz - 0.6)) - 0.03;
+            this.terrain.normalAt(sx, sz, nrm);
+            q.setFromUnitVectors(up, nrm).multiply(qy.setFromAxisAngle(up, yaw + (rnd() < 0.5 ? 0 : Math.PI) + (rnd() - 0.5) * 0.25));
+            const s = 0.95 + rnd() * 0.15;
+            m.compose(origin.set(sx, y, sz), q, new THREE.Vector3(s, s, s));
+            this.nature.addPathStone(stones[Math.floor(rnd() * stones.length)], m.clone());
+          }
         }
-      }
-  }
-
-  // ---------------------------------------------------------------- nature
-  private async buildNature() {
-    const rnd = mulberry32(1553);
-    const place: Record<string, THREE.Matrix4[]> = {};
-    const CELL = 96;
-    const put = (path: string, x: number, z: number, s0: number, yOff = 0) => {
-      const s = s0 * natureScale(path);
-      const y = this.h(x, z) + yOff;
-      (place[`${path}|${Math.floor(x / CELL)},${Math.floor(z / CELL)}`] ??= []).push(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(up, rnd() * Math.PI * 2), new THREE.Vector3(s, s, s)));
-    };
-    const pick = (arr: string[]) => arr[Math.floor(rnd() * arr.length)];
-    // weighted toward the lighter variants (tri counts: CommonTree_3/5 ~3.3k, Pine_5 1.6k, TwistedTree ~10k)
-    const trees = ["nature/CommonTree_3", "nature/CommonTree_5", "nature/CommonTree_3", "nature/CommonTree_5", "nature/CommonTree_4", "nature/CommonTree_2"];
-    const pines = ["nature/Pine_5", "nature/Pine_4", "nature/Pine_5", "nature/Pine_2"];
-    const twisted = ["nature/TwistedTree_3", "nature/TwistedTree_1"];
-    const rocks = ["nature/Rock_Medium_1", "nature/Rock_Medium_2", "nature/Rock_Medium_3"];
-    const pebbles = ["nature/Pebble_Round_1", "nature/Pebble_Round_2", "nature/Pebble_Round_3", "nature/Pebble_Square_1", "nature/Pebble_Square_2"];
-    const flowers = ["nature/Flower_3_Group", "nature/Flower_4_Group", "nature/Flower_3_Single", "nature/Flower_4_Single"];
-    const colliders: { x: number; z: number; r: number; h: number }[] = [];
-    const d = this.terrain.data;
-    const G = 3; // jittered grid spacing
-    for (let z = d.min + 2; z < d.min + (d.n - 1) * d.step - 2; z += G)
-      for (let x = d.min + 2; x < d.min + (d.n - 1) * d.step - 2; x += G) {
-        const jx = x + (rnd() - 0.5) * G, jz = z + (rnd() - 0.5) * G;
-        const coast = this.terrain.coastAt(jx, jz);
-        if (coast < -40) continue;
-        const h = this.h(jx, jz);
-        const b = this.terrain.biomeAt(jx, jz);
-        const slope = this.terrain.slopeAt(jx, jz);
-        const r = rnd();
-        const nearRoad = roadDist(jx, jz) < 3.2;
-        if (h < 0.15) {
-          // shallow sea: occasional rocks near cliffs
-          if (coast > -12 && b === BIOME.SEA && r < 0.012 && jz < 0) put(pick(rocks), jx, jz, 1.2 + rnd() * 1.5, -0.3);
-          continue;
-        }
-        if (!this.free(jx, jz, 1.2) || nearRoad) continue;
-        const forest = d.forest[Math.round((jz - d.min) / d.step) * d.n + Math.round((jx - d.min) / d.step)];
-        const north = smoothstep(-40, -90, jz);
-        if (b === BIOME.SAND) {
-          if (r < 0.03) put(pick(pebbles), jx, jz, 0.8 + rnd());
-          else if (r < 0.04 && coast > 6) put("nature/Bush_Common_Flowers", jx, jz, 0.8);
-        } else if (b === BIOME.ROCK) {
-          if (r < 0.06) put(pick(rocks), jx, jz, 1 + rnd() * 1.6, -0.2);
-          else if (r < 0.07 && slope < 1.4) put(pick(twisted), jx, jz, 0.9 + rnd() * 0.4);
-        } else if (b === BIOME.FOREST || b === BIOME.GRASS || b === BIOME.CRATER) {
-          const treeP = b === BIOME.FOREST ? 0.16 : b === BIOME.CRATER ? 0.006 : 0.018 + forest * 0.04;
-          const tall = h > 13;
-          if (r < treeP) {
-            const kind = north > 0.6 && coast < 22 && rnd() < 0.35 ? pick(twisted) : tall && rnd() < 0.6 ? pick(pines) : pick(trees);
-            const s = 0.85 + rnd() * 0.45;
-            put(kind, jx, jz, s);
-            colliders.push({ x: jx, z: jz, r: 0.3 * s, h: 3 * s });
-            this.blocked.push({ x: jx, z: jz, r: 1.4 });
-          } else if (r < treeP + 0.05) put(rnd() < 0.85 ? "nature/Bush_Common_Flowers" : "nature/Bush_Common", jx, jz, 0.8 + rnd() * 0.5);
-          else if (r < treeP + 0.09) put(pick(flowers), jx, jz, 0.9 + rnd() * 0.4);
-          else if (r < treeP + 0.11 && b === BIOME.FOREST) put(rnd() < 0.5 ? "nature/Fern_1" : rnd() < 0.5 ? "nature/Mushroom_Common" : "nature/Plant_1_Big", jx, jz, 0.9 + rnd() * 0.5);
-          else if (r < treeP + 0.118) put(pick(rocks), jx, jz, 0.5 + rnd() * 0.6, -0.1);
-        } else if (b === BIOME.PATH && r < 0.02) put(pick(pebbles), jx, jz, 0.7);
-      }
-    const m = new THREE.Matrix4();
-    for (const [key, mats] of Object.entries(place)) {
-      const path = key.split("|")[0];
-      const model = await this.assets.model(path);
-      for (const part of model.parts) {
-        const im = new THREE.InstancedMesh(part.geometry, part.material, mats.length);
-        mats.forEach((pm, i) => im.setMatrixAt(i, m.multiplyMatrices(pm, part.matrix)));
-        im.castShadow = /Tree|Pine|Rock_Medium/.test(path);
-        im.receiveShadow = true;
-        im.computeBoundingSphere();
-        this.group.add(im);
+        carry = t - len;
       }
     }
-    for (const c of colliders) {
-      const y = this.h(c.x, c.z);
-      this.physics.world.createCollider(R.ColliderDesc.cylinder(c.h / 2, c.r).setTranslation(c.x, y + c.h / 2, c.z), this.body);
-    }
-    console.info(`[dressing] nature: ${Object.values(place).reduce((a, b) => a + b.length, 0)} instances in ${Object.keys(place).length} batches, ${colliders.length} tree colliders`);
-  }
-}
-
-/** The Stylized Nature MegaKit is authored ~2x real size; bring it to human scale. */
-export function natureScale(path: string): number {
-  if (/TwistedTree/.test(path)) return 0.55;
-  if (/CommonTree|Pine|DeadTree/.test(path)) return 0.8;
-  if (/Grass|Clover/.test(path)) return 0.42;
-  if (/Flower|Plant_1|Plant_7/.test(path)) return 0.42;
-  if (/Fern|Mushroom/.test(path)) return 0.6;
-  if (/Bush/.test(path)) return 0.75;
-  return 1;
-}
-
-/** Dense grass + clover in 16 m cells around the player, rebuilt as you move. */
-class GrassField {
-  private meshes: { path: string; parts: THREE.InstancedMesh[]; cap: number }[] = [];
-  private cell = 16;
-  private radius = 3; // cells
-  private lastKey = "";
-  constructor(
-    private scene: THREE.Scene,
-    private terrain: Terrain,
-    private assets: Assets,
-    private blocked: Footprint[],
-  ) {}
-
-  async init() {
-    const kinds = ["nature/Grass_Common_Short", "nature/Grass_Common_Tall", "nature/Grass_Wispy_Short", "nature/Clover_1"];
-    for (const path of kinds) {
-      const model = await this.assets.model(path);
-      const cap = 9000;
-      const parts = model.parts.map((p) => {
-        const im = new THREE.InstancedMesh(p.geometry, p.material, cap);
-        im.count = 0;
-        im.frustumCulled = false;
-        im.receiveShadow = true;
-        im.userData.local = p.matrix;
-        this.scene.add(im);
-        return im;
-      });
-      this.meshes.push({ path, parts, cap });
-    }
-  }
-
-  update(p: THREE.Vector3) {
-    const cx = Math.floor(p.x / this.cell), cz = Math.floor(p.z / this.cell);
-    const key = `${cx},${cz}`;
-    if (key === this.lastKey || !this.meshes.length) return;
-    this.lastKey = key;
-    const counts = this.meshes.map(() => 0);
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
-    for (let dz = -this.radius; dz <= this.radius; dz++)
-      for (let dx = -this.radius; dx <= this.radius; dx++) {
-        if (dx * dx + dz * dz > this.radius * this.radius + 1) continue;
-        const gx = cx + dx, gz = cz + dz;
-        const rnd = mulberry32(gx * 73856093 ^ gz * 19349663);
-        for (let k = 0; k < 120; k++) {
-          const x = gx * this.cell + rnd() * this.cell, z = gz * this.cell + rnd() * this.cell;
-          const b = this.terrain.biomeAt(x, z);
-          if (b !== BIOME.GRASS && b !== BIOME.FOREST && b !== BIOME.CRATER && b !== BIOME.FIELD) continue;
-          if (roadDist(x, z) < 1.8) continue;
-          if (this.blocked.some((f) => f.r > 3 && Math.hypot(f.x - x, f.z - z) < f.r)) continue;
-          const r2 = rnd();
-          const kind = r2 < 0.55 ? 0 : r2 < 0.75 ? 1 : r2 < 0.85 ? 2 : 3;
-          const mm = this.meshes[kind];
-          if (counts[kind] >= mm.cap) continue;
-          const sc = (0.8 + rnd() * 0.6) * natureScale(mm.path);
-          m.compose(v.set(x, this.terrain.heightAt(x, z) - 0.05, z), q.setFromAxisAngle(up, rnd() * 6.28), s.set(sc, sc, sc));
-          for (const im of mm.parts) im.setMatrixAt(counts[kind], new THREE.Matrix4().multiplyMatrices(m, im.userData.local));
-          counts[kind]++;
-        }
-      }
-    this.meshes.forEach((mm, i) =>
-      mm.parts.forEach((im) => {
-        im.count = counts[i];
-        im.instanceMatrix.needsUpdate = true;
-      }),
-    );
   }
 }

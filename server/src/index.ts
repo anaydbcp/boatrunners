@@ -110,7 +110,7 @@ export default {
       }
 
       // /worlds/:id/...
-      const m = path.match(/^\/worlds\/([A-Za-z0-9-]{8,64})\/(revoke|ws)$/);
+      const m = path.match(/^\/worlds\/([A-Za-z0-9-]{8,64})\/(revoke|ws|leave|delete)$/);
       if (m) {
         const [, worldId, action] = m;
 
@@ -124,6 +124,23 @@ export default {
           if (!res.ok) return err(res.status, res.error);
           await directory(env).removePlayerWorld(targetId, worldId);
           return json({ world: res.world });
+        }
+
+        if ((action === "leave" || action === "delete") && req.method === "POST") {
+          const body = await readBody(req);
+          const player = parseIdentity(body?.player);
+          if (!player) return err(400, "invalid player identity");
+          const w = world(env, worldId);
+          if (action === "leave") {
+            const res = await w.leave(player);
+            if (!res.ok) return err(res.status, res.error);
+            await directory(env).removePlayerWorld(player.id, worldId);
+          } else {
+            const res = await w.destroy(player);
+            if (!res.ok) return err(res.status, res.error);
+            await directory(env).deleteWorld(worldId, res.invite);
+          }
+          return json({ ok: true });
         }
 
         if (action === "ws" && req.method === "GET") {

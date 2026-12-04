@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { RAPIER as R, type Physics } from "../engine/physics";
-import { BIOME, buildIsland, sampleField, sampleHeight, type IslandData } from "./island";
+import { BIOME, buildIsland, DOMAIN, isleAt, roadDist, sampleField, sampleHeight, type IslandData } from "./island";
+import { MainlandTerrain } from "./MainlandTerrain";
+import { makeNoise, smoothstep } from "./noise";
 import type { Water } from "./Water";
 
 const TILE = 128; // metres per tile
@@ -12,12 +14,13 @@ const COLLIDER_DIST = 140;
 const COLORS: Record<number, THREE.Color> = {
   [BIOME.SEA]: new THREE.Color("#c9b27a"),
   [BIOME.SAND]: new THREE.Color("#d9bf86"),
-  [BIOME.GRASS]: new THREE.Color("#5e8a36"),
-  [BIOME.FOREST]: new THREE.Color("#4a7a2c"),
+  [BIOME.GRASS]: new THREE.Color("#6e9c34"),
+  [BIOME.FOREST]: new THREE.Color("#52832b"),
   [BIOME.ROCK]: new THREE.Color("#857d6c"),
   [BIOME.PATH]: new THREE.Color("#b8925f"),
   [BIOME.FIELD]: new THREE.Color("#8e8a45"),
-  [BIOME.CRATER]: new THREE.Color("#6a9a3e"),
+  [BIOME.CRATER]: new THREE.Color("#79a640"),
+  [BIOME.BAMBOO]: new THREE.Color("#5d8f33"),
 };
 
 interface Tile {
@@ -83,16 +86,35 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
     tex.magFilter = tex.minFilter = THREE.LinearFilter;
     tex.needsUpdate = true;
     water.setDepthWindow(tex, min, min, size);
+    this.mainland = new MainlandTerrain(physics, this.mat, water);
+    this.group.add(this.mainland.group);
   }
   private origin: number;
+  readonly mainland: MainlandTerrain;
+  private inIsland(x: number, z: number) {
+    return x >= DOMAIN.min && z >= DOMAIN.min && x < DOMAIN.min + DOMAIN.size && z < DOMAIN.min + DOMAIN.size;
+  }
+
+  /** Baked ground colour (linear RGB) at the nearest heightfield sample. */
+  colorAt(x: number, z: number, out = new THREE.Color()) {
+    if (!this.inIsland(x, z)) return this.mainland.colorAt(x, z, out);
+    const d = this.data;
+    const i = Math.min(d.n - 1, Math.max(0, Math.round((x - d.min) / d.step)));
+    const j = Math.min(d.n - 1, Math.max(0, Math.round((z - d.min) / d.step)));
+    const k = (j * d.n + i) * 3;
+    return out.setRGB(this.colors[k], this.colors[k + 1], this.colors[k + 2]);
+  }
 
   heightAt(x: number, z: number) {
+    if (!this.inIsland(x, z)) return this.mainland.heightAt(x, z);
     return sampleHeight(this.data, x, z);
   }
   biomeAt(x: number, z: number) {
+    if (!this.inIsland(x, z)) return this.mainland.biomeAt(x, z);
     return sampleField(this.data, this.data.biome, x, z);
   }
   coastAt(x: number, z: number) {
+    if (!this.inIsland(x, z)) return this.mainland.coastAt(x, z);
     return sampleField(this.data, this.data.coast, x, z);
   }
   slopeAt(x: number, z: number) {
@@ -109,9 +131,14 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
     const out = new Float32Array(d.n * d.n * 3);
     const c = new THREE.Color();
     const sand = COLORS[BIOME.SAND], grass = COLORS[BIOME.GRASS], rock = COLORS[BIOME.ROCK];
+    const dirt = COLORS[BIOME.PATH], dirtWorn = new THREE.Color("#9c7d58");
+    const dryGrass = new THREE.Color("#94904c");
+    const { fbm } = makeNoise(77);
     for (let k = 0; k < d.n * d.n; k++) {
-      const b = d.biome[k];
+      let b = d.biome[k];
       const h = d.heights[k];
+      // roads are painted below with a soft, wobbly edge; colour the strip as the ground around it first
+      if (b === BIOME.PATH) b = BIOME.GRASS;
       c.copy(COLORS[b] ?? grass);
       if (b === BIOME.SEA) c.lerp(sand, Math.max(0, Math.min(1, 1 + h * 0.15))).multiplyScalar(Math.max(0.55, 1 + h * 0.02));
       if (b === BIOME.GRASS || b === BIOME.FOREST) {
@@ -119,10 +146,29 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
         c.lerp(sand, 1 - Math.min(1, Math.max(0, (d.coast[k] - 10) / 8)));
         c.offsetHSL(0, 0, Math.min(0.06, Math.max(-0.04, (h - 8) * 0.004)));
         c.lerp(COLORS[BIOME.FOREST], d.forest[k] * 0.5);
-        c.offsetHSL(0, -0.14, -0.03);
+        // patchy ground: drier, yellower grass in open sunny stretches, lusher in hollows
+        const gx = d.min + (k % d.n) * d.step, gz = d.min + Math.floor(k / d.n) * d.step;
+        const dry = smoothstep(0.05, 0.55, fbm(gx * 0.011 + 300, gz * 0.011 - 120, 3)) * (1 - d.forest[k]);
+        c.lerp(dryGrass, dry * 0.4);
+        c.offsetHSL(0, -0.05, -0.06); // deeper, less pastel green
       }
       if (b === BIOME.ROCK) c.lerp(rock, 1);
       if (b === BIOME.CRATER || b === BIOME.FIELD) c.offsetHSL(0, -0.12, -0.02);
+      // Hòn Đen is black basalt: darken its rock and sand
+      if ((b === BIOME.ROCK || b === BIOME.SAND) && h > -0.3) {
+        const ix = d.min + (k % d.n) * d.step, iz = d.min + Math.floor(k / d.n) * d.step;
+        if (ix < -300 && iz > 200 && isleAt(ix, iz)?.kind === "basalt") c.multiplyScalar(0.42);
+      }
+      if (b !== BIOME.SEA && b !== BIOME.ROCK) {
+        const x = d.min + (k % d.n) * d.step, z = d.min + Math.floor(k / d.n) * d.step;
+        const rd = roadDist(x, z);
+        if (rd < 3.5) {
+          const wob = fbm(x * 0.18, z * 0.18, 2) * 0.7;
+          const w = 1 - smoothstep(1.2, 2.9, rd + wob);
+          // packed, darker dirt down the middle where people walk; lighter, grassy verge at the edges
+          c.lerp(dirt, w * 0.92).lerp(dirtWorn, w * (1 - smoothstep(0, 1.1, rd)) * 0.35);
+        }
+      }
       out[k * 3] = c.r;
       out[k * 3 + 1] = c.g;
       out[k * 3 + 2] = c.b;
@@ -131,6 +177,8 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
   }
 
   update(cam: THREE.Vector3, player: THREE.Vector3, budget = 2) {
+    this.mainland.update(cam, player, 1);
+    this.mainland.bakeOcean(2.5);
     let builds = 0;
     for (const t of this.tiles) {
       const dCam = this.rectDist(cam.x, cam.z, t);

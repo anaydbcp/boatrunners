@@ -33,7 +33,14 @@ export class Hud {
       <div class="toasts"></div>
       <div class="debug"></div>
       <div class="net-status"></div>
-      <div class="hint">WASD move · Shift sprint · Space jump · E board/leave boat · T chat · Esc menu · F3 coords</div>`;
+      <div class="crosshair"></div>
+      <div class="hurt"></div>
+      <div class="health hidden"><div class="health-fill"></div></div>
+      <div class="binoculars"></div>
+      <div class="held-compass"><div class="rose">${["N", "E", "S", "W"]
+        .map((d, i) => `<b style="transform: rotate(${i * 90}deg) translate(-50%, -46px)">${d}</b>`)
+        .join("")}</div><div class="needle"></div><div class="deg"></div></div>
+      <div class="hint">WASD move · Shift sprint · Space jump · E use · 1–6 tools · Tab bag · F eat · V camera · T chat · Esc menu</div>`;
     parent.appendChild(this.el);
     const q = (s: string) => this.el.querySelector(s) as HTMLElement;
     this.compass = q(".compass");
@@ -67,8 +74,18 @@ export class Hud {
   }
 
   /** bearing in degrees, clockwise from north. */
+  /** Held tool state: the compass shows the dial (and the heading strip), binoculars darken the edges. */
+  setHeld(compass: boolean, zoomed: boolean) {
+    this.el.classList.toggle("compass-held", compass);
+    this.el.classList.toggle("zoomed", zoomed);
+  }
+
   setHeading(bearing: number) {
     const b = ((bearing % 360) + 360) % 360;
+    const rose = this.el.querySelector<HTMLElement>(".held-compass .rose");
+    if (rose) rose.style.transform = `rotate(${-b}deg)`;
+    const deg = this.el.querySelector<HTMLElement>(".held-compass .deg");
+    if (deg) deg.textContent = `${Math.round(b)}°`;
     const tickW = 40; // px per 15°
     const offset = (360 + b) * (tickW / 15);
     this.strip.style.transform = `translateX(${-offset + this.compass.clientWidth / 2 - tickW / 2}px)`;
@@ -80,6 +97,27 @@ export class Hud {
     this.banner.classList.add("show");
     clearTimeout(this.bannerTimer);
     this.bannerTimer = window.setTimeout(() => this.banner.classList.remove("show"), 4500);
+  }
+
+  /** Health bar (only shown while hurt). */
+  setHealth(hp: number, max: number) {
+    const bar = this.el.querySelector<HTMLElement>(".health")!;
+    bar.classList.toggle("hidden", hp >= max);
+    (bar.firstElementChild as HTMLElement).style.width = `${Math.max(0, (hp / max) * 100)}%`;
+    bar.classList.toggle("low", hp < max * 0.3);
+  }
+
+  /** Red flash at the screen edges when you take a hit. */
+  hurtFlash() {
+    const el = this.el.querySelector<HTMLElement>(".hurt")!;
+    el.classList.remove("on");
+    void el.offsetWidth; // restart the animation
+    el.classList.add("on");
+  }
+
+  /** First person shows a small centre dot. */
+  setCrosshair(on: boolean) {
+    this.el.classList.toggle("fp", on);
   }
 
   setPrompt(text: string | null) {

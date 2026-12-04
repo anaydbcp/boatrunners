@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
-import type { AnimState, OnlinePlayer, Vec3 } from "../../shared/protocol";
+import type { AnimState, LookId, LookStyle, OnlinePlayer, Vec3 } from "../../shared/protocol";
 import type { CharacterAsset } from "../assets/Assets";
 import { CharacterView } from "../player/CharacterView";
 import { SnapshotBuffer } from "./interp";
@@ -12,12 +12,27 @@ class Remote {
   snaps = new SnapshotBuffer();
   anim: AnimState = "idle";
   boatId: string | null = null;
+  held: string | null = null;
+  lantern: THREE.PointLight | null = null;
+  private last = new THREE.Vector3();
+  speed = 0;
+  /** smoothed horizontal speed from the interpolated position, so remote feet match their motion */
+  track(pos: THREE.Vector3, dt: number) {
+    if (dt > 0) {
+      const v = Math.hypot(pos.x - this.last.x, pos.z - this.last.z) / dt;
+      this.speed += (Math.min(v, 12) - this.speed) * Math.min(1, dt * 8);
+    }
+    this.last.copy(pos);
+  }
+  exact = true;
   constructor(
     public id: string,
     public name: string,
+    public look: LookId | undefined,
+    public style: LookStyle | undefined,
     charAsset: CharacterAsset | null,
   ) {
-    this.view = new CharacterView(charAsset);
+    this.view = new CharacterView(charAsset, style);
     const el = document.createElement("div");
     el.className = "nameplate";
     el.textContent = name;
@@ -32,23 +47,26 @@ export class RemotePlayers {
   private map = new Map<string, Remote>();
   constructor(
     private scene: THREE.Scene,
-    private charFor: (id: string) => CharacterAsset | null,
+    private charFor: (id: string, look?: string) => { asset: CharacterAsset | null; exact: boolean },
     private boats: Map<string, Boat>,
   ) {}
 
   upsert(p: OnlinePlayer, now: number) {
     let r = this.map.get(p.id);
     if (!r) {
-      r = new Remote(p.id, p.name, this.charFor(p.id));
+      const c = this.charFor(p.id, p.look);
+      r = new Remote(p.id, p.name, p.look, p.style, c.asset);
+      r.exact = c.exact;
       this.map.set(p.id, r);
       this.scene.add(r.view.root);
     }
     this.state(p.id, p.p, p.r, p.a, p.boatId, now);
   }
 
-  state(id: string, p: Vec3, r: number, a: AnimState, boatId: string | null, now: number) {
+  state(id: string, p: Vec3, r: number, a: AnimState, boatId: string | null, now: number, held?: string) {
     const rp = this.map.get(id);
     if (!rp) return;
+    rp.held = held ?? null;
     rp.snaps.push(now, p, [0, 0, 0, 1], r);
     rp.anim = a;
     rp.boatId = boatId;
@@ -66,11 +84,29 @@ export class RemotePlayers {
     for (const id of [...this.map.keys()]) this.remove(id);
   }
 
-  update(dt: number, renderNow: number) {
+  /** Other players as the wildlife sees them (positions from their latest state). */
+  wildPlayers() {
+    return [...this.map.values()].map((r) => ({ id: r.id, pos: r.view.root.position, swimming: r.anim === "swim" || r.anim === "swim_idle", exposed: !r.boatId }));
+  }
+
+  update(dt: number, renderNow: number, night = 0) {
     for (const r of this.map.values()) {
+      // a friend's lantern lights up the night around them too
+      if (r.held === "lantern" && !r.lantern) {
+        r.lantern = new THREE.PointLight(0xffb259, 0, 22, 1.6);
+        r.lantern.position.set(0, 1.25, -0.4);
+        r.view.root.add(r.lantern);
+      } else if (r.held !== "lantern" && r.lantern) {
+        r.lantern.removeFromParent();
+        r.lantern.dispose();
+        r.lantern = null;
+      }
+      if (r.lantern) r.lantern.intensity = 1.5 + 26 * night;
+      if (!r.exact) this.swapWhenLoaded(r);
       const boat = r.boatId ? this.boats.get(r.boatId) : undefined;
       if (boat) {
-        boat.seatWorld(r.view.root.position);
+        if (boat.driver !== r.id && boat.passengers.includes(r.id)) boat.passengerSeatWorld(r.id, r.view.root.position);
+        else boat.seatWorld(r.view.root.position);
         r.view.root.rotation.y = boat.yaw;
       } else {
         const s = r.snaps.sample(renderNow - 120);
@@ -79,9 +115,29 @@ export class RemotePlayers {
           r.view.root.rotation.y = s.r ?? 0;
         }
       }
-      r.view.setAnim(r.anim);
+      r.track(r.view.root.position, dt);
+      r.view.setAnim(r.anim, r.anim === "walk" || r.anim === "run" ? r.speed : undefined);
       r.view.update(dt);
     }
+  }
+
+  /** Rebuild a remote's character once their chosen look has downloaded (keeps nameplate + animation state). */
+  private swapWhenLoaded(r: Remote) {
+    const c = this.charFor(r.id, r.look);
+    if (!c.exact) return;
+    const old = r.view;
+    r.view = new CharacterView(c.asset, r.style);
+    r.view.root.position.copy(old.root.position);
+    r.view.root.rotation.copy(old.root.rotation);
+    r.view.root.add(r.label);
+    if (r.lantern) r.view.root.add(r.lantern);
+    old.dispose();
+    this.scene.add(r.view.root);
+    r.exact = true;
+  }
+
+  nameOf(id: string): string | null {
+    return this.map.get(id)?.name ?? null;
   }
 
   get count() {

@@ -53,6 +53,35 @@ const CHARACTERS = {
     headWeight: 0.5,
     hairColor: [112, 62, 38],
   },
+  // extra player looks (picked in the main menu). Rangers wear a hood, so no scalp hair (it would poke through).
+  fisher_m: {
+    outfit: path.join(OUTFITS, "Male_Peasant.gltf"),
+    body: path.join(BODIES, "Superhero_Male_FullBody.gltf"),
+    hair: [path.join(HAIR, "Hair_Buzzed.gltf"), path.join(HAIR, "Hair_Beard.gltf")],
+    headWeight: 0.5,
+    hairColor: [38, 30, 26],
+  },
+  fisher_f: {
+    outfit: path.join(OUTFITS, "Female_Peasant.gltf"),
+    body: path.join(BODIES, "Superhero_Female_FullBody.gltf"),
+    hair: [path.join(HAIR, "Hair_Long.gltf")],
+    headWeight: 0.5,
+    hairColor: [30, 24, 22],
+  },
+  ranger_m: {
+    outfit: path.join(OUTFITS, "Male_Ranger.gltf"),
+    body: path.join(BODIES, "Superhero_Male_FullBody.gltf"),
+    hair: [path.join(HAIR, "Hair_Beard.gltf")],
+    headWeight: 0.5,
+    hairColor: [86, 58, 36],
+  },
+  ranger_f: {
+    outfit: path.join(OUTFITS, "Female_Ranger.gltf"),
+    body: path.join(BODIES, "Superhero_Female_FullBody.gltf"),
+    hair: [],
+    headWeight: 0.5,
+    hairColor: [60, 40, 30],
+  },
 };
 
 // Final clip name -> UAL1 source clip. `synth` clips are generated (see synthWave).
@@ -387,8 +416,12 @@ async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const ual = await io.read(UAL);
   const ualSkel = skeletonInfo(ual);
-  const manifest = {};
+  // `node build-character.mjs ranger_m ranger_f` rebuilds just those and keeps the others in characters.json
+  const only = process.argv.slice(2);
+  const manifestPath = path.join(OUT_DIR, "characters.json");
+  const manifest = only.length && fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : {};
   for (const [id, recipe] of Object.entries(CHARACTERS)) {
+    if (only.length && !only.includes(id)) continue;
     const r = await buildCharacter(id, recipe, ual, ualSkel);
     const kb = (fs.statSync(r.out).size / 1024).toFixed(0);
     console.log(`${id}: ${path.relative(ROOT, r.out)} ${kb} KB, height ${r.height} m (minY ${r.minY.toFixed(3)})`);

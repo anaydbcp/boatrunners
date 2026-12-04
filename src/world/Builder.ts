@@ -8,12 +8,28 @@ import type { Assets } from "../assets/Assets";
  */
 export class StaticBatch {
   private items: { geo: THREE.BufferGeometry; mat: THREE.Material; m: THREE.Matrix4 }[] = [];
+  private pending: { path: string; m: THREE.Matrix4 }[] = [];
   constructor(private assets: Assets) {}
 
-  async add(path: string, pos: THREE.Vector3, yaw = 0, scale = 1, parent?: THREE.Matrix4) {
-    const model = await this.assets.model(path);
+  /**
+   * Queue a placement. Models are fetched in parallel (the load starts here, nothing waits on it) and resolved in
+   * build(), so building a village no longer does one network round-trip per new piece in sequence.
+   */
+  add(path: string, pos: THREE.Vector3, yaw = 0, scale = 1, parent?: THREE.Matrix4): void {
     const m = new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(scale, scale, scale));
     if (parent) m.premultiply(parent);
+    this.pending.push({ path, m });
+    void this.assets.model(path).catch(() => {});
+  }
+
+  private async resolve() {
+    const paths = [...new Set(this.pending.map((p) => p.path))];
+    const models = new Map(await Promise.all(paths.map(async (p) => [p, await this.assets.model(p)] as const)));
+    for (const { path, m } of this.pending) this.place(models.get(path)!, m);
+    this.pending = [];
+  }
+
+  private place(model: Awaited<ReturnType<Assets["model"]>>, m: THREE.Matrix4) {
     for (const p of model.parts) {
       const mats = Array.isArray(p.material) ? p.material : [p.material];
       if (mats.length === 1) this.items.push({ geo: p.geometry, mat: mats[0], m: m.clone().multiply(p.matrix) });
@@ -28,10 +44,10 @@ export class StaticBatch {
         }
       }
     }
-    return model.bounds;
   }
 
-  build(name = "static"): THREE.Group {
+  async build(name = "static"): Promise<THREE.Group> {
+    await this.resolve();
     const out = new THREE.Group();
     out.name = name;
     const groups = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[] }>();
@@ -139,6 +155,17 @@ export async function composeHouse(batch: StaticBatch, spec: HouseSpec, world: T
         if (f === 0 && s.out === 0 && k === mid) piece = `Wall_${kind}_Door_Round`;
         else if (rnd() < 0.55) piece = kind === "Plaster" ? (rnd() < 0.5 ? "Wall_Plaster_Window_Wide_Round" : "Wall_Plaster_Window_Thin_Round") : rnd() < 0.5 ? "Wall_UnevenBrick_Window_Wide_Round" : "Wall_UnevenBrick_Window_Thin_Round";
         await add(piece, x, y, z, s.out + conv.wallYaw);
+        if (piece.includes("Window")) {
+          // glazed frame in the opening + shutters outside (mostly open), so windows aren't bare holes
+          const size = piece.includes("Wide") ? "Wide" : "Thin";
+          await add(`Window_${size}_Round1`, x, y, z, s.out + conv.wallYaw);
+          const r = rnd();
+          if (r < 0.7) await add(`WindowShutters_${size}_Round_${r < 0.6 ? "Open" : "Closed"}`, x, y, z, s.out + conv.wallYaw);
+        } else if (!piece.includes("Door") && f === spec.floors - 1 && s.out !== 0 && rnd() < 0.3) {
+          // ivy hanging from the eaves on side/back walls
+          const ox = Math.sin(s.out) * 0.1, oz = Math.cos(s.out) * 0.1;
+          await add(rnd() < 0.5 ? "Prop_Vine1" : "Prop_Vine2", x + ox, y + 2.75, z + oz, s.out + conv.wallYaw);
+        }
         if (piece.includes("Door")) {
           // door leaf hinges at its origin: wall-local (-0.55, 0, -0.10)
           const o = new THREE.Vector3(-0.55, 0, -0.1).applyAxisAngle(new THREE.Vector3(0, 1, 0), s.out);
@@ -150,6 +177,9 @@ export async function composeHouse(batch: StaticBatch, spec: HouseSpec, world: T
     const corners: [number, number, number][] = [[W / 2, -D / 2, 0], [-W / 2, -D / 2, Math.PI / 2], [-W / 2, D / 2, Math.PI], [W / 2, D / 2, -Math.PI / 2]];
     for (const [cx, cz, ry] of corners) await add("Corner_Exterior_Wood", cx, y, cz, ry);
   }
+  // lantern on the front wall beside the door
+  const doorX = -W / 2 + T / 2 + Math.floor(spec.w / 2) * T;
+  await batch.add("props/Lantern_Wall", new THREE.Vector3(doorX - 1, 1.35, D / 2 + 0.09), 0, 1, world);
   // roof: ridge runs along z; gables at front/back
   const top = spec.floors * H;
   const key = `${W}x${D}`;

@@ -32,7 +32,10 @@ export function waveTime(nowMs: number): number {
   return (nowMs % 3_600_000) / 1000;
 }
 
-export function waveHeight(x: number, z: number, t: number, scale = 1): number {
+/** Sea state multiplier (storms raise it); applies to the CPU waves and, via uWaveScale, the water shader. */
+export const sea = { scale: 1 };
+
+export function waveHeight(x: number, z: number, t: number, scale = sea.scale): number {
   let h = 0;
   for (let i = 0; i < WAVES.length; i++) {
     const w = WAVES[i];
@@ -42,7 +45,7 @@ export function waveHeight(x: number, z: number, t: number, scale = 1): number {
 }
 
 /** Surface normal (unnormalised gradient form) at x,z. */
-export function waveNormal(x: number, z: number, t: number, scale = 1): [number, number, number] {
+export function waveNormal(x: number, z: number, t: number, scale = sea.scale): [number, number, number] {
   let dx = 0,
     dz = 0;
   for (let i = 0; i < WAVES.length; i++) {

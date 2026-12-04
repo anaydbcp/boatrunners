@@ -157,18 +157,18 @@ async function main() {
 
   const a = await connect(w.id, A);
   const wa = await a.waitFor((m) => m.t === "welcome", "A welcome");
-  ok(wa.protocol === 1 && wa.you.id === A.id && wa.you.role === "owner", "A welcome.you");
+  ok(wa.protocol === 6 && wa.you.id === A.id && wa.you.role === "owner", "A welcome.you");
   ok(wa.save === null, "A first join save is null");
-  ok(JSON.stringify(wa.world.spawn) === JSON.stringify([0, 2, 60]) && wa.world.id === w.id && typeof wa.world.seed === "number", "A welcome.world");
+  ok(JSON.stringify(wa.world.spawn) === JSON.stringify([-23.5, 2.1, 64]) /* shared/harbour.ts HARBOUR_SPAWN */ && wa.world.id === w.id && typeof wa.world.seed === "number", "A welcome.world");
   ok(wa.online.length === 0, "A sees nobody online");
   const boatA = wa.boats.find((b) => b.owner === A.id);
-  ok(boatA && boatA.kind === "thung_chai" && boatA.driver === null && JSON.stringify(boatA.q) === "[0,0,0,1]", "A starter boat exists");
-  ok(JSON.stringify(boatA.p) === JSON.stringify([-6, 0, 78]), "A starter boat at slot 0");
+  ok(boatA && boatA.kind === "rowboat" && boatA.driver === null && JSON.stringify(boatA.q) === "[0,0,0,1]", "A starter boat exists");
+  ok(JSON.stringify(boatA.p) === JSON.stringify([-34.5, 0, 90]), "A starter boat at slot 0");
 
   const b = await connect(w.id, B);
   const wb = await b.waitFor((m) => m.t === "welcome", "B welcome");
   ok(wb.online.length === 1 && wb.online[0].id === A.id, "B sees A online");
-  ok(wb.boats.length === 2 && wb.boats.some((x) => x.owner === B.id && x.p[0] === -2), "B starter boat at slot 1, sees both boats");
+  ok(wb.boats.length === 2 && wb.boats.some((x) => x.owner === B.id && x.p[0] === -17.5), "B starter boat at slot 1, sees both boats");
 
   const joinMsg = await a.waitFor((m) => m.t === "join", "A gets join");
   ok(joinMsg.player.id === B.id && joinMsg.player.name === "Bao", "A gets B join");
@@ -187,7 +187,7 @@ async function main() {
   b.send({ t: "boat", id: boatA.id, p: [99, 0, 99], q: [0, 0, 0, 1] }); // not driver: ignored
   a.send({ t: "board", id: boatA.id });
   const boarded = await b.waitFor((m) => m.t === "boat" && m.boat.id === boatA.id, "B gets board update");
-  ok(boarded.boat.driver === A.id && boarded.boat.p[0] === -6, "A boards; B sees driver (non-driver boat msg ignored)");
+  ok(boarded.boat.driver === A.id && boarded.boat.p[0] === -34.5, "A boards; B sees driver (non-driver boat msg ignored)");
   await a.waitFor((m) => m.t === "boat" && m.boat.driver === A.id, "A gets own board confirm");
 
   b.send({ t: "board", id: boatA.id });
@@ -265,6 +265,133 @@ async function main() {
   ok(wsRevoked === 403, "revoked member ws -> 403");
 
   await a3.close();
+
+  // ride along: R rows, P rides, Q finds the boat full; looks are relayed
+  {
+    const R = ident("Rower"), P = ident("Passenger"), Q = ident("Third");
+    const made = await post("/worlds", { player: R, worldName: "Ride test" });
+    const rw = made.json.world;
+    for (const x of [P, Q]) ok((await post("/worlds/join", { player: x, invite: rw.invite })).status === 200, `${x.name} joins ride world`);
+    const r = await connect(rw.id, R);
+    const wr = await r.waitFor((m) => m.t === "welcome", "R welcome");
+    const boat = wr.boats.find((b) => b.owner === R.id);
+    r.send({ t: "board", id: boat.id });
+    await r.waitFor((m) => m.t === "boat" && m.boat.driver === R.id, "R drives");
+    const pc = await connect(rw.id, P);
+    await pc.waitFor((m) => m.t === "welcome", "P welcome");
+    pc.send({ t: "ride", id: boat.id });
+    const rideMsg = await pc.waitFor((m) => m.t === "boat" && m.boat.id === boat.id && (m.boat.passengers ?? []).includes(P.id), "P riding");
+    ok(rideMsg.boat.driver === R.id, "driver kept while P rides");
+    await r.waitFor((m) => m.t === "boat" && (m.boat.passengers ?? []).includes(P.id), "R sees passenger");
+    const qc = await connect(rw.id, Q);
+    await qc.waitFor((m) => m.t === "welcome", "Q welcome");
+    qc.send({ t: "ride", id: boat.id });
+    const full = await qc.waitFor((m) => m.t === "error", "Q rejected");
+    ok(/room/.test(full.message), "full boat rejects a second passenger");
+    // shared wildlife: the earliest member online (R) is the host; the server only routes
+    ok(wr.host === R.id, "wildlife host = earliest member online");
+    qc.send({ t: "wild", a: [[0, 9, 9, 0, 0, 60]] }); // not the host: dropped
+    r.send({ t: "wild", a: [[0, 1, 2, 0, 1, 60]] });
+    const wq = await qc.waitFor((m) => m.t === "wild", "Q gets host snapshot");
+    ok(wq.a.length === 1 && wq.a[0][1] === 1, "host snapshot relayed; non-host snapshot ignored");
+    qc.send({ t: "hit", id: 0, dmg: 30 });
+    const hitMsg = await r.waitFor((m) => m.t === "hit", "host gets hit");
+    ok(hitMsg.from === Q.id && hitMsg.dmg === 30, "hits routed to the host");
+    r.send({ t: "hurt", to: Q.id, dmg: 12, x: 1, z: 2 });
+    const hurtMsg = await qc.waitFor((m) => m.t === "hurt", "Q bitten");
+    ok(hurtMsg.dmg === 12, "host's bite routed to the target player");
+    r.send({ t: "wkill", id: 0, by: Q.id });
+    const kill = await qc.waitFor((m) => m.t === "wkill", "kill broadcast");
+    ok(kill.by === Q.id, "kill credited to the striker");
+    r.send({ t: "state", p: [1, 2, 3], r: 0, a: "idle", boatId: null, h: "lantern" });
+    const held = await qc.waitFor((m) => m.t === "state" && m.id === R.id && m.h, "held item relayed");
+    ok(held.h === "lantern", "held tool travels with state");
+    // citybuilding: structures are shared, persisted, and only their builder (or the owner) can take them down
+    qc.send({ t: "build", kind: "hut", x: 10, z: 20, yaw: 0 });
+    const built = await r.waitFor((m) => m.t === "built" && m.s.kind === "hut", "R sees Q's cottage");
+    ok(built.s.owner === Q.id && built.s.x === 10, "build broadcast to everyone");
+    qc.send({ t: "build", kind: "castle", x: 0, z: 0, yaw: 0 }); // unknown blueprint: ignored
+    r.send({ t: "demolish", id: built.s.id }); // R is the world owner: allowed
+    const gone = await qc.waitFor((m) => m.t === "demolished", "demolish broadcast");
+    ok(gone.id === built.s.id, "world owner can take down anyone's building");
+    qc.send({ t: "build", kind: "fence", x: 5, z: 5, yaw: 1 });
+    const fence = await qc.waitFor((m) => m.t === "built" && m.s.kind === "fence", "fence built");
+    ok(!!fence.s.id, "fence placed");
+    // sleeping: by day, going to bed just reports who's asleep (the night only passes when everyone sleeps at night)
+    r.send({ t: "sleep", on: true });
+    const sl = await qc.waitFor((m) => m.t === "sleepers", "sleepers count");
+    ok(sl.n === 1 && sl.of >= 2, "sleep vote counted");
+    r.send({ t: "sleep", on: false });
+    // basket boat: launching creates one (shared with everyone); launching again moves the same boat
+    qc.send({ t: "launch", x: -40, z: 90, yaw: 0 });
+    const tb = await r.waitFor((m) => m.t === "boat" && m.boat.kind === "thung_chai", "R sees Q's basket boat");
+    ok(tb.boat.owner === Q.id && tb.boat.p[0] === -40, "basket boat launched");
+    qc.send({ t: "launch", x: -44, z: 92, yaw: 1 });
+    const tb2 = await r.waitFor((m) => m.t === "boat" && m.boat.kind === "thung_chai" && m.boat.p[0] === -44, "basket boat moved");
+    ok(tb2.boat.id === tb.boat.id, "one basket boat each (relaunch moves it)");
+    qc.send({ t: "launch", x: "nope", z: 1, yaw: 0 }); // ignored
+    pc.send({ t: "unride", id: boat.id });
+    await r.waitFor((m) => m.t === "boat" && !(m.boat.passengers ?? []).includes(P.id), "P got out");
+    pc.send({ t: "ride", id: boat.id });
+    await r.waitFor((m) => m.t === "boat" && (m.boat.passengers ?? []).includes(P.id), "P back in");
+    await pc.close();
+    await r.waitFor((m) => m.t === "boat" && !(m.boat.passengers ?? []).includes(P.id), "passenger dropped on disconnect");
+    ok(true, "passenger seat freed when they leave");
+    // look relay
+    const url = `${WS_BASE}/worlds/${rw.id}/ws?pid=${encodeURIComponent(P.id)}&secret=${P.secret}&name=Passenger&look=ranger_f&style=1,2,3`;
+    const lw = new WebSocket(url);
+    const joined = await r.waitFor((m) => m.t === "join" && m.player.id === P.id && m.player.look, "P rejoins with a look");
+    ok(joined.player.look === "ranger_f", "look relayed to other players");
+    ok(JSON.stringify(joined.player.style) === "[1,2,3]", "style (hair/dye/skin) relayed");
+    lw.close();
+    await qc.close();
+    // inventory: starter kit on first join, changes persist across sessions, junk is rejected
+    ok(JSON.stringify(wr.inv) === JSON.stringify({ compass: 1, binoculars: 1 }), "starter inventory in welcome");
+    r.send({ t: "inv", inv: { compass: 1 } });
+    r.send({ t: "inv", inv: { compass: 1, "not-an-item": 5 } }); // ignored
+    // recall: R's boat goes back to its mooring and the driver seat is cleared
+    r.send({ t: "boat", id: boat.id, p: [120, 0, 140], q: [0, 0, 0, 1] });
+    r.send({ t: "recall" });
+    const recalled = await r.waitFor((m) => m.t === "boat" && m.boat.id === boat.id && m.boat.driver === null && m.boat.p[2] !== 140, "recall broadcast");
+    ok(JSON.stringify(recalled.boat.p) === JSON.stringify([-34.5, 0, 90]), "recall moors the boat at its dock slot");
+    await r.close();
+    await sleep(300);
+    const r2 = await connect(rw.id, R);
+    const wr2 = await r2.waitFor((m) => m.t === "welcome", "R rejoins");
+    ok(JSON.stringify(wr2.inv) === JSON.stringify({ compass: 1 }), "inventory persisted; invalid update ignored");
+    ok(wr2.structures.some((x) => x.kind === "fence") && !wr2.structures.some((x) => x.kind === "castle" || x.kind === "hut"), "structures persist in the welcome");
+    await r2.close();
+    // secret in the subprotocol header instead of the URL
+    const sp = new WebSocket(`${WS_BASE}/worlds/${rw.id}/ws?pid=${encodeURIComponent(R.id)}&name=Rower&v=2`, ["boatrunners", `s.${R.secret}`]);
+    const spWelcome = await new Promise((res) => {
+      sp.addEventListener("message", (ev) => {
+        const m = JSON.parse(ev.data);
+        if (m.t === "welcome") res(m);
+      });
+      sp.addEventListener("close", () => res(null));
+      setTimeout(() => res(null), 4000);
+    });
+    ok(spWelcome && spWelcome.you.id === R.id && sp.protocol === "boatrunners", "auth via WebSocket subprotocol (secret not in URL)");
+    sp.close();
+    await sleep(200);
+    // leave: Q leaves and the world drops out of their list; the owner can't leave
+    ok((await post(`/worlds/${rw.id}/leave`, { player: Q })).status === 200, "member can leave a world");
+    ok(!(await post("/worlds/mine", { player: Q })).json.worlds.some((x) => x.id === rw.id), "left world gone from /worlds/mine");
+    ok((await post(`/worlds/${rw.id}/leave`, { player: R })).status === 400, "owner cannot leave (must delete)");
+    ok((await post("/worlds/join", { player: Q, invite: rw.invite })).status === 200, "a member who left can rejoin with the invite");
+    // delete: only the owner; afterwards the invite and the world are gone
+    ok((await post(`/worlds/${rw.id}/delete`, { player: Q })).status === 403, "non-owner cannot delete");
+    ok((await post(`/worlds/${rw.id}/delete`, { player: R })).status === 200, "owner deletes the world");
+    ok((await post("/worlds/join", { player: P, invite: rw.invite })).status === 404, "deleted world's invite no longer works");
+    ok(!(await post("/worlds/mine", { player: R })).json.worlds.some((x) => x.id === rw.id), "deleted world gone from owner's list");
+    // too-old clients are told to update instead of failing silently
+    const old = new WebSocket(`${WS_BASE}/worlds/${w.id}/ws?pid=${encodeURIComponent(A.id)}&secret=${A.secret}&name=Anh&v=0`);
+    const kick = await new Promise((res) => {
+      old.addEventListener("message", (ev) => res(JSON.parse(ev.data)));
+      setTimeout(() => res(null), 4000);
+    });
+    ok(kick && kick.t === "kicked" && kick.reason === "outdated", "outdated client kicked with reason");
+  }
   console.log(`\nALL ${passed} CHECKS PASSED`);
 }
 

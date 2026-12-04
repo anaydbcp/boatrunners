@@ -1,0 +1,226 @@
+// Player-built structures: turns each shared Structure record into kit pieces, colliders, and gameplay hooks
+// (crafting stations, harvestable gardens, settlers' homes). Also builds the translucent "ghost" for placement.
+import * as THREE from "three";
+import { RAPIER as R, type Physics } from "../engine/physics";
+import type { Assets } from "../assets/Assets";
+import { BP as BLUEPRINTS, type BlueprintId, type Structure } from "../../shared/buildings";
+import { composeHouse, DEFAULT_CONV, StaticBatch } from "./Builder";
+import type { Terrain } from "./Terrain";
+import { waveHeight } from "./waves";
+
+const up = new THREE.Vector3(0, 1, 0);
+const DOCK_DECK = 1.25;
+
+type Piece = [path: string, x: number, y: number, z: number, yaw: number, scale?: number];
+
+/** Kit pieces per blueprint, in the structure's local frame (front = +z). */
+function pieces(kind: BlueprintId): Piece[] {
+  switch (kind) {
+    case "fence":
+      return [["medieval/Prop_WoodenFence_Single", 0, 0, 0, 0]];
+    case "lamp":
+      return [["medieval/Corner_Exterior_Wood", 0, 0, 0, 0], ["props/Lantern_Wall", 0, 1.55, 0.1, 0]];
+    case "stall":
+      return [["props/Stall_Empty", 0, 0, 0, 0], ["props/FarmCrate_Apple", 1.3, 0, 0.6, 0.3]];
+    case "garden":
+      return [
+        ["medieval/Prop_WoodenFence_Single", 0, 0, 1.8, 0], ["medieval/Prop_WoodenFence_Single", 0, 0, -1.8, 0],
+        ["medieval/Prop_WoodenFence_Single", 1.8, 0, 0, Math.PI / 2], ["medieval/Prop_WoodenFence_Single", -1.8, 0, 0, Math.PI / 2],
+        ["nature/Bush_Common_Flowers", -0.7, 0, -0.6, 0, 0.6], ["nature/Bush_Common_Flowers", 0.7, 0, 0.5, 1.2, 0.55], ["nature/Bush_Common_Flowers", -0.4, 0, 0.9, 2.1, 0.5],
+      ];
+    case "hearth": {
+      const p: Piece[] = [["props/Cauldron", 0, 0, 0, 0, 0.9]];
+      for (let i = 0; i < 9; i++) p.push(["nature/Pebble_Round_1", Math.cos((i / 9) * Math.PI * 2) * 1, 0, Math.sin((i / 9) * Math.PI * 2) * 1, i, 1.3]);
+      return p;
+    }
+    case "workbench":
+      return [["props/Workbench", 0, 0, 0, 0], ["props/Axe_Bronze", 0.55, 0.92, 0.1, Math.PI / 2]];
+    case "anvil":
+      return [["props/Anvil_Log", 0, 0, 0, 0], ["props/Whetstone", 1.2, 0, -0.1, -0.5]];
+    case "maptable":
+      return [["props/Table_Large", 0, 0, 0, 0], ["props/Scroll_1", -0.5, 0.815, 0.1, 0.3], ["props/Book_Stack_1", 0.8, 0.815, 0.1, 0.5]];
+    case "trap":
+      return [["medieval/Corner_Exterior_Wood", 0, -2.7, 0, 0], ["props/Cage_Small", 0.4, -0.45, 0, 0.4, 0.65], ["props/Rope_1", 0.08, 0.9, 0.12, 0]];
+    case "dock": {
+      const p: Piece[] = [];
+      for (const x of [-1, 1]) for (const z of [-1, 1]) p.push(["medieval/Floor_WoodDark", x, 0, z, 0]);
+      for (const x of [-2, 2]) for (const z of [-2, 2]) p.push(["medieval/Corner_Exterior_Wood", x, -3, z, 0]);
+      return p;
+    }
+    default:
+      return [];
+  }
+}
+
+export interface BuiltStructure {
+  s: Structure;
+  group: THREE.Group;
+  body: ReturnType<Physics["world"]["createRigidBody"]> | null;
+  base: number;
+  glow: THREE.Sprite | null;
+}
+
+let glowTex: THREE.Texture | null = null;
+function glowSprite() {
+  if (!glowTex) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,210,140,1)");
+    grad.addColorStop(0.3, "rgba(255,170,80,.5)");
+    grad.addColorStop(1, "rgba(255,150,60,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    glowTex = new THREE.CanvasTexture(c);
+  }
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  sp.scale.setScalar(2.2);
+  return sp;
+}
+
+export class Structures {
+  readonly group = new THREE.Group();
+  readonly built = new Map<string, BuiltStructure>();
+
+  constructor(
+    scene: THREE.Scene,
+    private terrain: Terrain,
+    private assets: Assets,
+    private physics: Physics,
+  ) {
+    this.group.name = "structures";
+    scene.add(this.group);
+  }
+
+  /** Ground height a structure sits at: the lowest corner of its footprint (docks: fixed deck height). */
+  baseY(kind: BlueprintId, x: number, z: number) {
+    if (BLUEPRINTS[kind].water) return 0;
+    const r = BLUEPRINTS[kind].r * 0.6;
+    let h = Infinity;
+    for (const [ox, oz] of [[0, 0], [r, r], [-r, r], [r, -r], [-r, -r]]) h = Math.min(h, this.terrain.heightAt(x + ox, z + oz));
+    return h;
+  }
+
+  /** Can `kind` go here? Land: dry and fairly flat. Dock: over shallow water. */
+  valid(kind: BlueprintId, x: number, z: number, t: number): boolean {
+    const bp = BLUEPRINTS[kind];
+    const h = this.terrain.heightAt(x, z);
+    if (bp.water) {
+      const depth = waveHeight(x, z, t) - h;
+      return depth > 0.2 && depth < 5;
+    }
+    if (h < 0.35) return false;
+    const r = bp.r * 0.7;
+    let lo = Infinity, hi = -Infinity;
+    for (const [ox, oz] of [[r, r], [-r, r], [r, -r], [-r, -r], [0, 0]]) {
+      const hh = this.terrain.heightAt(x + ox, z + oz);
+      lo = Math.min(lo, hh);
+      hi = Math.max(hi, hh);
+    }
+    if (hi - lo > (bp.home ? 1.6 : 0.9)) return false;
+    // keep clear of other buildings (fences may line up end to end)
+    for (const b of this.built.values()) {
+      const other = BLUEPRINTS[b.s.kind];
+      const gap = kind === "fence" && b.s.kind === "fence" ? 0.4 : (bp.r + other.r) * 0.8;
+      if (Math.hypot(b.s.x - x, b.s.z - z) < gap) return false;
+    }
+    return true;
+  }
+
+  private async makeGroup(kind: BlueprintId, base: number, yaw: number, x: number, z: number) {
+    const batch = new StaticBatch(this.assets);
+    await this.fill(batch, kind, base, yaw, x, z);
+    return batch.build(`structure:${kind}`);
+  }
+
+  /** Queue one structure's pieces into a batch (many structures can share one batch: one set of draw calls). */
+  private async fill(batch: StaticBatch, kind: BlueprintId, base: number, yaw: number, x: number, z: number) {
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(x, base, z), new THREE.Quaternion().setFromAxisAngle(up, yaw), new THREE.Vector3(1, 1, 1));
+    if (kind === "hut" || kind === "house") {
+      const big = kind === "house";
+      const spec = { w: big ? 3 : 2, d: big ? 4 : 3, floors: big ? 2 : 1, wall: big ? "UnevenBrick" : "Plaster", upper: "Plaster", chimney: true, seed: Math.floor(x * 31 + z * 17) } as const;
+      // stone footing so a sloped site doesn't leave the floor hanging
+      for (let i = 0; i < spec.w; i++)
+        for (let j = 0; j < spec.d; j++) batch.add("medieval/Floor_UnevenBrick", new THREE.Vector3(-spec.w + 1 + i * 2, -0.02, -spec.d + 1 + j * 2), 0, 1, m);
+      await composeHouse(batch, { ...spec }, m, DEFAULT_CONV);
+    } else {
+      const deck = kind === "dock" ? DOCK_DECK : 0;
+      for (const [path, px, py, pz, pyaw, sc] of pieces(kind)) batch.add(path, new THREE.Vector3(px, py + deck, pz), pyaw, sc ?? 1, m);
+    }
+  }
+
+  async add(s: Structure): Promise<BuiltStructure> {
+    const base = this.baseY(s.kind, s.x, s.z);
+    const group = await this.makeGroup(s.kind, base, s.yaw, s.x, s.z);
+    this.group.add(group);
+    return this.register(s, base, group);
+  }
+
+  /** Many fixed structures (a whole town) merged into one batch: a handful of draw calls instead of hundreds. */
+  async addMany(list: Structure[]): Promise<BuiltStructure[]> {
+    const batch = new StaticBatch(this.assets);
+    const bases = list.map((s) => this.baseY(s.kind, s.x, s.z));
+    await Promise.all(list.map((s, i) => this.fill(batch, s.kind, bases[i], s.yaw, s.x, s.z)));
+    const group = await batch.build("structures:batch");
+    this.group.add(group);
+    return list.map((s, i) => this.register(s, bases[i], group));
+  }
+
+  private register(s: Structure, base: number, group: THREE.Group): BuiltStructure {
+    const body = this.physics.world.createRigidBody(R.RigidBodyDesc.fixed());
+    const q = new THREE.Quaternion().setFromAxisAngle(up, s.yaw);
+    const box = (hx: number, hy: number, hz: number, cy: number) =>
+      this.physics.world.createCollider(R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(s.x, base + cy, s.z).setRotation(q), body);
+    switch (s.kind) {
+      case "hut": box(2, 1.8, 3, 1.8); break;
+      case "house": box(3, 3.4, 4, 3.4); break;
+      case "dock": box(2, 0.12, 2, DOCK_DECK - 0.1); break;
+      case "trap": box(0.15, 1.2, 0.15, 0.2); break;
+      case "fence": box(1.03, 0.45, 0.08, 0.45); break;
+      case "lamp": box(0.12, 1.5, 0.12, 1.5); break;
+      case "garden": box(1.85, 0.45, 1.85, 0.45); break;
+      default: box(BLUEPRINTS[s.kind].r * 0.7, 0.5, 0.5, 0.5);
+    }
+    let glow: THREE.Sprite | null = null;
+    if (s.kind === "lamp" || s.kind === "hearth") {
+      glow = glowSprite();
+      glow.position.copy(new THREE.Vector3(0, s.kind === "lamp" ? 2.35 : 0.35, s.kind === "lamp" ? 0.95 : 0).applyQuaternion(q).add(new THREE.Vector3(s.x, base, s.z)));
+      if (s.kind === "hearth") glow.scale.setScalar(1.6);
+      this.group.add(glow);
+    }
+    const b: BuiltStructure = { s, group, body, base, glow };
+    this.built.set(s.id, b);
+    return b;
+  }
+
+  remove(id: string) {
+    const b = this.built.get(id);
+    if (!b) return;
+    b.glow?.removeFromParent();
+    if (b.body) this.physics.world.removeRigidBody(b.body);
+    this.built.delete(id);
+    // a shared (batched) group goes once nothing built from it is left
+    if (![...this.built.values()].some((o) => o.group === b.group)) b.group.removeFromParent();
+  }
+
+  /** Lamps glow at night. */
+  setNight(n: number) {
+    for (const b of this.built.values()) if (b.glow) b.glow.material.opacity = b.s.kind === "hearth" ? 0.55 + 0.45 * n : 0.15 + 0.85 * n;
+  }
+
+  /** A see-through preview of `kind` for placement (green/red tint set with setGhostValid). */
+  async ghost(kind: BlueprintId): Promise<THREE.Group> {
+    const g = await this.makeGroup(kind, 0, 0, 0, 0);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x66ff88, transparent: true, opacity: 0.38, depthWrite: false });
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) {
+        m.material = mat;
+        m.castShadow = false;
+      }
+    });
+    g.userData.mat = mat;
+    return g;
+  }
+}
