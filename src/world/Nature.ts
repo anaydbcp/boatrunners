@@ -661,7 +661,8 @@ export class Nature {
             const kind = north > 0.6 && coast < 22 && rnd() < 0.35 ? pick(twisted) : tall && rnd() < 0.55 ? pick(pines) : pick(trees);
             // saplings at the edges of groves, old giants in their hearts
             const sapling = grove < 0.55 && rnd() < 0.3;
-            const s = sapling ? 0.4 + rnd() * 0.25 : (0.75 + rnd() * 0.55) * (0.85 + grove * 0.3);
+            // (taller and far more varied than before: lone shade trees and grove giants tower over you)
+            const s = sapling ? 0.55 + rnd() * 0.35 : (1.05 + rnd() ** 1.5 * 1.3) * (0.85 + grove * 0.55);
             tree(jx, jz, kind, s);
             understory(jx, jz, b === BIOME.FOREST || grove > 0.5, sapling ? 1 : 1 + Math.floor(rnd() * 4));
           } else if (r < treeP + 0.0025 && grove > 0.65) tree(jx, jz, pick(dead), 0.6 + rnd() * 0.3);

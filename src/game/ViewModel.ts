@@ -21,7 +21,7 @@ const HOLD: Partial<Record<ItemId, { down: Pose; up?: Pose }>> = {
   bamboo_rod: { down: P(0.22, -0.2, -0.36, -1.0, 0, -0.12) },
   lantern: { down: P(0.2, -0.17, -0.45, 0, 0, 0) },
   binoculars: { down: P(0.2, -0.19, -0.42, -0.2, 0, 0), up: P(0, -0.02, -0.16, 0, 0, 0) },
-  map: { down: P(0.22, -0.2, -0.42, -1.1, 0.3, 0.2), up: P(0.2, -0.21, -0.46, -0.25, 0, 0) },
+  map: { down: P(0.26, -0.22, -0.42, -1.2, 0.5, 0.3), up: P(0.2, -0.21, -0.46, -0.25, 0, 0) },
   compass: { down: P(0.2, -0.19, -0.42, 0.25, 0, 0), up: P(0.02, -0.11, -0.3, 0.95, 0, 0) },
   basket_boat: { down: P(0.0, -0.2, -0.55, 0.2, 0, 0) },
 };
@@ -130,6 +130,8 @@ export class ViewModel {
     }
     this.right.quaternion.copy(q);
     this.right.visible = !!id || swing > 0;
+    // a lowered map is folded small at your side; it opens out as you raise it
+    if (this.rightItem) this.rightItem.scale.setScalar(id === "map" ? 0.3 + 0.7 * k : 1);
 
     // the map is held in both hands; the compass (if you have one) comes up in the left beside it
     const mapUp = id === "map" && k > 0.05;

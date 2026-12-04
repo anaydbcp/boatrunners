@@ -1300,7 +1300,7 @@ export class Game {
   private applySettings(s: Settings) {
     const r = this.ctx.renderer;
     const dpr = window.devicePixelRatio || 1;
-    const ratio = s.quality === "low" ? 1 : s.quality === "medium" ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
+    const ratio = s.quality === "low" ? 1 : s.quality === "medium" ? Math.min(dpr, 1.25) : Math.min(dpr, 1.5); // (2× on retina was fill-bound)
     if (r.getPixelRatio() !== ratio) {
       r.setPixelRatio(ratio);
       r.setSize(window.innerWidth, window.innerHeight);

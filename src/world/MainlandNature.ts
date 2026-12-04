@@ -18,7 +18,7 @@ import { addWind } from "./Wind";
 
 const CELL = 128;
 const SUPER = 512;
-const NEAR = 250; // cell-centre distance for full meshes
+const NEAR = 190; // cell-centre distance for full meshes (impostors beyond)
 const DETAIL = 150;
 const FAR = 1500;
 const up = new THREE.Vector3(0, 1, 0);
@@ -148,40 +148,52 @@ export class MainlandNature {
           }
         } else if (p.b === BIOME.FOREST) {
           const f = mainlandForest(x, z, coastX(z) - x);
-          if (r < 0.55 * f + 0.1) {
-            const kind = p.h > 42 && rnd() < 0.7 ? PINES[Math.floor(rnd() * 5)] : rnd() < 0.08 ? TWISTED[Math.floor(rnd() * 3)] : TREES[Math.floor(rnd() * 5)];
-            const s = put(kind, x, y, z, 0.9 + rnd() * 0.7, true, leafTint());
+          // winding trails through the woods, and sunny glades
+          const trail = Math.abs(fbm(x * 0.006 + 77, z * 0.006 - 31, 2)) < 0.04;
+          const glade = smoothstep(0.25, 0.45, fbm(x * 0.018 - 5, z * 0.018 + 9, 2));
+          // old growth: towering trees in the hearts of the big forests
+          const ancient = smoothstep(0.3, 0.6, fbm(x * 0.004 + 12, z * 0.004 - 40, 2)) * f;
+          if (!trail && r < (0.62 * f + 0.1) * (1 - glade * 0.85)) {
+            const pine = p.h > 42 && rnd() < 0.7;
+            const kind = pine ? PINES[Math.floor(rnd() * 5)] : rnd() < 0.08 ? TWISTED[Math.floor(rnd() * 3)] : TREES[Math.floor(rnd() * 5)];
+            const giant = rnd() < 0.15 + ancient * 0.55;
+            const size = giant ? 3 + rnd() * 1.9 : 1.4 + rnd() ** 1.5 * 1.4;
+            const s = put(kind, x, y, z, size, true, leafTint());
             resource("tree", x, p.h, z);
             cols.push({ x, y: p.h, z, r: 0.3 * s, h: 4 * s });
           }
         } else if (p.b === BIOME.SAND) {
-          if (p.coast > 5 && r < 0.06) {
+          if (p.coast > 5 && r < 0.06 && coastX(z) - x < 320) {
             put(PALMS[Math.floor(rnd() * 2)], x, y, z, 2.4 + rnd() * 1, true, NO_TINT, 0.16);
             resource("palm", x, p.h, z);
             cols.push({ x, y: p.h, z, r: 0.3, h: 6 });
           }
         } else if (p.b === BIOME.FIELD) {
-          // a coconut palm or two standing over the paddies
-          if (r < 0.006) {
+          // a coconut palm or two standing over the paddies near the coast
+          if (r < 0.006 && coastX(z) - x < 500) {
             put(PALMS[Math.floor(rnd() * 2)], x, y, z, 2.6 + rnd() * 0.8, true, NO_TINT, 0.12);
             resource("palm", x, p.h, z);
             cols.push({ x, y: p.h, z, r: 0.3, h: 6 });
           }
         } else if (p.b === BIOME.ROCK) {
           if (r < 0.12) {
-            put(ROCKS[Math.floor(rnd() * 3)], x, p.h - 0.4, z, 1.4 + rnd() * 2.2, false, NO_TINT, 0.3);
+            const s = put(ROCKS[Math.floor(rnd() * 3)], x, p.h - 0.4, z, 1.4 + rnd() * 2.2, false, NO_TINT, 0.3);
             if (rnd() < 0.5) resource(rnd() < 0.5 ? "ironrock" : "rock", x, p.h, z);
+            cols.push({ x, y: p.h - 0.6, z, r: 0.6 * s, h: 1.1 * s });
           }
         } else if (p.b === BIOME.GRASS) {
           const grove = smoothstep(0.15, 0.5, fbm(x * 0.012, z * 0.012, 2));
           if (r < 0.015 + 0.2 * grove) {
-            const kind = p.coast < 60 && rnd() < 0.4 ? PALMS[Math.floor(rnd() * 2)] : TREES[Math.floor(rnd() * 5)];
-            const s = put(kind, x, y, z, 0.9 + rnd() * 0.6, true, /palm/.test(kind) ? NO_TINT : leafTint());
+            // palms only near the sea; inland it's broadleaf trees, some of them big lone shade trees
+            const kind = coastX(z) - x < 140 && rnd() < 0.45 ? PALMS[Math.floor(rnd() * 2)] : TREES[Math.floor(rnd() * 5)];
+            const lone = grove < 0.2 && rnd() < 0.5;
+            const s = put(kind, x, y, z, /palm/.test(kind) ? 2.4 + rnd() : lone ? 2.6 + rnd() * 1.6 : 1.3 + rnd() ** 1.5 * 1.3, true, /palm/.test(kind) ? NO_TINT : leafTint());
             resource(/palm/.test(kind) ? "palm" : "tree", x, p.h, z);
             cols.push({ x, y: p.h, z, r: 0.3 * s, h: 4 * s });
           } else if (r > 0.995) {
-            put(ROCKS[Math.floor(rnd() * 3)], x, p.h - 0.3, z, 1 + rnd() * 1.2, false, NO_TINT, 0.3);
+            const s = put(ROCKS[Math.floor(rnd() * 3)], x, p.h - 0.3, z, 1 + rnd() * 1.2, false, NO_TINT, 0.3);
             resource("rock", x, p.h, z);
+            cols.push({ x, y: p.h - 0.5, z, r: 0.6 * s, h: 1.1 * s });
           }
         }
       }
@@ -208,7 +220,7 @@ export class MainlandNature {
         const p = sample(x, z);
         if (p.h < 0.5 || p.b === BIOME.FIELD || p.b === BIOME.SAND || p.b === BIOME.ROCK || p.b === BIOME.PATH) continue;
         const forest = p.b === BIOME.FOREST;
-        if (r > (forest ? 0.32 : p.b === BIOME.BAMBOO ? 0.15 : 0.12)) continue;
+        if (r > (forest ? 0.36 : p.b === BIOME.BAMBOO ? 0.15 : 0.12)) continue;
         const y = p.h - 0.03;
         if (u < 0.22) {
           const berry = rnd() < 0.35;
@@ -353,7 +365,7 @@ export class MainlandNature {
         const on = d < NEAR;
         for (const m of c.meshes) {
           m.visible = on;
-          m.castShadow = d < 170;
+          m.castShadow = d < 110;
         }
         if (d > NEAR + 260) {
           this.dropMeshes(c.meshes);
