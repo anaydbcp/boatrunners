@@ -31,6 +31,7 @@ import {
 } from "../../shared/protocol";
 import { BOAT_PASSENGERS, GLOBAL_MAX_ONLINE, GLOBAL_WORLD_ID, GLOBAL_WORLD_NAME, MAX_PLAYERS_PER_WORLD, STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
 import { STARTER_INV, isItem, sanitizeInv } from "../../shared/items";
+import { maxHull } from "../../shared/ships";
 import { MAX_STRUCTURES, isBlueprint, type Structure } from "../../shared/buildings";
 import type { Env } from "./index";
 import {
@@ -139,8 +140,11 @@ export class WorldDO extends DurableObject<Env> {
     // Load boats, then overlay live transforms kept in socket attachments (we may be waking from hibernation).
     for (const row of this.sql.exec<{ id: string; kind: string; owner: string; json: string }>("SELECT * FROM boats")) {
       try {
-        const j = JSON.parse(row.json) as { p: Vec3; q: Quat; driver: string | null };
-        this.boats.set(row.id, { id: row.id, kind: row.kind as BoatState["kind"], owner: row.owner, p: j.p, q: j.q, driver: j.driver ?? null });
+        const j = JSON.parse(row.json) as { p: Vec3; q: Quat; driver: string | null; sail?: boolean; hp?: number };
+        const b: BoatState = { id: row.id, kind: row.kind as BoatState["kind"], owner: row.owner, p: j.p, q: j.q, driver: j.driver ?? null };
+        if (j.sail) b.sail = true;
+        if (typeof j.hp === "number") b.hp = j.hp;
+        this.boats.set(row.id, b);
       } catch {
         /* skip corrupt row */
       }
@@ -680,6 +684,40 @@ export class WorldDO extends DurableObject<Env> {
         return;
       }
 
+      // ---- naval combat
+      case "hull": {
+        const b = typeof msg.id === "string" ? this.boats.get(msg.id) : undefined;
+        const d = Number(msg.d);
+        if (!b || !Number.isFinite(d) || d === 0 || d < -150 || d > 60) return;
+        // whoever is aboard (or the owner) reports hits and patches
+        if (b.driver !== a.pid && !b.passengers?.includes(a.pid) && b.owner !== a.pid) return;
+        const max = maxHull(b.kind);
+        const hp = Math.max(0, Math.min(max, (b.hp ?? max) + d));
+        b.hp = hp >= max ? undefined : Math.round(hp * 10) / 10;
+        if (hp > 0) {
+          if (now - (this.boatPersistAt.get(b.id) ?? 0) >= 5000) this.persistBoat(b);
+          this.broadcast({ t: "boat", boat: b });
+          return;
+        }
+        this.sinkBoat(b);
+        return;
+      }
+      case "fire": {
+        const o = asVec3(msg.o), v = asVec3(msg.v);
+        if (!o || !v || Math.hypot(v[0], v[1], v[2]) > 120) return;
+        const pirate = Number.isInteger(msg.pirate) && (msg.pirate as number) >= 1 && (msg.pirate as number) <= 8 && a.pid === this.host() ? (msg.pirate as number) : undefined;
+        this.broadcastNear({ t: "fire", from: a.pid, o, v, ...(pirate ? { pirate } : {}) }, a.pid, o);
+        return;
+      }
+      case "engage": {
+        const ship = Number(msg.ship), mode = msg.mode;
+        if (!Number.isInteger(ship) || ship < 0 || ship > 255 || (mode !== "fight" && mode !== "chase" && mode !== "off")) return;
+        const host = this.host();
+        if (!host || host === a.pid) return;
+        for (const hs of this.socketsFor(host)) this.send(hs, { t: "engage", from: a.pid, ship: ship as number, mode });
+        return;
+      }
+
       case "chat": {
         const text = sanitizeText(msg.text, 200);
         if (!text) return;
@@ -749,6 +787,36 @@ export class WorldDO extends DurableObject<Env> {
     this.broadcast({ t: "sleepers", n, of: online.size });
   }
 
+  /**
+   * A boat went down. Everyone hears about it; the free rowboat is back at its owner's mooring (good as new),
+   * anything else is gone.
+   */
+  private sinkBoat(b: BoatState): void {
+    this.broadcast({ t: "sunk", id: b.id, p: b.p });
+    for (const ws of this.liveSockets()) {
+      const sa = this.att(ws);
+      if (!sa) continue;
+      if (sa.bt?.id === b.id || sa.ride === b.id) {
+        sa.bt = sa.bt?.id === b.id ? null : sa.bt;
+        sa.ride = sa.ride === b.id ? null : sa.ride;
+        this.setAtt(ws, sa);
+      }
+    }
+    b.driver = null;
+    b.passengers = [];
+    if (b.kind === "rowboat") {
+      b.p = this.slotFor(this.member(b.owner)?.idx ?? 0);
+      b.q = [...IDENTITY_Q] as Quat;
+      b.hp = undefined;
+      this.persistBoat(b);
+      this.broadcast({ t: "boat", boat: b });
+      return;
+    }
+    this.boats.delete(b.id);
+    this.boatPersistAt.delete(b.id);
+    this.sql.exec("DELETE FROM boats WHERE id = ?", b.id);
+  }
+
   /** Clears the driver on every boat `pid` drives, persisting and broadcasting each. */
   private releaseBoatsOf(pid: string): void {
     for (const b of this.boats.values()) {
@@ -795,7 +863,7 @@ export class WorldDO extends DurableObject<Env> {
   }
 
   private persistBoat(b: BoatState): void {
-    this.sql.exec("UPDATE boats SET json = ? WHERE id = ?", JSON.stringify({ p: b.p, q: b.q, driver: b.driver }), b.id);
+    this.sql.exec("UPDATE boats SET json = ? WHERE id = ?", JSON.stringify({ p: b.p, q: b.q, driver: b.driver, ...(b.sail ? { sail: true } : {}), ...(b.hp !== undefined ? { hp: b.hp } : {}) }), b.id);
     this.boatPersistAt.set(b.id, Date.now());
   }
 

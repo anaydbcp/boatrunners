@@ -1,4 +1,5 @@
 import type { BoatState, ClientMsg, PlayerIdentity, PlayerSave, ServerMsg } from "../../shared/protocol";
+import { maxHull } from "../../shared/ships";
 import { PROTOCOL_VERSION, isNightAt, morningClock } from "../../shared/protocol";
 import { STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
 import { STARTER_INV } from "../../shared/items";
@@ -267,6 +268,26 @@ export class LocalNet implements Net {
         prefSet("offline_boats_v2", JSON.stringify(this.boats));
         return reply({ t: "boat", boat: { ...b } });
       }
+      case "hull": {
+        const b = this.boats.find((x) => x.id === m.id);
+        if (!b || !Number.isFinite(m.d)) return;
+        const max = maxHull(b.kind);
+        const hp = Math.max(0, Math.min(max, (b.hp ?? max) + m.d));
+        b.hp = hp >= max ? undefined : Math.round(hp * 10) / 10;
+        if (hp > 0) return reply({ t: "boat", boat: { ...b } });
+        // sunk: the rowboat comes back to its mooring, anything else is gone
+        reply({ t: "sunk", id: b.id, p: b.p });
+        b.driver = null;
+        if (b.kind === "rowboat") {
+          Object.assign(b, { p: [...STARTER_BOAT_SLOTS[0]], q: [0, 0, 0, 1], hp: undefined });
+          reply({ t: "boat", boat: { ...b } });
+        } else this.boats = this.boats.filter((x) => x !== b);
+        prefSet("offline_boats_v2", JSON.stringify(this.boats));
+        return;
+      }
+      case "fire":
+      case "engage":
+        return; // nobody else to tell
       case "chat":
         return reply({ t: "chat", from: this.player.id, name: this.player.name, text: m.text, at: Date.now() });
       case "ping":

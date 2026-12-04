@@ -46,9 +46,24 @@ export function sailboatSpec(model: THREE.Object3D): BoatSpec {
   };
 }
 
-/** The pirates' sail ship: big, heavy, fast once under way; a crew of four can ride along. */
-export function sloopSpec(model: THREE.Object3D): BoatSpec {
+/** Two cannons a side on deck, barrels out over the rail (the Quaternius pirate kit's cannon). */
+function mountGuns(base: THREE.Object3D, cannon: THREE.Object3D | null, guns: [number, number, number][], scale: number) {
+  if (!cannon) return;
+  for (const [x, y, z] of guns) {
+    const c = cannon.clone(true);
+    c.scale.setScalar(scale);
+    // the model's barrel points along its +z: turn it out to its side
+    c.rotation.y = x > 0 ? Math.PI / 2 : -Math.PI / 2;
+    c.position.set(x - Math.sign(x) * 0.55 * scale, y - 0.62 * scale, z);
+    base.add(c);
+  }
+}
+
+/** The pirates' sail ship: big, heavy, fast once under way; a crew of four can ride along. Four guns. */
+export function sloopSpec(model: THREE.Object3D, cannon: THREE.Object3D | null = null): BoatSpec {
   const base = prep(model, 2.3, true);
+  const guns: [number, number, number][] = [[-1.55, 1.95, -1.2], [-1.55, 1.95, 1.4], [1.55, 1.95, -1.2], [1.55, 1.95, 1.4]];
+  mountGuns(base, cannon, guns, 0.75);
   const pts: [number, number, number][] = [];
   for (const z of [-5.5, -2.5, 0.5, 3.5, 6]) for (const x of [-1.3, 1.3]) pts.push([x * (Math.abs(z) > 5 ? 0.5 : 1), 0.15, z]);
   return {
@@ -72,6 +87,7 @@ export function sloopSpec(model: THREE.Object3D): BoatSpec {
     uprightK: 9000,
     seat: [0, 1.7, 2.2],
     passengerSeats: [[-0.8, 1.35, 1], [0.8, 1.35, 1], [-0.8, 1.35, -2], [0.8, 1.35, -2]],
+    guns,
     build: () => base.clone(true),
   };
 }

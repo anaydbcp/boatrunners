@@ -62,6 +62,8 @@ const FERRY_FARE = 15;
 import { coastX, PALACES, PIRATE_ISLE, TOWN } from "../world/mainland";
 import { Palace } from "../world/Palace";
 import { PirateFort } from "../world/PirateFort";
+import { HUNTER_ID, Naval } from "./Naval";
+import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
 import { BP, type BlueprintId, type Structure } from "../../shared/buildings";
@@ -174,6 +176,7 @@ export class Game {
   private builtSettlements = new Set<string>();
   private lanterns: Lanterns | null = null;
   private fleet: Fleet | null = null;
+  private naval: Naval | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -320,9 +323,9 @@ export class Game {
     const rowboat = await rowboatP;
     this.boatSpec = rowboatSpec(rowboat);
     this.basketSpec = thungChaiSpec();
-    const [sb, sl] = await Promise.all([this.assets.instance("pirate/sail_boat.glb"), this.assets.instance("pirate/sail_ship.glb")]);
+    const [sb, sl, cannon] = await Promise.all([this.assets.instance("pirate/sail_boat.glb"), this.assets.instance("pirate/sail_ship.glb"), this.assets.instance("pirate/cannon.glb").catch(() => null)]);
     this.sailSpec = sailboatSpec(sb);
-    this.sloopSpec = sloopSpec(sl);
+    this.sloopSpec = sloopSpec(sl, cannon);
     // audio may only start after a user gesture
     window.addEventListener("pointerdown", () => this.audio.start());
     window.addEventListener("keydown", () => this.audio.start());
@@ -341,6 +344,41 @@ export class Game {
       },
     });
     void this.wildlife.load().then(() => this.fleet?.addPirates(this.assets, this.physics, this.wildlife!.crewTemplates()));
+    this.naval = new Naval({
+      scene: this.ctx.scene,
+      fleet: () => this.fleet,
+      audio: this.audio,
+      hud: () => this.hud,
+      fx: () => this.fx,
+      inv: () => this.inv,
+      wildlife: () => this.wildlife,
+      heightAt: (x, z) => this.world.heightAt(x, z),
+      myId: () => this.myId,
+      isHost: () => !!this.wildlife?.host,
+      send: (m) => this.session?.net.send(m),
+      now: () => (this.session ? this.session.net.now() : Date.now()),
+      myBoat: () => this.myBoat,
+      myRide: () => this.myRide,
+      boats: () => this.boats,
+      players: () => (this.player ? this.wildPlayers(this.player, this.input.suspended) : []),
+      me: () => this.player?.pos ?? null,
+      cam: () => this.cam,
+      hurtMe: (dmg, from) => this.hurt(dmg, from),
+      leaveBoatTo: (p) => {
+        const b = this.myBoat;
+        if (!b) return;
+        const st = b.netState();
+        this.session!.net.send({ t: "unboard", id: b.id, p: st.p, q: st.q });
+        this.exitBoatLocal();
+        this.player?.teleport(p.x, p.y, p.z);
+      },
+      takeHelm: (b) => {
+        this.pendingBoard = b.id;
+        this.session!.net.send({ t: "board", id: b.id });
+      },
+      launchShip: (x, z, yaw) => this.session?.net.send({ t: "launch", x, z, yaw, kind: "sloop" }),
+    });
+    this.wildlife.groundAt = this.naval.deckAt;
     settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
     this.ctx.renderer.setAnimationLoop(() => this.frame());
@@ -830,10 +868,24 @@ export class Game {
         if (this.wildlife) this.wildlife.host = m.id === this.myId || m.id === null;
         break;
       case "wild":
-        if (this.wildlife && !this.wildlife.host) this.wildlife.applySnapshot(m.a);
+        if (this.wildlife && !this.wildlife.host) {
+          this.wildlife.applySnapshot(m.a.filter((r) => !this.naval?.isHunter(r[0])));
+          this.naval?.applyRows(m.a.filter((r) => this.naval?.isHunter(r[0])));
+        }
         break;
       case "hit":
-        if (this.wildlife?.host) this.wildlife.applyHit(m.id, m.dmg, m.from);
+        if (this.naval?.isHunter(m.id)) {
+          if (this.wildlife?.host) this.naval.applyHit(m.id - HUNTER_ID, m.dmg, m.from);
+        } else if (this.wildlife?.host) this.wildlife.applyHit(m.id, m.dmg, m.from);
+        break;
+      case "fire":
+        this.naval?.remoteFire(m.o, m.v, m.pirate);
+        break;
+      case "engage":
+        if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
+        break;
+      case "sunk":
+        this.onSunk(m.id);
         break;
       case "hurt":
         this.hurt(m.dmg, new THREE.Vector3(m.x, this.player?.pos.y ?? 0, m.z));
@@ -874,6 +926,27 @@ export class Game {
         if (this.myRide && !this.myRide.passengers.includes(this.myId)) this.exitRideLocal(true);
         this.hud?.toast(m.message);
         break;
+    }
+  }
+
+  /** A boat went down: whoever was aboard is in the water, and (bar the free rowboat) the boat is lost. */
+  private onSunk(id: string) {
+    const b = this.boats.get(id);
+    if (!b) return;
+    this.naval?.sinkFx(b);
+    const aboard = this.myBoat === b || this.myRide === b;
+    const c = b.group.position.clone();
+    if (this.myBoat === b) this.exitBoatLocal();
+    if (this.myRide === b) this.exitRideLocal(false);
+    if (aboard) this.player?.teleport(c.x + 1, c.y - 0.4, c.z);
+    const name = SHIP_STATS[b.spec.kind].name;
+    if (b.owner === this.myId) {
+      if (b.spec.kind === "sailboat") this.inv?.remove("sailboat", 1);
+      this.hud?.toast(b.spec.kind === "rowboat" ? `💥 Your ${name} sank! The harbourmaster has a spare waiting at the An Vĩnh dock.` : `💥 Your ${name} sank, and everything with her. She's gone.`);
+    } else if (aboard) this.hud?.toast(`💥 The ${name} sank under you!`);
+    if (b.spec.kind !== "rowboat") {
+      b.dispose();
+      this.boats.delete(id);
     }
   }
 
@@ -1200,8 +1273,9 @@ export class Game {
       this.wildTimer -= dt;
       if (this.wildlife?.host && this.wildTimer <= 0 && !this.session.net.offline && (this.remotes?.count ?? 0) > 0) {
         this.wildTimer = 0.25; // share the herd ~4×/s while anyone else is here
-        this.session.net.send({ t: "wild", a: this.wildlife.snapshot(this.wildPlayers(p, input.suspended)) });
+        this.session.net.send({ t: "wild", a: [...this.wildlife.snapshot(this.wildPlayers(p, input.suspended)), ...(this.naval?.rows() ?? [])] });
       }
+      this.naval?.update(dt, t, input);
       this.updateLantern(held);
       if (this.gathering && performance.now() > this.gathering.until) this.finishGather();
       this.updateRegrow(dt);
@@ -1711,7 +1785,7 @@ export class Game {
     this.hud?.hurtFlash();
     this.audio.chop();
     const push = new THREE.Vector3(p.pos.x - from.x, 0, p.pos.z - from.z).setLength(1.1);
-    if (p.mode === "walk") p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
+    if (p.mode === "walk" && this.naval?.deckAt(p.pos.x, p.pos.z) == null) p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
     if (this.hp <= 0) {
       this.hp = 100;
       const lost = Math.min(10, this.inv?.count("coin") ?? 0);
@@ -1913,6 +1987,7 @@ export class Game {
   }
 
   private interact() {
+    if (this.naval?.interact()) return;
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
     if (this.nearPirateShip()) return this.stealShip();
     if (this.rigSail()) return;
@@ -1959,6 +2034,8 @@ export class Game {
 
   private updatePrompt() {
     if (this.fishing || this.placing) return; // fishing / building own the prompt
+    const naval = this.naval?.prompt();
+    if (naval) return this.hud!.setPrompt(naval);
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.hud!.setPrompt("E — open the pirates' treasure chest");
     if (this.nearPirateShip()) return this.hud!.setPrompt("E — steal the pirates' ship");
     if (this.inv?.held === "sail" && !this.myBoat) return this.hud!.setPrompt("E — rig the sail on your rowboat (stand next to it)");

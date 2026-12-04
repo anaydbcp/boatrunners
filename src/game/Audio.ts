@@ -221,6 +221,19 @@ export class GameAudio {
   bite() {
     this.tone(880, 1320, 0.01, 0.12, 0.12, "square");
   }
+  /** A cannon going off (`far` 0 = right here, 1 = distant: duller and quieter). */
+  boom(far = 0) {
+    const k = 1 - Math.min(1, Math.max(0, far)) * 0.8;
+    this.tone(95, 38, 0.004, 0.7, 0.55 * k, "sine");
+    this.burst("lowpass", 900 - far * 600, 0.7, 0.003, 0.9, 0.45 * k);
+    if (far < 0.5) this.burst("bandpass", 2400, 1, 0.001, 0.12, 0.18 * k);
+  }
+  /** Timber splintering: a cannonball or a rock through the hull. */
+  crunch() {
+    this.burst("bandpass", 380, 1.4, 0.002, 0.35, 0.4, 0.8);
+    this.tone(140, 60, 0.002, 0.25, 0.3, "triangle");
+    this.burst("highpass", 1800, 0.6, 0.004, 0.2, 0.12);
+  }
   ping() {
     this.tone(1180, 1180, 0.003, 0.14, 0.07, "sine");
   }

@@ -51,6 +51,9 @@ interface Animal {
   /** part of the raiding party (only around during a raid) */
   raider?: boolean;
   raidId?: number;
+  /** one of the crew fighting on a crippled pirate ship's deck (deck = which ship, -1 = not in play) */
+  boarder?: boolean;
+  deck?: number;
 }
 
 const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: number; dmg: number; drops: () => [ItemId, number][] }> = {
@@ -240,6 +243,8 @@ export class Wildlife {
   /** host: this client simulates the animals and broadcasts them; puppet: it shows the host's snapshots */
   host = true;
   private tmp = new THREE.Vector3();
+  /** Walkable surfaces that aren't terrain (a crippled ship's deck): height there, or null. */
+  groundAt: (x: number, z: number) => number | null = () => null;
 
   constructor(
     private scene: THREE.Scene,
@@ -367,6 +372,14 @@ export class Wildlife {
       const a = (i / 4) * Math.PI + 0.3;
       this.spawn("skeleton", PIRATE_ISLE.x + Math.cos(a) * 110, PIRATE_ISLE.z + Math.sin(a) * 60 + 60, 310000 + i);
     }
+    // the crew of a crippled pirate ship, fighting on her deck (out of sight until a ship strikes her colours)
+    for (let i = 0; i < 6; i++) {
+      this.spawn("pirate", f.x, f.z - 44, 330000 + i);
+      const a = this.list[this.list.length - 1];
+      a.boarder = true;
+      a.deck = -1;
+      a.obj.visible = false;
+    }
     // the raiding party (kept out of sight until a raid)
     for (let i = 0; i < 5; i++) {
       this.spawn("pirate", f.x, f.z - 40, 320000 + i);
@@ -380,6 +393,35 @@ export class Wildlife {
   /** The crew models (for the pirate ships' decks). */
   crewTemplates(): Template[] {
     return [...(this.variants.get("pirate") ?? []), ...(this.variants.get("skeleton") ?? []).slice(0, 1)];
+  }
+
+  /**
+   * Put the deck crew on ship `id`'s deck at `spots` (null: nobody's fighting on a deck). Calling again for the
+   * same ship keeps them as they are.
+   */
+  setDeck(id: number | null, spots: THREE.Vector3[] = []) {
+    const crew = this.list.filter((a) => a.boarder);
+    crew.forEach((a, k) => {
+      if (id === null || k >= spots.length) {
+        a.deck = -1;
+        a.obj.visible = false;
+        return;
+      }
+      if (a.deck === id) return;
+      a.deck = id;
+      a.pos.copy(spots[k]);
+      a.home.copy(spots[k]);
+      a.hp = STATS.pirate.hp;
+      a.dead = 0;
+      a.obj.rotation.z = 0;
+      a.angry = 400;
+      a.target = null;
+      this.play(a, "Idle");
+    });
+  }
+  /** How many of the deck crew are still standing. */
+  boardersAlive() {
+    return this.list.filter((a) => a.boarder && a.deck !== -1 && !a.dead).length;
   }
 
   /** How many of the raiding party are still fighting. */
@@ -415,7 +457,7 @@ export class Wildlife {
     // one blow lands on one foe: the nearest one in front of you
     let best: Animal | null = null, bd = Infinity, bx = 0, bz = 0;
     for (const a of this.list) {
-      if (a.dead || a.kind === "buffalo" || a.kind === "egret" || (a.raider && a.raidId === -1)) continue;
+      if (a.dead || a.kind === "buffalo" || a.kind === "egret" || (a.raider && a.raidId === -1) || (a.boarder && a.deck === -1)) continue;
       const dx = a.pos.x - from.x, dz = a.pos.z - from.z;
       const d = Math.hypot(dx, dz);
       if (d > range + (a.kind === "shark" ? 1.2 : 0.6) || Math.abs(a.pos.y - from.y) > 3) continue;
@@ -513,6 +555,10 @@ export class Wildlife {
           this.play(a, "Idle");
         }
       }
+      if (a.boarder && a.deck === -1) {
+        a.obj.visible = false;
+        continue;
+      }
       const near = Math.hypot(a.pos.x - me.x, a.pos.z - me.z) < 180;
       const active = this.host ? players.some((p) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) < 180) : near;
       a.obj.visible = near && !(a.dead > 4);
@@ -521,7 +567,7 @@ export class Wildlife {
       if (a.dead) {
         a.dead += dt;
         if (a.kind !== "buffalo" && !a.actions.has("Death")) a.obj.rotation.z = Math.min(Math.PI / 2, a.dead * 4); // tip over
-        if (this.host && a.dead > 120) {
+        if (this.host && a.dead > 120 && !a.boarder) {
           // a new one wanders in
           a.dead = 0;
           a.hp = s.hp;
@@ -591,9 +637,9 @@ export class Wildlife {
         a.target = this.tmp.set(prey.pos.x, 0, prey.pos.z).clone();
         speed = s.chase;
         if (pd < s.reach && a.cooldown <= 0) {
-          a.cooldown = a.kind === "shark" ? 1.6 : a.raider ? 1.7 : 1.2;
+          a.cooldown = a.kind === "shark" ? 1.6 : a.raider || a.boarder ? 1.8 : 1.2;
           a.attackT = 0.7;
-          const dmg = Math.round(s.dmg * (a.raider ? 0.6 : 1)); // a raiding party is many, so each hits softer
+          const dmg = Math.round(s.dmg * (a.raider ? 0.6 : a.boarder ? 0.5 : 1)); // a raiding party / a deck crew is many, so each hits softer
           if (prey === players[0]) this.ev.hurt(dmg, a.pos.clone());
           else this.ev.hurtOther(prey.id, dmg, a.pos.clone());
         }
@@ -610,6 +656,8 @@ export class Wildlife {
           a.target = new THREE.Vector3(a.home.x + Math.cos(ang) * r * a.rnd(), 0, a.home.z + Math.sin(ang) * r * a.rnd());
         }
       } else speed = s.speed;
+      // a deck hand who's somehow off his deck climbs back aboard
+      if (a.boarder && this.groundAt(a.pos.x, a.pos.z) === null) a.pos.copy(a.home);
       if (a.target && speed > 0) {
         const dx = a.target.x - a.pos.x, dz = a.target.z - a.pos.z;
         const d = Math.hypot(dx, dz);
@@ -620,7 +668,8 @@ export class Wildlife {
           const nx = a.pos.x + (dx / d) * Math.min(d, speed * dt), nz = a.pos.z + (dz / d) * Math.min(d, speed * dt);
           // land animals stay on land, sharks stay in deep-ish water
           const hn = this.terrain.heightAt(nx, nz);
-          const ok = a.kind === "shark" ? hn < -2.5 : hn > 0.3;
+          const deck = a.kind === "pirate" || a.kind === "skeleton" ? this.groundAt(nx, nz) : null;
+          const ok = a.kind === "shark" ? hn < -2.5 : a.boarder ? deck !== null : hn > 0.3 || deck !== null;
           if (ok) {
             a.pos.x = nx;
             a.pos.z = nz;
@@ -714,7 +763,8 @@ export class Wildlife {
   }
 
   private place(a: Animal, t: number) {
-    const y = a.kind === "shark" ? waveHeight(a.pos.x, a.pos.z, t) - 0.75 : Math.max(this.terrain.heightAt(a.pos.x, a.pos.z), a.kind === "egret" ? -0.05 : -99) + a.fly;
+    const deck = a.kind === "pirate" || a.kind === "skeleton" ? this.groundAt(a.pos.x, a.pos.z) : null;
+    const y = deck ?? (a.kind === "shark" ? waveHeight(a.pos.x, a.pos.z, t) - 0.75 : Math.max(this.terrain.heightAt(a.pos.x, a.pos.z), a.kind === "egret" ? -0.05 : -99) + a.fly);
     a.pos.y = y;
     a.obj.position.copy(a.pos);
     a.obj.rotation.y = a.yaw;

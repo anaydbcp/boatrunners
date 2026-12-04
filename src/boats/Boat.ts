@@ -7,6 +7,7 @@ import { waveHeight, waveNormal } from "../world/waves";
 import type { HeightSource } from "../world/HeightSource";
 import { SnapshotBuffer } from "../net/interp";
 import { rigSail } from "./KitBoats";
+import { maxHull } from "../../shared/ships";
 
 export interface BoatSpec {
   kind: BoatKind;
@@ -34,6 +35,8 @@ export interface BoatSpec {
   waterMask?: { y: number; rx: number; rz: number; /** centre offset along the keel */ cz?: number; /** superellipse power: 2 round, higher squarer */ pow?: number };
   /** self-righting strength (heavier hulls need more) */
   uprightK?: number;
+  /** cannon muzzles (local; x < 0 port, x > 0 starboard), each firing straight out to its side */
+  guns?: [number, number, number][];
   build(): THREE.Object3D;
 }
 
@@ -60,6 +63,9 @@ export class Boat {
   throttle = 0;
   turn = 0;
   speed = 0;
+  /** hull points (the server's count) */
+  hp: number;
+  readonly maxHp: number;
 
   constructor(
     state: BoatState,
@@ -71,6 +77,8 @@ export class Boat {
     this.owner = state.owner;
     this.driver = state.driver;
     this.passengers = state.passengers ?? [];
+    this.maxHp = maxHull(spec.kind);
+    this.hp = state.hp ?? this.maxHp;
     this.group.add(spec.build());
     this.group.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
     const [x, y, z] = state.p;
@@ -125,6 +133,7 @@ export class Boat {
     if (state.sail) this.setSail(true);
     this.driver = state.driver;
     this.passengers = state.passengers ?? [];
+    this.hp = state.hp ?? this.maxHp;
     if (this.mode === "remote") this.snaps.push(now, state.p, state.q);
     else if (this.mode === "idle") this.setRest(state.p, state.q);
   }
@@ -250,6 +259,15 @@ export class Boat {
 
   get passengerRoom() {
     return this.spec.passengerSeats.length - this.passengers.length;
+  }
+
+  /** Velocity (the driver's physics; others estimate from motion). */
+  velocity(out = new THREE.Vector3()) {
+    if (this.mode === "local") {
+      const v = this.body.linvel();
+      return out.set(v.x, v.y, v.z);
+    }
+    return out.set(0, 0, 0);
   }
 
   get yaw() {

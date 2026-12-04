@@ -54,7 +54,32 @@ const CREW_DIST = 700;
 const ANIM_DIST = 260;
 const FAR = 1500;
 
-type Ship = { obj: THREE.Group; sink: number; mixers: THREE.AnimationMixer[]; crew: THREE.Object3D; body: RAPIER.RigidBody | null };
+type Ship = {
+  obj: THREE.Group;
+  sink: number;
+  mixers: THREE.AnimationMixer[];
+  crew: THREE.Object3D;
+  body: RAPIER.RigidBody | null;
+  /** class (index into PIRATE_SHIPS) */
+  cls: number;
+  /** hull box in the ship's own frame (bow toward +z): centre, half beam / half length, deck height */
+  cx: number;
+  cz: number;
+  hx: number;
+  hz: number;
+  deck: number;
+  chest: THREE.Object3D | null;
+};
+
+/** A ship taken off its route by the naval combat (hunting, struck, sinking, or out of sight for a while). */
+export interface ShipCtl {
+  x: number;
+  z: number;
+  yaw: number;
+  mode: "sail" | "struck" | "sinking" | "hidden";
+  /** sinking: 0 → 1 */
+  sink: number;
+}
 /** Hulls only collide within this range of the camera (parked far below the sea otherwise). */
 const COLLIDE_DIST = 300;
 
@@ -76,6 +101,52 @@ export class Fleet {
   private pirates: (Ship & { route: (typeof PIRATE_ROUTES)[number]; cum: number[] })[] = [];
   private raider: Ship | null = null;
   private loaded = false;
+  private chestModel: THREE.Object3D | null = null;
+  /** ships the naval combat is steering (by index) */
+  readonly ctl = new Map<number, ShipCtl>();
+  /** ships whose standing crew is hidden (boarders fight on the deck instead) */
+  readonly crewHidden = new Set<number>();
+
+  get count() {
+    return this.pirates.length;
+  }
+  /** Ship `i`'s model, class and hull box (null until the fleet has loaded). */
+  ship(i: number): Ship | null {
+    return this.pirates[i] ?? null;
+  }
+  /** Where ship `i`'s patrol route has it at `nowMs`: [x, z, yaw]. */
+  routePose(i: number, nowMs: number): [number, number, number] {
+    const p = this.pirates[i];
+    const L = p.cum[p.cum.length - 1];
+    const along = (d: number) => {
+      d = ((d % L) + L) % L;
+      let k = 1;
+      while (k < p.cum.length - 1 && p.cum[k] < d) k++;
+      const f = (d - p.cum[k - 1]) / Math.max(1e-6, p.cum[k] - p.cum[k - 1]);
+      const [ax, az] = p.route.pts[k - 1], [bx, bz] = p.route.pts[k];
+      return [ax + (bx - ax) * f, az + (bz - az) * f];
+    };
+    const sec = nowMs / 1000;
+    const [x, z] = along(sec * p.route.speed);
+    const [ax, az] = along(sec * p.route.speed + 15);
+    return [x, z, Math.atan2(ax - x, az - z)];
+  }
+  /** The captain's chest on ship `i`'s deck (by the stern), shown while she can be looted. */
+  setChest(i: number, on: boolean) {
+    const p = this.pirates[i];
+    if (!p || !!p.chest === on) return;
+    if (!on) {
+      p.chest!.removeFromParent();
+      p.chest = null;
+      return;
+    }
+    if (!this.chestModel) return;
+    const c = this.chestModel.clone(true);
+    c.scale.setScalar(0.9);
+    c.position.set(p.cx, p.deck, p.cz - p.hz * 0.55);
+    p.obj.add(c);
+    p.chest = c;
+  }
 
   constructor(scene: THREE.Scene) {
     this.group.name = "fleet";
@@ -139,15 +210,17 @@ export class Fleet {
       let body: RAPIER.RigidBody | null = null;
       if (physics) {
         const deck = deckAt([inner], 0, (hull.min.z + hull.max.z) / 2, hull.max.y) ?? hull.min.y + (hull.max.y - hull.min.y) * 0.3;
-        const h = Math.max(0.6, deck - hull.min.y + 0.4);
+        const h = Math.max(0.6, deck - hull.min.y + 0.08); // (the top is her deck: you can stand on a struck ship)
         body = physics.world.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -500, 0));
         physics.world.createCollider(
           R.ColliderDesc.cuboid(beam * 0.42, h / 2, len * 0.46).setTranslation((hull.min.x + hull.max.x) / 2, hull.min.y + h / 2, (hull.min.z + hull.max.z) / 2).setFriction(0.6),
           body,
         );
       }
-      return { obj: g, sink: spec.sink, mixers, crew, body };
+      const deckY = deckAt([inner], 0, (hull.min.z + hull.max.z) / 2, hull.max.y) ?? hull.min.y + (hull.max.y - hull.min.y) * 0.3;
+      return { obj: g, sink: spec.sink, mixers, crew, body, cls: k, cx: (hull.min.x + hull.max.x) / 2, cz: (hull.min.z + hull.max.z) / 2, hx: beam * 0.42, hz: len * 0.46, deck: deckY, chest: null };
     };
+    this.chestModel = await assets.instance("pirate/chest.glb").catch(() => null);
     for (const r of PIRATE_ROUTES) {
       const cum = [0];
       for (let i = 1; i < r.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]));
@@ -187,7 +260,9 @@ export class Fleet {
   update(nowMs: number, t: number, cam: THREE.Vector3, dt = 0.016) {
     if (!this.loaded) return;
     const sec = nowMs / 1000;
-    for (const p of this.pirates) {
+    this.pirates.forEach((p, i) => {
+      const c = this.ctl.get(i);
+      if (c) return this.updateControlled(p, c, i, cam, t, dt);
       const L = p.cum[p.cum.length - 1];
       const along = (d: number) => {
         d = ((d % L) + L) % L;
@@ -203,20 +278,48 @@ export class Fleet {
       p.obj.visible = !far;
       if (far) {
         this.syncBody(p, false);
-        continue;
+        return;
       }
-      p.crew.visible = dist < CREW_DIST;
+      p.crew.visible = dist < CREW_DIST && !this.crewHidden.has(i);
       const [ax, az] = along(sec * p.route.speed + 15);
       p.obj.position.set(x, waveHeight(x, z, t) + p.sink, z);
       p.obj.rotation.set(Math.sin(t * 0.6 + x) * 0.03, Math.atan2(ax - x, az - z), Math.sin(t * 0.8 + z) * 0.05, "YXZ");
       this.syncBody(p, dist < COLLIDE_DIST);
       // skinned crew are the expensive part: only animate them up close (far off they hold their pose)
       if (dist < ANIM_DIST) for (const m of p.mixers) m.update(dt);
-    }
+    });
     if (this.raider) {
       this.syncBody(this.raider, this.raider.obj.position.distanceTo(cam) < COLLIDE_DIST);
       if (this.raider.obj.visible) for (const m of this.raider.mixers) m.update(dt);
     }
+  }
+
+  /** A ship out of its route: sailing where the combat says, listing once struck, going down when sunk. */
+  private updateControlled(p: Ship, c: ShipCtl, i: number, cam: THREE.Vector3, t: number, dt: number) {
+    const dist = Math.hypot(c.x - cam.x, c.z - cam.z);
+    p.obj.visible = c.mode !== "hidden" && dist < FAR;
+    if (!p.obj.visible) {
+      // still keep her pose current: the host simulates (aims guns, places her deck crew) far from its own camera
+      p.obj.position.set(c.x, p.sink, c.z);
+      p.obj.rotation.set(0, c.yaw, 0, "YXZ");
+      p.obj.updateMatrixWorld(true);
+      return this.syncBody(p, false);
+    }
+    p.crew.visible = dist < CREW_DIST && !this.crewHidden.has(i);
+    let y = waveHeight(c.x, c.z, t) + p.sink, roll = Math.sin(t * 0.8 + c.z) * 0.05, pitch = Math.sin(t * 0.6 + c.x) * 0.03;
+    if (c.mode === "struck") {
+      // colours struck, dead in the water and listing
+      y -= 0.25;
+      roll += 0.14;
+    } else if (c.mode === "sinking") {
+      y -= 0.25 + c.sink * c.sink * 9;
+      roll += 0.14 + c.sink * 0.5;
+      pitch += c.sink * 0.35;
+    }
+    p.obj.position.set(c.x, y, c.z);
+    p.obj.rotation.set(pitch, c.yaw, roll, "YXZ");
+    this.syncBody(p, dist < COLLIDE_DIST && c.mode !== "sinking");
+    if (dist < ANIM_DIST) for (const m of p.mixers) m.update(dt);
   }
 
   dispose() {

@@ -10,11 +10,12 @@
  * v4: citybuilding (build/demolish, structures in welcome).
  * v7: sailboats, captured pirate ships, sails rigged on rowboats.
  * v6: launch a crafted basket boat (thúng chai).
+ * v8: hull points + sinking (hull/sunk), cannon fire (fire), pirate engagements (engage, relayed to the wildlife host).
  * v5: sleeping (sleep vote; "time" moves the world clock to morning, "sleepers" reports the count).
  */
 import type { Structure } from "./buildings";
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** Where the world clock jumps to when everyone sleeps (time of day, 0.25 = sunrise). */
 export const WAKE_TOD = 0.27;
@@ -77,6 +78,7 @@ export interface BoatState {
   driver: string | null; // player id currently driving, if any
   passengers?: string[]; // player ids riding along (not rowing); absent from older servers = none
   sail?: boolean; // v7: a rowboat rigged with a sail (faster)
+  hp?: number; // v8: hull points left (absent = undamaged; max from shared/ships.ts)
 }
 
 /** Player appearance presets (character GLBs in public/assets/q/character, picked in the main menu). */
@@ -166,6 +168,9 @@ export type ClientMsg =
   | { t: "unride"; id: string } // get out as a passenger
   | { t: "recall" } // return your own boat to its mooring at the An Vĩnh dock (if nobody else is rowing it)
   | { t: "inv"; inv: Record<string, number> } // your whole inventory after a change (validated against shared/items.ts)
+  | { t: "hull"; id: string; d: number } // v8: change a boat's hull points (negative = damage, positive = patched); at 0 it sinks
+  | { t: "fire"; o: Vec3; v: Vec3; pirate?: number } // v8: a cannon went off (origin, muzzle velocity); everyone near sees the ball
+  | { t: "engage"; ship: number; mode: "fight" | "chase" | "off" } // v8: to the wildlife host: pirate ship `ship` turns on you (or gives up)
   | { t: "chat"; text: string }
   | { t: "ping"; n: number };
 
@@ -196,6 +201,9 @@ export type ServerMsg =
   | { t: "time"; createdAt: number } // v5: the world clock moved (everyone slept through the night)
   | { t: "sleepers"; n: number; of: number }
   | { t: "boat"; boat: BoatState }
+  | { t: "sunk"; id: string; p: Vec3 } // v8: the boat went down (a rowboat is then back at its mooring: a boat msg follows)
+  | { t: "fire"; from: string; o: Vec3; v: Vec3; pirate?: number }
+  | { t: "engage"; from: string; ship: number; mode: "fight" | "chase" | "off" } // to the host only
   | { t: "members"; world: WorldSummary } // membership list changed (join/revoke/online change)
   | { t: "chat"; from: string; name: string; text: string; at: number }
   | { t: "pong"; n: number; serverTime: number }

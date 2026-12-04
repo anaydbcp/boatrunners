@@ -45,6 +45,7 @@ export const ITEMS = {
   paper: { name: "Paper", icon: "📜", kind: "material", stack: 99, desc: "Pressed from fiber and wood pulp." },
   iron_ingot: { name: "Iron ingot", icon: "🔩", kind: "material", stack: 99, desc: "Smelted at a smithing table." },
   hook: { name: "Fish hook", icon: "🪝", kind: "material", stack: 20, desc: "Forged from iron." },
+  cannonball: { name: "Cannonball", icon: "⚫", kind: "material", stack: 99, desc: "Shot for a ship's cannons. One goes in each gun you fire." },
   // the catch
   fish: { name: "Mackerel", icon: "🐟", kind: "food", stack: 99, desc: "Common near the shore." },
   squid: { name: "Squid", icon: "🦑", kind: "food", stack: 99, desc: "Lý Sơn is famous for it. Deeper water." },
@@ -88,6 +89,7 @@ export const RECIPES: Recipe[] = [
   { id: "sword", station: "smithing", out: "sword", n: 1, inputs: { iron_ingot: 3, wood: 1, hide: 1 } },
   { id: "iron_ingot", station: "smithing", out: "iron_ingot", n: 1, inputs: { iron_ore: 2, wood: 1 } },
   { id: "hook", station: "smithing", out: "hook", n: 2, inputs: { iron_ingot: 1 } },
+  { id: "cannonball", station: "smithing", out: "cannonball", n: 4, inputs: { iron_ingot: 1 } },
   { id: "lantern", station: "smithing", out: "lantern", n: 1, inputs: { iron_ingot: 1, fiber: 2, stone: 1 } },
   { id: "compass", station: "smithing", out: "compass", n: 1, inputs: { iron_ingot: 1, stone: 1 } },
   { id: "map", station: "cartography", out: "map", n: 1, inputs: { paper: 2, berries: 1 } },
@@ -108,7 +110,7 @@ export const SELL_PRICES: Partial<Record<ItemId, number>> = {
   // the island grows no rice and has no rivers: mainland food fetches a premium here
   rice: 6, com: 11, garlic: 3, grilled_fish: 8, snakehead: 13, catfish: 10,
 };
-export const BUY_PRICES: Partial<Record<ItemId, number>> = { axe: 20, pickaxe: 25, hook: 12, rope: 5, paper: 4, lantern: 40, fishing_rod: 35, compass: 25, spear: 45, hammer: 30, sickle: 25 };
+export const BUY_PRICES: Partial<Record<ItemId, number>> = { axe: 20, pickaxe: 25, hook: 12, rope: 5, paper: 4, lantern: 40, fishing_rod: 35, compass: 25, spear: 45, hammer: 30, sickle: 25, cannonball: 4 };
 
 export type MarketId = "anvinh" | "quangngai";
 /** Each market has its own prices: carry goods across the strait to profit (trade routes). */

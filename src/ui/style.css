@@ -392,3 +392,25 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
   .chat { bottom: 136px; }
   .bag { bottom: 132px; }
 }
+
+/* naval combat: your hull, a pirate bearing down (engage / disengage), the chase clock, the gun hint */
+.naval { position: fixed; inset: 0; pointer-events: none; z-index: 2; color: var(--ink); }
+.naval .hull { position: absolute; left: 18px; bottom: 50px; display: none; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; }
+.naval .hull.show { display: flex; }
+.naval .hull-name { min-width: 26px; text-transform: capitalize; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
+.naval .hull-bar { width: 150px; height: 11px; border-radius: 99px; overflow: hidden; background: rgba(20, 12, 6, .7); border: 2px solid var(--brass); box-shadow: 0 2px 8px rgba(0,0,0,.4), inset 0 2px 4px rgba(0,0,0,.6); }
+.naval .hull-fill { height: 100%; background: linear-gradient(180deg, #c99a5b, #8a5a2b 60%, #6a4220); transition: width .25s; }
+.naval .hull.low .hull-fill { background: linear-gradient(180deg, #f2735a, #c8321f); animation: pulse .8s infinite alternate; }
+.naval .hull-num { font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
+.naval-alert { position: absolute; top: 108px; left: 50%; transform: translateX(-50%); display: none; text-align: center; padding: 12px 20px; border-radius: var(--radius);
+  background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 8px 26px rgba(0,0,0,.4); animation: toast-in .25s; }
+.naval-alert.show { display: block; }
+.naval-alert .t { font-family: var(--display); font-size: 18px; color: var(--accent-2); margin-bottom: 8px; }
+.naval-alert .keys { display: flex; gap: 18px; justify-content: center; font-weight: 700; font-size: 14px; }
+.naval-alert .left { color: var(--ink-dim); font-weight: 600; font-variant-numeric: tabular-nums; }
+.naval-clock { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); display: none; padding: 6px 16px; border-radius: 99px; font-weight: 800; font-size: 15px;
+  background: rgba(120, 24, 14, .82); border: 1px solid var(--brass); font-variant-numeric: tabular-nums; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.naval-clock.show { display: block; }
+.naval-aim { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); display: none; padding: 5px 14px; border-radius: 99px; font-size: 13px; font-weight: 700;
+  background: var(--panel); border: 1px solid var(--line); }
+.naval-aim.show { display: block; }
