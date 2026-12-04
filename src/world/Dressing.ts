@@ -2,6 +2,7 @@
 // An Vĩnh village + harbour dock, An Hải hamlet, Đảo Bé hamlet, fields, rock paths,
 // and the nature scatter (trees, bushes, rocks, flowers) + near-player grass.
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { BIOME, PLACES, ROADS, roadDist } from "./island";
@@ -12,6 +13,41 @@ import { HARBOUR, HARBOUR_BOAT_SLOTS, HARBOUR_SPAWN, HARBOUR_SPAWN_YAW } from ".
 import type { Station } from "../../shared/items";
 import type { Terrain } from "./Terrain";
 import { composeHouse, DEFAULT_CONV, StaticBatch, type HouseSpec, type WallConvention } from "./Builder";
+
+/** One garlic plant: a fan of slim leaves around a white neck (vertex-coloured, so a whole field is one draw). */
+function garlicGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const col = (g: THREE.BufferGeometry, c: THREE.Color, tip?: THREE.Color) => {
+    const n = g.attributes.position.count, arr = new Float32Array(n * 3);
+    const pos = g.attributes.position;
+    let maxY = 0;
+    for (let i = 0; i < n; i++) maxY = Math.max(maxY, pos.getY(i));
+    for (let i = 0; i < n; i++) {
+      const k = tip ? pos.getY(i) / maxY : 0;
+      const cc = tip ? c.clone().lerp(tip, k) : c;
+      arr.set([cc.r, cc.g, cc.b], i * 3);
+    }
+    g.setAttribute("color", new THREE.BufferAttribute(arr, 3));
+    return g;
+  };
+  const neck = new THREE.CylinderGeometry(0.025, 0.035, 0.12, 6);
+  neck.translate(0, 0.06, 0);
+  parts.push(col(neck, new THREE.Color("#eee8d6")));
+  const leaf = new THREE.Color("#4f8a4a"), leafTip = new THREE.Color("#8fbf6a");
+  for (let i = 0; i < 6; i++) {
+    const g = new THREE.ConeGeometry(0.018, 0.45 + (i % 3) * 0.08, 3);
+    g.translate(0, 0.25, 0);
+    g.rotateZ(0.25 + (i % 2) * 0.15);
+    g.rotateY((i / 6) * Math.PI * 2);
+    g.translate(0, 0.08, 0);
+    parts.push(col(g.toNonIndexed(), leaf, leafTip));
+  }
+  const geos = parts.map((g) => (g.index ? g.toNonIndexed() : g));
+  for (const g of geos) for (const k of Object.keys(g.attributes)) if (k !== "position" && k !== "normal" && k !== "color") g.deleteAttribute(k);
+  const merged = mergeGeometries(geos)!;
+  merged.computeVertexNormals();
+  return merged;
+}
 
 export interface StationSpot {
   kind: Station | "market" | "quests" | "ferry";
@@ -334,11 +370,37 @@ export class Dressing {
     for (let t = -D / 2; t < D / 2; t += 2.06) {
       for (const x of [fx - W / 2, fx + W / 2]) await batch.add("medieval/Prop_WoodenFence_Single", new THREE.Vector3(x, this.h(x, fz + t + 1), fz + t + 1), Math.PI / 2);
     }
-    for (let row = -D / 2 + 2; row < D / 2 - 1; row += 2.2)
-      for (let t = -W / 2 + 2; t < W / 2 - 1; t += 1.6) {
-        const x = fx + t + (rnd() - 0.5) * 0.3, z = fz + row;
-        await batch.add(rnd() < 0.5 ? "nature/Plant_1" : "nature/Plant_7", new THREE.Vector3(x, this.h(x, z), z), rnd() * 6, (0.8 + rnd() * 0.3) * natureScale("nature/Plant_1"));
+    // Lý Sơn garlic: raised beds of sandy soil, rows of blue-green shoots
+    const mats: THREE.Matrix4[] = [];
+    const q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    for (let row = -D / 2 + 1.6; row < D / 2 - 1; row += 1.1)
+      for (let t = -W / 2 + 1.2; t < W / 2 - 0.8; t += 0.42) {
+        const x = fx + t + (rnd() - 0.5) * 0.12, z = fz + row + (rnd() - 0.5) * 0.1;
+        const s = 0.8 + rnd() * 0.45;
+        q.setFromEuler(new THREE.Euler((rnd() - 0.5) * 0.15, rnd() * 6.28, (rnd() - 0.5) * 0.15));
+        mats.push(new THREE.Matrix4().compose(v.set(x, this.h(x, z) - 0.02, z), q, sc.set(s, s * (0.85 + rnd() * 0.3), s)));
       }
+    const garlic = new THREE.InstancedMesh(garlicGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }), mats.length);
+    mats.forEach((m, i) => garlic.setMatrixAt(i, m));
+    garlic.receiveShadow = true;
+    garlic.computeBoundingSphere();
+    this.group.add(garlic);
+    // pale sandy beds under the rows (the island farmers spread white coral sand on their garlic fields)
+    const bedMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc2, roughness: 1 });
+    for (let row = -D / 2 + 1.6; row < D / 2 - 1; row += 1.1) {
+      // a strip draped over the ground (1 m segments) so it never sinks into the slope
+      const g = new THREE.PlaneGeometry(W - 2, 0.6, Math.ceil(W - 2), 1);
+      g.rotateX(-Math.PI / 2);
+      const pos = g.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = fx + pos.getX(i), z = fz + row + pos.getZ(i);
+        pos.setXYZ(i, x, this.h(x, z) + 0.035, z);
+      }
+      g.computeVertexNormals();
+      const bed = new THREE.Mesh(g, bedMat);
+      bed.receiveShadow = true;
+      this.group.add(bed);
+    }
     await batch.add("medieval/Prop_Wagon", new THREE.Vector3(fx + W / 2 + 4, this.h(fx + W / 2 + 4, fz), fz), 0.4);
     this.blocked.push({ x: fx, z: fz, r: Math.hypot(W, D) / 2 + 1 });
   }

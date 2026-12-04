@@ -43,6 +43,7 @@ import { impostorLight } from "../world/Impostors";
 import { Structures } from "../world/Structures";
 import { SETTLEMENTS, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
+import { Junks } from "../world/Junks";
 import { Journal, JournalPanel } from "./Journal";
 import { Rain, seedFor, weatherAt, type WeatherState } from "../world/Weather";
 import type { StationSpot } from "../world/Dressing";
@@ -151,6 +152,7 @@ export class Game {
   private hooks = new Map<string, { res?: number }>();
   private builtSettlements = new Set<string>();
   private lanterns: Lanterns | null = null;
+  private junks: Junks | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -262,6 +264,7 @@ export class Game {
     this.dressing = new Dressing(this.ctx.scene, this.world, this.assets, this.physics);
     this.dressing.nature.renderer = this.ctx.renderer; // for baking distant-tree impostors
     this.structures = new Structures(this.ctx.scene, this.world, this.assets, this.physics);
+    this.junks = new Junks(this.ctx.scene); // sea traffic (also sails past the title screen)
     this.lySon = await this.dressing.build();
     console.info("[island] spawn", this.lySon.spawn.toArray(), "boat slots", this.lySon.boatSlots.map((v) => v.toArray()));
     console.info(`[boot] dressing ${Math.round(performance.now() - tD)} ms`);
@@ -1146,6 +1149,7 @@ export class Game {
     this.world.update(camPos, focus);
     this.dressing.update(focus);
     this.updateWeather(dt, t, camPos);
+    this.junks?.update(this.session ? this.session.net.now() : Date.now(), t, camPos);
     this.sky.update(tod, focus, camPos, this.ctx.renderer);
     this.dressing.setNight(this.sky.night);
     this.structures?.setNight(this.sky.night);
