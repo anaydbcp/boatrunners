@@ -270,6 +270,7 @@ export class Game {
     this.input.onLockLost = (byUser) => {
       if (byUser) this.escRequested = true;
     };
+    this.input.canAutoLock = () => this.mode === "play" && !!this.player && !this.uiOpen();
     this.labels = new CSS2DRenderer();
     this.labels.setSize(window.innerWidth, window.innerHeight);
     this.labels.domElement.className = "labels";
@@ -1306,11 +1307,23 @@ export class Game {
     return out.sort((a, b) => a.d - b.d);
   }
 
+  /** Is any menu, panel, chat or the bag open (i.e. the mouse belongs to the UI)? */
+  private uiOpen(): boolean {
+    return !!(
+      this.hud?.chatOpen ||
+      this.notice?.visible ||
+      this.settingsPanel?.visible ||
+      this.pause?.visible ||
+      this.bag?.visible ||
+      [this.craft, this.board, this.market, this.buildPanel, this.journalPanel].some((p) => p?.visible)
+    );
+  }
+
   private handleUiKeys() {
     const input = this.input;
     const hud = this.hud!;
     // Esc closes whatever is open first; only with nothing open does it bring up the pause menu
-    const esc = input.pressedRaw("Escape");
+    const esc = input.pressedRaw("Escape") || this.escRequested;
     const busy = () => {
       input.suspended = true;
       this.escRequested = false;
@@ -1325,7 +1338,8 @@ export class Game {
     for (const panel of [this.craft, this.board, this.market, this.buildPanel, this.journalPanel])
       if (panel?.visible) {
         busy();
-        if (esc) panel.close();
+        // Esc, or the key that opened it (E at a stall, J for the journal), closes it
+        if (esc || input.pressedRaw("KeyE") || (panel === this.journalPanel && input.pressedRaw("KeyJ"))) panel.close();
         return;
       }
     if (this.pause!.visible) {
@@ -1375,7 +1389,7 @@ export class Game {
       return;
     }
     // Browsers swallow the Esc that releases pointer lock, so Input reports it (switching tabs doesn't count)
-    if (esc || this.escRequested) {
+    if (esc) {
       this.escRequested = false;
       input.unlock();
       hud.setClickToPlay(false);

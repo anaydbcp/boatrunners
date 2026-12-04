@@ -36,7 +36,7 @@ export class Hud {
       <div class="crosshair"></div>
       <div class="hurt"></div>
       <div class="vitals full"><div class="heart">❤</div><div class="health"><div class="health-fill"></div><div class="health-shine"></div></div><div class="hp-num">100</div><div class="fed-tag" title="Well fed: health comes back faster">🍲 well fed</div></div>
-      <div class="click-to-play">Click to play</div>
+      <div class="click-to-play">Click or move to look around</div>
       <div class="binoculars"></div>
       <div class="held-compass"><div class="rose">${["N", "E", "S", "W"]
         .map((d, i) => `<b style="transform: rotate(${i * 90}deg) translate(-50%, -46px)">${d}</b>`)

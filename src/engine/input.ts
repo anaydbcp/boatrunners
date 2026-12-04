@@ -14,6 +14,11 @@ export class Input {
    * when the game released it or the tab / window lost focus — those shouldn't open the pause menu.
    */
   onLockLost: (byUser: boolean) => void = () => {};
+  /**
+   * True while the game wants the mouse (no menu open). Browsers only hand pointer lock to a click or a keypress
+   * (never Esc), so the next movement key or click takes the mouse back by itself.
+   */
+  canAutoLock: () => boolean = () => false;
   private canvas: HTMLElement;
   private lastBlur = -1e9;
   private releasing = false;
@@ -27,6 +32,7 @@ export class Input {
     this.canvas = canvas;
     window.addEventListener("keydown", (e) => {
       if (isTyping(e.target)) return;
+      if (!this.locked && RELOCK_KEYS.test(e.code) && this.canAutoLock()) this.lock();
       if (!this.down.has(e.code)) this.pressedNow.add(e.code);
       this.down.add(e.code);
       if (["Space", "Tab", "ArrowUp", "ArrowDown"].includes(e.code)) e.preventDefault();
@@ -66,7 +72,7 @@ export class Input {
       { passive: false },
     );
     canvas.addEventListener("mousedown", (e) => {
-      if (!this.locked && !this.suspended) this.lock();
+      if (!this.locked && !this.suspended && this.canAutoLock()) this.lock();
       else if (this.locked) {
         const code = `Mouse${e.button}`;
         if (!this.down.has(code)) this.pressedNow.add(code);
@@ -156,6 +162,9 @@ export class Input {
     this.wheel = 0;
   }
 }
+
+/** keys that mean "I'm playing again" (and that browsers accept as a gesture for pointer lock) */
+const RELOCK_KEYS = /^(Key[WASD]|Arrow(Up|Down|Left|Right)|Space|Shift(Left|Right)|Digit[1-6])$/;
 
 function isTyping(t: EventTarget | null) {
   const el = t as HTMLElement | null;
