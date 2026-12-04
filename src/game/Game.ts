@@ -67,6 +67,7 @@ import { coastX, PALACES, PIRATE_ISLE, TOWN } from "../world/mainland";
 import { Palace } from "../world/Palace";
 import { PirateFort } from "../world/PirateFort";
 import { HUNTER_ID, Naval } from "./Naval";
+import { Perils } from "./Perils";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
@@ -190,6 +191,7 @@ export class Game {
   private lanterns: Lanterns | null = null;
   private fleet: Fleet | null = null;
   private naval: Naval | null = null;
+  private perils: Perils | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -241,6 +243,9 @@ export class Game {
     if (this.mode !== "play" || !this.session) this.wx = { rain: 0, storm: 0, kind: "clear" };
     else if (this.weatherOverride) this.wx = { kind: this.weatherOverride, rain: this.weatherOverride === "clear" ? 0 : this.weatherOverride === "squall" ? 0.75 : 1, storm: this.weatherOverride === "storm" ? 1 : 0 };
     else this.wx = weatherAt(this.session.net.now(), this.weatherSeed);
+    // a typhoon brings its own weather wherever it passes
+    const tk = this.mode === "play" ? (this.perils?.stormAt(camPos.x, camPos.z) ?? 0) : 0;
+    if (tk > 0) this.wx = { ...this.wx, rain: Math.max(this.wx.rain, tk), storm: Math.max(this.wx.storm, tk) };
     const w = this.wx;
     this.sky.gloom = Math.min(1, w.rain * 0.8 + w.storm * 0.25);
     // storms raise the sea everywhere; far from any coast the swell is bigger anyway
@@ -402,8 +407,34 @@ export class Game {
         this.session!.net.send({ t: "board", id: b.id });
       },
       launchShip: (x, z, yaw) => this.session?.net.send({ t: "launch", x, z, yaw, kind: "sloop" }),
+      ballHit: (p, mine) => this.perils?.ballHit(p, mine) ?? false,
+      seaExtra: (x, z) => this.perils?.seaExtra(x, z) ?? 0,
     });
     this.wildlife.groundAt = this.naval.deckAt;
+    this.perils = new Perils({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      audio: this.audio,
+      now: () => (this.session ? this.session.net.now() : Date.now()),
+      nightKey: () => (this.session ? Math.floor((this.session.net.now() - this.session.welcome.world.createdAt) / DAY_LENGTH_MS + 0.8) : 0),
+      night: () => this.sky.night,
+      myId: () => this.myId,
+      me: () => (this.mode === "play" ? (this.player?.pos ?? null) : null),
+      swimming: () => this.player?.mode === "swim",
+      myBoat: () => this.myBoat,
+      myRide: () => this.myRide,
+      boats: () => this.boats,
+      naval: () => this.naval,
+      hud: () => this.hud,
+      fx: () => this.fx,
+      inv: () => this.inv,
+      send: (m) => this.session?.net.send(m),
+      lightning: (delay) => {
+        this.sky.flash = 1;
+        this.audio.thunder(delay);
+      },
+      hurtMe: (dmg, from) => this.hurt(dmg, from),
+    });
     settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
     this.ctx.renderer.setAnimationLoop(() => this.frame());
@@ -1054,6 +1085,9 @@ export class Game {
       case "fire":
         this.naval?.remoteFire(m.o, m.v, m.pirate);
         break;
+      case "ev":
+        if (m.from !== this.myId) this.perils?.onEvent(m.from, m.k, m.a ?? [], m.s);
+        break;
       case "engage":
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
         break;
@@ -1483,6 +1517,10 @@ export class Game {
         this.session.net.send({ t: "wild", a: [...this.wildlife.snapshot(this.wildPlayers(p, input.suspended)), ...(this.naval?.rows() ?? [])] });
       }
       this.naval?.update(dt, t, input);
+      this.perils?.update(dt, t);
+      const pull = this.perils?.swimPull;
+      if (pull && p.mode === "swim") p.teleport(p.pos.x + pull.x * dt, p.pos.y, p.pos.z + pull.z * dt);
+      if (this.perils) this.perils.swimPull = null;
       this.updateLantern(held);
       if (this.gathering && performance.now() > this.gathering.until) this.finishGather();
       this.updateRegrow(dt);
@@ -2059,7 +2097,7 @@ export class Game {
     const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
     // the blade connects at the middle of the swing
     window.setTimeout(() => {
-      const hit = this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId);
+      const hit = this.perils?.melee(p.pos, dir, weapon.range, weapon.dmg) || this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId);
       if (hit) {
         this.audio.chop();
         this.fx?.burst(p.pos.clone().addScaledVector(dir, 1.6).add(new THREE.Vector3(0, 1.2, 0)), 0xb02020, 6, 2);

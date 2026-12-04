@@ -114,6 +114,17 @@ export interface NavalGame {
   /** climb into this boat at the oars */
   takeHelm: (b: Boat) => void;
   launchShip: (x: number, z: number, yaw: number) => void;
+  /** a player's cannonball at `p`: does it hit something else out here (a ghost ship, a tentacle)? */
+  ballHit?: (p: THREE.Vector3, mine: boolean) => boolean;
+  /** extra roughness at (x, z) from the sea's perils (a typhoon) */
+  seaExtra?: (x: number, z: number) => number;
+}
+
+/** Shot from the sea's perils rather than the pirate fleet (fire `pirate` codes; anyone may send these). */
+export const GHOST_SHOT = 7;
+/** Hull damage a pirate (or ghost) cannonball does. */
+function shotDmg(code: number) {
+  return code === GHOST_SHOT ? 11 : (PIRATE_CLASS[code - 1]?.dmg ?? 8);
 }
 
 const fmt = (n: number) => Math.round(n * 100) / 100;
@@ -146,6 +157,7 @@ export class Naval {
   private puffs: Puff[] = [];
   private ballGeo = new THREE.SphereGeometry(0.16, 10, 8);
   private ballMat = new THREE.MeshStandardMaterial({ color: 0x1d1d1f, roughness: 0.45, metalness: 0.6 });
+  private ghostBallMat = new THREE.MeshStandardMaterial({ color: 0x9effd6, emissive: 0x3dffb0, emissiveIntensity: 1.6, transparent: true, opacity: 0.8 });
   private dot = softDot();
   /** last positions of players (host: to lead the target) */
   private lastPos = new Map<string, { x: number; z: number; t: number; vx: number; vz: number }>();
@@ -444,7 +456,7 @@ export class Naval {
 
   /** A gun goes off at `o` (sends it to everyone else unless it came from the network). */
   fire(o: THREE.Vector3, v: THREE.Vector3, pirate: number, mine: boolean, remote = false) {
-    const mesh = new THREE.Mesh(this.ballGeo, this.ballMat);
+    const mesh = new THREE.Mesh(this.ballGeo, pirate === GHOST_SHOT ? this.ghostBallMat : this.ballMat);
     mesh.position.copy(o);
     mesh.castShadow = true;
     this.g.scene.add(mesh);
@@ -464,7 +476,7 @@ export class Naval {
     this.fire(new THREE.Vector3(...o), new THREE.Vector3(...v), pirate ?? 0, false, true);
   }
 
-  private puff(p: THREE.Vector3, color: number, size: number, life: number, rise: number, grow: number) {
+  puff(p: THREE.Vector3, color: number, size: number, life: number, rise: number, grow: number) {
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.dot, color, transparent: true, opacity: 0.9, depthWrite: false }));
     s.position.copy(p);
     s.scale.setScalar(size);
@@ -473,14 +485,14 @@ export class Naval {
     this.puffs.push({ s, life, max: life, grow, rise });
   }
 
-  private splash(p: THREE.Vector3) {
+  splash(p: THREE.Vector3) {
     for (let i = 0; i < 6; i++) this.puff(p.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, i * 0.5, (Math.random() - 0.5) * 1.2)), 0xf4f8fa, 1 + Math.random(), 0.9 + Math.random() * 0.5, 2.5 + i * 0.6, 1.4);
     this.g.fx()?.burst(p.clone().setY(p.y + 0.3), 0xe8f2f6, 10, 3.5);
     const me = this.g.me();
     if (me && me.distanceTo(p) < 120) this.g.audio.splash(true);
   }
 
-  private splinter(p: THREE.Vector3) {
+  splinter(p: THREE.Vector3) {
     this.g.fx()?.burst(p, 0x7a5230, 16, 5);
     for (let i = 0; i < 3; i++) this.puff(p.clone().add(new THREE.Vector3(0, i * 0.4, 0)), 0x8e877c, 1.6, 1.2, 1, 1.8);
     const me = this.g.me();
@@ -521,7 +533,7 @@ export class Naval {
         const watch = [mine, ...[...this.g.boats().values()].filter((x) => x !== mine && x.owner === myId && !x.driver)].filter(Boolean) as Boat[];
         for (const boat of watch)
           if (this.inBoat(boat, b.p)) {
-            const dmg = PIRATE_CLASS[b.pirate - 1].dmg * strength(b.p.x, b.p.z);
+            const dmg = shotDmg(b.pirate) * (b.pirate === GHOST_SHOT ? 1 : strength(b.p.x, b.p.z));
             this.g.send({ t: "hull", id: boat.id, d: -Math.round(dmg * 10) / 10 });
             if (boat === mine) this.g.hud()?.hurtFlash();
             this.splinter(b.p);
@@ -532,6 +544,10 @@ export class Naval {
           this.g.hurtMe(18, b.p.clone());
           done = true;
         }
+      }
+      if (!done && !b.pirate && this.g.ballHit?.(b.p, b.mine)) {
+        this.splinter(b.p);
+        done = true;
       }
       if (!done && !b.pirate && fleet) {
         for (let k = 0; k < fleet.count; k++) {
@@ -744,7 +760,7 @@ export class Naval {
     let msg = "";
     if (boat) {
       const p = boat.group.position;
-      const rough = roughness(p.x, p.z) + this.g.storm() * 0.35;
+      const rough = roughness(p.x, p.z) + this.g.storm() * 0.35 + (this.g.seaExtra?.(p.x, p.z) ?? 0);
       const st = SHIP_STATS[boat.spec.kind];
       const over = rough - st.sea;
       const name = st.name;
