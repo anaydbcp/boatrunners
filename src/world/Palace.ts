@@ -140,6 +140,25 @@ export class Palace {
     return m;
   }
 
+  /**
+   * A kit model placed at (x, z) in the compound: scaled so its length (x) is `len` (or uniformly by `scale`),
+   * keeping its height/depth proportions at a 14× blow-up, bottom on the ground.
+   */
+  private async piece(assets: Assets, path: string, x: number, z: number, len: number, yaw: number, scale = 14) {
+    const o = await assets.instance(path);
+    const box = new THREE.Box3().setFromObject(o);
+    const size = box.getSize(new THREE.Vector3());
+    const sx = len > 0 ? len / size.x : scale;
+    o.scale.set(sx, scale, len > 0 ? scale : scale);
+    const holder = new THREE.Group();
+    holder.add(o);
+    const c = box.getCenter(new THREE.Vector3());
+    o.position.set(-c.x * sx, -box.min.y * scale - 0.3, -c.z * scale);
+    holder.position.set(x, 0, z);
+    holder.rotation.y = yaw;
+    this.add(holder);
+  }
+
   /** A hall: stone terrace, red pillars, lacquered walls with doors, one or two roof tiers. */
   private hall(cx: number, cz: number, w: number, d: number, base: number, tiers: number, roofMat: THREE.Material, pillarsX: number, pillarsZ: number) {
     // terrace + front steps
@@ -194,37 +213,28 @@ export class Palace {
     pave.position.y = 0.04;
     pave.receiveShadow = true;
     this.group.add(pave);
-    const WH = 4.5, T = 1.6;
-    this.box(w + T, WH, T, 0, -0.5, -d / 2, MAT.stone);
-    this.box(T, WH, d, -w / 2, -0.5, 0, MAT.stone);
-    this.box(T, WH, d, w / 2, -0.5, 0, MAT.stone);
-    const gap = 18;
-    this.box((w - gap) / 2 + T / 2, WH, T, -(gap + (w - gap) / 2) / 2, -0.5, d / 2, MAT.stone);
-    this.box((w - gap) / 2 + T / 2, WH, T, (gap + (w - gap) / 2) / 2, -0.5, d / 2, MAT.stone);
-    // tiled coping along the walls
-    for (const [cw, cd, x, z] of [[w + T + 0.6, T + 0.6, 0, -d / 2], [T + 0.6, d, -w / 2, 0], [T + 0.6, d, w / 2, 0]] as const) {
-      const c = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.35, cd), MAT.roofGreen);
-      c.position.set(x, WH - 0.3, z);
-      this.add(c);
-    }
-
-    // Ngọ Môn: the gate tower over the entrance — a stone base with a passage, a pavilion on top
-    const gz = d / 2;
-    this.box(7, 6, 7, -5.5, -0.5, gz, MAT.stone);
-    this.box(7, 6, 7, 5.5, -0.5, gz, MAT.stone);
-    this.box(4, 1.8, 7, 0, 3.7, gz, MAT.stone); // lintel over the 4 m passage
-    this.box(19, 0.4, 8, 0, 5.5, gz, MAT.stoneDark, false);
-    const pav = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.25, 3, 8), MAT.red, 12);
-    let k = 0;
-    const mtx = new THREE.Matrix4();
-    for (let i = 0; i < 6; i++) for (const zz of [-2.6, 2.6]) pav.setMatrixAt(k++, mtx.makeTranslation(-7.5 + i * 3, 7.4, gz + zz));
-    this.add(pav);
-    const gr = roof(20, 9, 2.6, 0.8, MAT.roofGold, 24);
-    gr.position.set(0, 8.9, gz);
-    this.add(gr);
-    const grd = ridge(11, MAT.ridge);
-    grd.position.set(0, 11.5, gz);
-    this.add(grd);
+    // the citadel walls: Quaternius castle pieces (RTS scale) blown up to full size — stone walls with towers,
+    // a gatehouse with a portcullis on the front, round-roofed towers at the corners
+    const hw = w / 2, hd = d / 2;
+    await Promise.all([
+      this.piece(assets, "castle/wall_towers_door.glb", 0, hd, 28, 0),
+      this.piece(assets, "castle/stone_wall_towers.glb", -(14 + (hw - 14) / 2), hd, hw - 14, 0),
+      this.piece(assets, "castle/stone_wall_towers.glb", 14 + (hw - 14) / 2, hd, hw - 14, 0),
+      this.piece(assets, "castle/stone_wall_towers.glb", -hw / 2, -hd, hw, 0),
+      this.piece(assets, "castle/stone_wall_towers.glb", hw / 2, -hd, hw, 0),
+      this.piece(assets, "castle/stone_wall_towers.glb", -hw, -hd / 2, hd, Math.PI / 2),
+      this.piece(assets, "castle/stone_wall_towers.glb", -hw, hd / 2, hd, Math.PI / 2),
+      this.piece(assets, "castle/stone_wall_towers.glb", hw, -hd / 2, hd, Math.PI / 2),
+      this.piece(assets, "castle/stone_wall_towers.glb", hw, hd / 2, hd, Math.PI / 2),
+      ...[[-hw, -hd], [hw, -hd], [-hw, hd], [hw, hd]].map(([x, z]) => this.piece(assets, "castle/stone_tower.glb", x, z, 0, 0, 13)),
+    ]);
+    // wall colliders (the gatehouse leaves a 5 m passage)
+    const WH = 8, T = 3.6;
+    this.boxes.push({ c: new THREE.Vector3(0, WH / 2, -hd), h: new THREE.Vector3(hw, WH / 2, T / 2) });
+    this.boxes.push({ c: new THREE.Vector3(-hw, WH / 2, 0), h: new THREE.Vector3(T / 2, WH / 2, hd) });
+    this.boxes.push({ c: new THREE.Vector3(hw, WH / 2, 0), h: new THREE.Vector3(T / 2, WH / 2, hd) });
+    for (const s of [-1, 1]) this.boxes.push({ c: new THREE.Vector3(s * (2 + (hw - 2) / 2), WH / 2, hd), h: new THREE.Vector3((hw - 2) / 2, WH / 2, T / 2) });
+    const gz = hd;
 
     // the great hall (two tiers, gold tiles) and two side halls (green tiles)
     this.hall(0, -d / 2 + 15, 22, 12, 1.5, 2, MAT.roofGold, 6, 4);
@@ -255,8 +265,8 @@ export class Palace {
     // kit details: banners on the gate, lanterns along the way, crates and stalls of the trading hub
     const batch = new StaticBatch(assets);
     for (const s of [-1, 1]) {
-      batch.add("props/Banner_1", new THREE.Vector3(s * 8.8, 5.4, gz + 3.6), 0, 1.4);
-      batch.add("props/Banner_2", new THREE.Vector3(s * 3, 5.4, gz + 3.6), 0, 1.2);
+      batch.add("props/Banner_1", new THREE.Vector3(s * 9, 4.2, gz + 2.4), 0, 1.6);
+      batch.add("props/Banner_2", new THREE.Vector3(s * 4.2, 4.6, gz + 2.4), 0, 1.3);
     }
     for (const z of [-8, 4, 18]) for (const s of [-1, 1]) {
       batch.add("props/Torch_Metal", new THREE.Vector3(s * 3.6, 0, z), 0, 1.3);
