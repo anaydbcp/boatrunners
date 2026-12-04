@@ -37,7 +37,6 @@ export class SettingsPanel {
   private render() {
     const s = settings.value;
     const q = (v: Quality, label: string) => `<button class="${s.quality === v ? "" : "ghost"} small" data-q="${v}">${label}</button>`;
-    const cam = (v: CameraView, label: string) => `<button class="${s.camera === v ? "" : "ghost"} small" data-cam="${v}">${label}</button>`;
     this.el.innerHTML = `
       <div class="panel">
         <h2>Settings</h2>
@@ -45,10 +44,6 @@ export class SettingsPanel {
         <label class="field"><span class="lbl">Look sensitivity <span class="val" data-for="sens">${s.sensitivity.toFixed(2)}×</span></span>
           <input type="range" id="s-sens" min="0.2" max="3" step="0.05" value="${s.sensitivity}"/></label>
         <label class="check"><input type="checkbox" id="s-inv" ${s.invertY ? "checked" : ""}/> Invert vertical look</label>
-        <div class="field">Camera
-          <div class="row tight">${cam("first", "First person")}${cam("third", "Third person")}</div>
-          <div class="muted small">Press V in game to switch.</div>
-        </div>
         <h3>Graphics</h3>
         <label class="field"><span class="lbl">Field of view <span class="val" data-for="fov">${s.fov}°</span></span>
           <input type="range" id="s-fov" min="50" max="90" step="1" value="${s.fov}"/></label>

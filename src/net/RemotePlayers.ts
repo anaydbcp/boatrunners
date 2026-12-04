@@ -103,6 +103,7 @@ export class RemotePlayers {
       }
       if (r.lantern) r.lantern.intensity = 1.5 + 26 * night;
       if (!r.exact) this.swapWhenLoaded(r);
+      r.view.setHeld(r.held); // what they're holding is in their hand
       const boat = r.boatId ? this.boats.get(r.boatId) : undefined;
       if (boat) {
         if (boat.driver !== r.id && boat.passengers.includes(r.id)) boat.passengerSeatWorld(r.id, r.view.root.position);

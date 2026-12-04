@@ -11,9 +11,11 @@ export interface ItemDef {
 
 export const ITEMS = {
   // tools (hold in the hotbar; right mouse uses binoculars / reads the map, left mouse casts the rod)
-  compass: { name: "Compass", icon: "🧭", kind: "tool", stack: 1, desc: "Hold it to see which way you're facing." },
-  binoculars: { name: "Binoculars", icon: "🔭", kind: "tool", stack: 1, desc: "Hold right mouse to look far away." },
-  map: { name: "Map of Lý Sơn", icon: "🗺️", kind: "tool", stack: 1, desc: "Hold right mouse to read it. Made at a cartography table." },
+  compass: { name: "Compass", icon: "🧭", kind: "tool", stack: 1, desc: "Press E to hold it up: the red tip points north." },
+  binoculars: { name: "Binoculars", icon: "🔭", kind: "tool", stack: 1, desc: "Press E (or right click) to raise them and look far away." },
+  axe: { name: "Axe", icon: "🪓", kind: "tool", stack: 1, desc: "Hold it to chop trees, bamboo and palms (E or left click)." },
+  pickaxe: { name: "Pickaxe", icon: "⛏️", kind: "tool", stack: 1, desc: "Hold it to break rocks and mine iron ore (E or left click)." },
+  map: { name: "Map", icon: "🗺️", kind: "tool", stack: 1, desc: "Press E to hold it up and read it. It starts blank and fills in as you explore." },
   fishing_rod: { name: "Fishing rod", icon: "🎣", kind: "tool", stack: 1, desc: "Left click near deep water to cast; click again when it bites." },
   lantern: { name: "Lantern", icon: "🏮", kind: "tool", stack: 1, desc: "Lights your way at night while you hold it." },
   hammer: { name: "Builder's hammer", icon: "🔨", kind: "tool", stack: 1, desc: "Hold it and right click to open your blueprints; left click to build." },
@@ -77,6 +79,8 @@ export const RECIPES: Recipe[] = [
   { id: "paper", station: "crafting", out: "paper", n: 2, inputs: { fiber: 2, wood: 1 } },
   { id: "fishing_rod", station: "crafting", out: "fishing_rod", n: 1, inputs: { wood: 2, rope: 1, hook: 1 } },
   { id: "bamboo_rod", station: "crafting", out: "bamboo_rod", n: 1, inputs: { bamboo: 3, rope: 1, hook: 1 } },
+  { id: "axe", station: "crafting", out: "axe", n: 1, inputs: { wood: 2, stone: 2 } },
+  { id: "pickaxe", station: "crafting", out: "pickaxe", n: 1, inputs: { wood: 2, stone: 3 } },
   { id: "hammer", station: "crafting", out: "hammer", n: 1, inputs: { wood: 2, iron_ingot: 1 } },
   { id: "spear", station: "crafting", out: "spear", n: 1, inputs: { wood: 2, iron_ingot: 1, rope: 1 } },
   { id: "sword", station: "smithing", out: "sword", n: 1, inputs: { iron_ingot: 3, wood: 1, hide: 1 } },
@@ -146,7 +150,7 @@ export function rankFor(renown: number): string {
 }
 
 /** What every new player starts with. */
-export const STARTER_INV: Partial<Record<ItemId, number>> = { compass: 1, binoculars: 1 };
+export const STARTER_INV: Partial<Record<ItemId, number>> = { compass: 1, binoculars: 1, map: 1 };
 
 /** Validate an inventory from the wire: known items only, whole counts within each item's stack size. */
 export function sanitizeInv(v: unknown): Partial<Record<ItemId, number>> | null {

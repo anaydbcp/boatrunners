@@ -3,6 +3,7 @@ import { NAMED_AREAS } from "../world/island";
 import type { Terrain } from "../world/Terrain";
 import type { StationSpot } from "../world/Dressing";
 import { HARBOUR } from "../../shared/harbour";
+import { prefGet, prefSet } from "../net/identity";
 import { classify } from "../world/MainlandTerrain";
 import { LAKES, mainlandCoast, mainlandHeight, RIVERS, ROADS, TOWN, VILLAGES } from "../world/mainland";
 
@@ -23,6 +24,16 @@ export class MapView {
   private chartRow = 0;
   private chartImg: ImageData | null = null;
   private chartCv: HTMLCanvasElement;
+  // ---- the map you hold in your hands (a texture), blank where you haven't been
+  private out = document.createElement("canvas");
+  readonly texture: THREE.CanvasTexture;
+  private explored = new Set<string>();
+  private exploredKey = "";
+  private exploredVer = 0;
+  private fog = document.createElement("canvas");
+  private fogFor = "";
+  private saveTimer = 0;
+  private static EC = 40; // exploration cell (m)
   constructor(
     parent: HTMLElement,
     private terrain: Terrain,
@@ -34,6 +45,110 @@ export class MapView {
     parent.appendChild(this.el);
     this.chartCv = this.el.querySelector("canvas.chart")!;
     this.arrow = this.el.querySelector(".arrow")!;
+    this.out.width = this.out.height = this.fog.width = this.fog.height = 512;
+    this.texture = new THREE.CanvasTexture(this.out);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.texture.anisotropy = 4;
+  }
+
+  /** Which world's exploration to load/save. */
+  setWorld(id: string) {
+    this.exploredKey = `explored_${id}`;
+    this.explored = new Set((prefGet(this.exploredKey) ?? "").split(";").filter(Boolean));
+    this.exploredVer++;
+  }
+
+  /** Mark the ground around `p` as seen (the map fills in where you've been). */
+  explore(p: THREE.Vector3, radius = 110) {
+    const C = MapView.EC;
+    let changed = false;
+    for (let j = Math.floor((p.z - radius) / C); j <= Math.floor((p.z + radius) / C); j++)
+      for (let i = Math.floor((p.x - radius) / C); i <= Math.floor((p.x + radius) / C); i++) {
+        if (Math.hypot((i + 0.5) * C - p.x, (j + 0.5) * C - p.z) > radius) continue;
+        const k = `${i},${j}`;
+        if (!this.explored.has(k)) {
+          this.explored.add(k);
+          changed = true;
+        }
+      }
+    if (!changed) return;
+    this.exploredVer++;
+    if (this.exploredKey && performance.now() > this.saveTimer) {
+      this.saveTimer = performance.now() + 5000;
+      prefSet(this.exploredKey, [...this.explored].join(";"));
+    }
+  }
+
+  /** Pick the island map near Lý Sơn, the coast chart elsewhere. */
+  autoChart(p: THREE.Vector3) {
+    const want = Math.abs(p.x) > 520 || Math.abs(p.z) > 520;
+    if (want !== this.chart) this.toggleChart();
+  }
+
+  /** Redraw the held map: the painted chart, parchment where you haven't explored, N/E/S/W, and a dot for you. */
+  drawHeld(p: THREE.Vector3) {
+    if (!this.painted) this.paint();
+    if (this.chart && this.chartRow < CPX) this.paintChart();
+    const [x0, z0, w] = this.chart ? [C0X, C0Z, CS] : [X0, Z0, X1 - X0];
+    const src = this.chart ? this.chartCv : this.el.querySelector<HTMLCanvasElement>("canvas.isle")!;
+    const S = 512, ctx = this.out.getContext("2d")!;
+    ctx.fillStyle = "#e6d6ad";
+    ctx.fillRect(0, 0, S, S);
+    ctx.drawImage(src, 0, 0, S, S);
+    // fog of the unexplored (rebuilt only when exploration or the chart changes)
+    const fogKey = `${this.exploredVer}|${this.chart}`;
+    if (fogKey !== this.fogFor) {
+      this.fogFor = fogKey;
+      const f = this.fog.getContext("2d")!;
+      f.globalCompositeOperation = "source-over";
+      f.fillStyle = "#e6d6ad";
+      f.fillRect(0, 0, S, S);
+      f.globalCompositeOperation = "destination-out";
+      const C = MapView.EC, px = S / w;
+      const r = Math.max(2, C * px * 0.85);
+      for (const k of this.explored) {
+        const [i, j] = k.split(",").map(Number);
+        const cx = ((i + 0.5) * C - x0) * px, cz = ((j + 0.5) * C - z0) * px;
+        if (cx < -r || cz < -r || cx > S + r || cz > S + r) continue;
+        const g = f.createRadialGradient(cx, cz, 0, cx, cz, r);
+        g.addColorStop(0, "rgba(0,0,0,1)");
+        g.addColorStop(0.6, "rgba(0,0,0,0.9)");
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        f.fillStyle = g;
+        f.fillRect(cx - r, cz - r, r * 2, r * 2);
+      }
+    }
+    ctx.drawImage(this.fog, 0, 0);
+    // worn edges
+    const v = ctx.createRadialGradient(S / 2, S / 2, S * 0.3, S / 2, S / 2, S * 0.72);
+    v.addColorStop(0, "rgba(90,60,20,0)");
+    v.addColorStop(1, "rgba(90,60,20,0.45)");
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, S, S);
+    // N E S W (no arrow: use your compass to know which way you face)
+    ctx.fillStyle = "#3b2a14";
+    ctx.font = "bold 30px Georgia, serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("N", S / 2, 22);
+    ctx.fillText("S", S / 2, S - 22);
+    ctx.fillText("W", 20, S / 2);
+    ctx.fillText("E", S - 20, S / 2);
+    // you are here
+    const dx = ((p.x - x0) / w) * S, dz = ((p.z - z0) / w) * S;
+    if (dx >= 0 && dz >= 0 && dx <= S && dz <= S) {
+      ctx.beginPath();
+      ctx.arc(dx, dz, 7, 0, Math.PI * 2);
+      ctx.fillStyle = "#c8261e";
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#fff6e0";
+      ctx.stroke();
+    } else {
+      ctx.font = "italic 18px Georgia, serif";
+      ctx.fillText("(you are off this chart)", S / 2, S - 50);
+    }
+    this.texture.needsUpdate = true;
   }
 
   private paint() {

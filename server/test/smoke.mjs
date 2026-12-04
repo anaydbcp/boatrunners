@@ -346,7 +346,7 @@ async function main() {
     lw.close();
     await qc.close();
     // inventory: starter kit on first join, changes persist across sessions, junk is rejected
-    ok(JSON.stringify(wr.inv) === JSON.stringify({ compass: 1, binoculars: 1 }), "starter inventory in welcome");
+    ok(JSON.stringify(wr.inv) === JSON.stringify({ compass: 1, binoculars: 1, map: 1 }), "starter inventory in welcome");
     r.send({ t: "inv", inv: { compass: 1 } });
     r.send({ t: "inv", inv: { compass: 1, "not-an-item": 5 } }); // ignored
     // recall: R's boat goes back to its mooring and the driver seat is cleared

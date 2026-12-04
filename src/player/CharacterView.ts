@@ -10,6 +10,41 @@ export class CharacterView {
   private current: string | null = null;
   private landTimer = 0;
   anim: AnimState = "idle";
+  /** set once by the game: builds an item's model (so characters can hold things) */
+  static itemLoader: ((id: string) => Promise<THREE.Object3D>) | null = null;
+  private heldId: string | null = null;
+  private heldWant: string | null = null;
+  private heldObj: THREE.Object3D | null = null;
+
+  /** Put item `id` in this character's right hand (null: empty-handed). */
+  setHeld(id: string | null) {
+    if (id === this.heldWant) return;
+    this.heldWant = id;
+    if (!id) {
+      this.heldObj?.removeFromParent();
+      this.heldObj = null;
+      this.heldId = null;
+      return;
+    }
+    const hand = this.root.getObjectByName("hand_r");
+    if (!hand || !CharacterView.itemLoader) return;
+    void CharacterView.itemLoader(id).then((o) => {
+      if (this.heldWant !== id) return;
+      this.heldObj?.removeFromParent();
+      // the hand bone may carry the rig's scale: undo it so the item keeps its real size
+      this.root.updateMatrixWorld(true);
+      const s = hand.getWorldScale(new THREE.Vector3()).x / this.root.getWorldScale(new THREE.Vector3()).x;
+      const holder = new THREE.Group();
+      holder.add(o);
+      holder.scale.setScalar(1 / (s || 1));
+      // item length (+y) out of the fist, pointing forward-down like a carried tool
+      holder.rotation.set(Math.PI / 2, 0, 0);
+      holder.position.set(0, 0.06 / (s || 1), 0);
+      hand.add(holder);
+      this.heldObj = holder;
+      this.heldId = id;
+    });
+  }
 
   constructor(charAsset: CharacterAsset | null, style?: LookStyle) {
     if (charAsset) {

@@ -40,7 +40,7 @@ export class Hud {
       <div class="held-compass"><div class="rose">${["N", "E", "S", "W"]
         .map((d, i) => `<b style="transform: rotate(${i * 90}deg) translate(-50%, -46px)">${d}</b>`)
         .join("")}</div><div class="needle"></div><div class="deg"></div></div>
-      <div class="hint">WASD move · Shift sprint · Space jump · E use · 1–6 tools · Tab bag · F eat · J journal · V camera · T chat · Esc menu</div>`;
+      <div class="hint">WASD move · Shift sprint · Space jump · E use · 1–6 tools · Tab bag · F eat · J journal · T chat · Esc menu</div>`;
     parent.appendChild(this.el);
     const q = (s: string) => this.el.querySelector(s) as HTMLElement;
     this.compass = q(".compass");

@@ -1,4 +1,5 @@
 import { BLUEPRINTS, type BlueprintId } from "../../shared/buildings";
+import { iconHtml } from "../game/ItemModels";
 import { ITEMS, type ItemId } from "../../shared/items";
 import type { Inventory } from "../game/Inventory";
 import { esc } from "./Hud";
@@ -40,7 +41,7 @@ export class BuildPanel {
         const bp = BLUEPRINTS[k];
         const ok = this.afford(k);
         const cost = (Object.entries(bp.cost) as [ItemId, number][])
-          .map(([id, n]) => `<span class="need ${this.inv.count(id) >= n ? "ok" : "short"}">${ITEMS[id].icon} ${this.inv.count(id)}/${n}</span>`)
+          .map(([id, n]) => `<span class="need ${this.inv.count(id) >= n ? "ok" : "short"}">${iconHtml(id)} ${this.inv.count(id)}/${n}</span>`)
           .join("");
         return `<div class="recipe ${ok ? "" : "locked"}"><div class="out"><span class="icon">${bp.icon}</span><div><b>${esc(bp.name)}</b><div class="muted small">${esc(bp.desc)}</div></div></div>
           <div class="inputs">${cost}</div><button class="small" data-bp="${k}" ${ok ? "" : "disabled"}>Place</button></div>`;

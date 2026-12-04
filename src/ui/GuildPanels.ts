@@ -1,4 +1,5 @@
 import { ITEMS, MARKETS, type ItemId, type MarketId } from "../../shared/items";
+import { iconHtml } from "../game/ItemModels";
 import type { Inventory } from "../game/Inventory";
 import type { Quests } from "../game/Quests";
 import { esc } from "./Hud";
@@ -54,7 +55,7 @@ export class QuestBoardPanel extends Panel {
         const active = q.active.find((a) => a.id === d.id);
         const done = q.isDone(d.id);
         const p = active ? q.progress(active) : null;
-        const need = d.kind === "visit" ? `📍 ${esc(d.place!.name)}` : `${ITEMS[d.item!].icon} ${d.n} ${esc(ITEMS[d.item!].name)}${d.kind === "have" ? " (keep it)" : ""}`;
+        const need = d.kind === "visit" ? `📍 ${esc(d.place!.name)}` : `${iconHtml(d.item!)} ${d.n} ${esc(ITEMS[d.item!].name)}${d.kind === "have" ? " (keep it)" : ""}`;
         const btn = done
           ? `<button class="small" disabled>Done ✓</button>`
           : active
@@ -111,7 +112,7 @@ export class MarketPanel extends Panel {
         sell.length
           ? sell
               .map(
-                ([id, p]) => `<div class="recipe"><div class="out"><span class="icon">${ITEMS[id].icon}</span><div><b>${esc(ITEMS[id].name)}</b><div class="muted small">You have ${inv.count(id)} · 🪙 ${p} each</div></div></div>
+                ([id, p]) => `<div class="recipe"><div class="out"><span class="icon">${iconHtml(id)}</span><div><b>${esc(ITEMS[id].name)}</b><div class="muted small">You have ${inv.count(id)} · 🪙 ${p} each</div></div></div>
             <div class="inputs"></div><div class="row tight"><button class="small ghost" data-sell="${id}" data-n="1">Sell 1</button><button class="small" data-sell="${id}" data-n="all">Sell all</button></div></div>`,
               )
               .join("")
@@ -121,7 +122,7 @@ export class MarketPanel extends Panel {
       <div class="recipes">${buy
         .map(([id, p]) => {
           const full = inv.count(id) >= ITEMS[id].stack;
-          return `<div class="recipe ${inv.count("coin") >= p && !full ? "" : "locked"}"><div class="out"><span class="icon">${ITEMS[id].icon}</span><div><b>${esc(ITEMS[id].name)}</b><div class="muted small">${esc(ITEMS[id].desc)}</div></div></div>
+          return `<div class="recipe ${inv.count("coin") >= p && !full ? "" : "locked"}"><div class="out"><span class="icon">${iconHtml(id)}</span><div><b>${esc(ITEMS[id].name)}</b><div class="muted small">${esc(ITEMS[id].desc)}</div></div></div>
             <div class="inputs"><span class="need">🪙 ${p}</span></div><button class="small" data-buy="${id}" ${inv.count("coin") >= p && !full ? "" : "disabled"}>${full ? "Have it" : "Buy"}</button></div>`;
         })
         .join("")}</div>

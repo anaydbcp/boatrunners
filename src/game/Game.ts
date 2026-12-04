@@ -44,6 +44,11 @@ import { Structures } from "../world/Structures";
 import { SETTLEMENTS, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
 import { Junks } from "../world/Junks";
+import { ViewModel } from "./ViewModel";
+import { itemModel, renderIcons } from "./ItemModels";
+
+/** Tools you raise in your hands (E or right click) rather than use on things. */
+const RAISABLE = new Set<ItemId>(["map", "compass", "binoculars"]);
 import { Journal, JournalPanel } from "./Journal";
 import { Rain, seedFor, weatherAt, type WeatherState } from "../world/Weather";
 import type { StationSpot } from "../world/Dressing";
@@ -141,6 +146,9 @@ export class Game {
   npcs: Npcs | null = null;
   wildlife: Wildlife | null = null;
   private hp = 100;
+  private vm: ViewModel | null = null;
+  private mapTimer = 0;
+  private exploreTimer = 0;
   /** well fed until (performance.now ms): heal faster */
   private fedUntil = 0;
   private lastHurt = 0;
@@ -265,6 +273,12 @@ export class Game {
     this.dressing.nature.renderer = this.ctx.renderer; // for baking distant-tree impostors
     this.structures = new Structures(this.ctx.scene, this.world, this.assets, this.physics);
     this.junks = new Junks(this.ctx.scene); // sea traffic (also sails past the title screen)
+    this.vm = new ViewModel(this.assets);
+    CharacterView.itemLoader = (id) => itemModel(this.assets, id as ItemId);
+    void renderIcons(this.assets).then(() => {
+      this.hotbar?.render();
+      if (this.bag?.visible) this.bag.render();
+    });
     this.lySon = await this.dressing.build();
     console.info("[island] spawn", this.lySon.spawn.toArray(), "boat slots", this.lySon.boatSlots.map((v) => v.toArray()));
     console.info(`[boot] dressing ${Math.round(performance.now() - tD)} ms`);
@@ -370,6 +384,8 @@ export class Game {
     this.buildPanel = new BuildPanel(document.getElementById("ui")!, this.inv);
     this.buildPanel.onPick = (kind) => this.startPlacing(kind);
     this.mapView = new MapView(this.hud.el, this.world, this.dressing.stations);
+    this.mapView.setWorld(w.world.id);
+    this.mapView.explore(this.lySon.spawn, 140);
     this.rain = new Rain(this.ctx.scene);
     this.lanterns = new Lanterns(this.ctx.scene);
     this.lanterns.buildAnVinh(this.world);
@@ -533,6 +549,18 @@ export class Game {
   }
 
   /** Set your thúng chai down in the water in front of you (it's yours to carry: launching again moves it). */
+  private toggleRaise() {
+    const vm = this.vm!;
+    vm.raised = !vm.raised;
+    if (vm.raised && this.inv?.held === "map") {
+      this.mapView?.autoChart(this.player!.pos);
+      this.mapView?.drawHeld(this.player!.pos);
+      vm.mapTexture = this.mapView?.texture ?? null;
+      this.quests?.flag("map");
+    }
+    this.audio.rustle();
+  }
+
   private launchBasket(t: number) {
     const p = this.player!.pos;
     const yaw = this.cam!.yaw;
@@ -1079,14 +1107,28 @@ export class Game {
       this.view!.setAnim(shownAnim, p.mode === "walk" && shownAnim === p.anim ? p.speed : undefined);
       this.view!.update(dt);
       const seated = !!(this.myBoat || this.myRide);
-      // held tools: compass shows the dial; binoculars zoom while right mouse (or left trigger) is held;
-      // the map opens while right mouse is held; the rod casts with left click; a lantern lights the night
+      // held tools are physical: E (or right click) raises the map, compass or binoculars in your hands;
+      // the rod casts with left click; a lantern lights the night
       const held = this.inv?.held ?? null;
-      const rmb = !input.suspended && (input.isDown("Mouse2") || input.pad.lt > 0.5);
-      this.mapView?.show(held === "map" && rmb);
+      const vm = this.vm!;
+      void vm.setHeld(held);
+      this.view!.setHeld(held); // (seen when the camera swings out for an emote)
+      void vm.setCompassOwned((this.inv?.count("compass") ?? 0) > 0);
+      if (vm.raised && !RAISABLE.has(held as ItemId)) vm.raised = false;
+      if (RAISABLE.has(held as ItemId) && !input.suspended && input.pressed("Mouse2")) this.toggleRaise();
       if (held === "basket_boat" && !seated && input.pressed("Mouse2")) this.launchBasket(t);
-      if (this.mapView?.visible && input.pressed("Mouse0")) this.mapView.toggleChart();
-      this.mapView?.setPlayer(p.pos, THREE.MathUtils.radToDeg(-this.cam!.yaw) + 180);
+      if (held === "map" && vm.raised) {
+        if (input.pressed("Mouse0")) this.mapView?.toggleChart();
+        if ((this.mapTimer -= dt) <= 0) {
+          this.mapTimer = 0.1;
+          this.mapView?.drawHeld(p.pos);
+          vm.mapTexture = this.mapView?.texture ?? null;
+        }
+      }
+      if ((this.exploreTimer -= dt) <= 0) {
+        this.exploreTimer = 1;
+        this.mapView?.explore(p.pos);
+      }
       this.updateFishing(dt, held, t);
       this.updateCombat(dt, held);
       this.updateBuilding(held, t);
@@ -1103,8 +1145,8 @@ export class Game {
       this.quests?.update(p.pos);
       if (this.gathering) p.anim = this.gathering.anim;
       else if (this.fishing && !this.myBoat && !this.myRide) p.anim = "fish";
-      this.zoomed = held === "binoculars" && !input.suspended && (input.isDown("Mouse2") || input.pad.lt > 0.5);
-      this.hud!.setHeld(held === "compass", this.zoomed);
+      this.zoomed = held === "binoculars" && vm.raised && !input.suspended;
+      this.hud!.setHeld(false, this.zoomed);
       const baseFov = settings.value.fov;
       const fovTarget = this.zoomed ? 14 : baseFov;
       this.fovNow += (fovTarget - this.fovNow) * (1 - Math.exp(-dt * 12));
@@ -1114,7 +1156,7 @@ export class Game {
       }
       this.cam!.sensitivity = 0.0024 * settings.value.sensitivity * (this.fovNow / baseFov); // steadier when zoomed in
       // binoculars force first person; emotes swing a first-person camera out so you can see yourself
-      this.cam!.mode = this.zoomed ? "first" : this.emoting ? "third" : settings.value.camera;
+      this.cam!.mode = this.emoting && !this.zoomed ? "third" : "first";
       const fp = this.cam!.mode === "first";
       // first person: our own body would fill the view, and we face wherever we look
       this.view!.root.visible = !fp;
@@ -1157,6 +1199,15 @@ export class Game {
     impostorLight.value = 0.35 + 0.65 * (1 - this.sky.night); // billboards dim with the day
     this.water.update(camPos, t, this.sky.night);
     this.ctx.renderer.render(this.ctx.scene, this.ctx.camera);
+    // your hands and what's in them, over the world
+    if (this.vm && this.mode === "play" && this.player) {
+      const fp = this.cam?.mode === "first";
+      const rowing = !!this.myBoat && this.myBoat.driver === this.myId;
+      this.vm.visible = fp && !this.zoomed && !this.input.suspended && (!rowing || this.vm.raised) && !this.myRide;
+      const swing = this.swinging > 0 ? 1 - this.swinging / 0.45 : this.gathering ? 1 - Math.max(0, this.gathering.until - performance.now()) / (this.gathering.anim === "chop" ? 900 : 600) : 0;
+      this.vm.update(dt, this.ctx.camera.aspect, this.player.speed, swing, this.cam!.yaw, 1 - this.sky.night * 0.7, t);
+      this.vm.render(this.ctx.renderer);
+    }
     this.labels.render(this.ctx.scene, this.ctx.camera);
     input.endFrame();
   }
@@ -1196,7 +1247,7 @@ export class Game {
       return;
     }
     if (input.pressed("F3")) hud.debugOn = !hud.debugOn;
-    if (input.pressed("KeyV")) settings.set({ camera: settings.value.camera === "first" ? "third" : "first" });
+
     if (input.pressed("KeyZ")) this.emote("wave");
     if (input.pressed("KeyX")) this.emote("dance");
     if (input.pressed("KeyC")) this.emote("talk");
@@ -1610,6 +1661,8 @@ export class Game {
     if (home) return this.goToBed(home);
     const n = this.nearestBoat();
     if (!n) {
+      // a map, compass or binoculars in hand: E raises or lowers it
+      if (RAISABLE.has(this.inv?.held as ItemId)) return this.toggleRaise();
       const res = this.nearestGatherable();
       if (res && !this.gathering) this.startGather(res);
       return;
@@ -1650,6 +1703,13 @@ export class Game {
         st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? "E — trade at the market" : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
       );
     const n = this.nearestBoat();
+    const held = this.inv?.held as ItemId | null;
+    if (!n && held && RAISABLE.has(held)) {
+      const up = this.vm?.raised;
+      return this.hud!.setPrompt(
+        held === "map" ? (up ? "E — put the map away · left click — other chart" : "E — read the map") : held === "compass" ? (up ? "E — put the compass away" : "E — look at the compass") : up ? "E — lower the binoculars" : "E — look through the binoculars",
+      );
+    }
     if (!n) {
       const res = this.gathering ? null : this.nearestGatherable();
       const need = res && GATHER[res.kind].needs;

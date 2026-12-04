@@ -1,4 +1,5 @@
 import { ITEMS, RECIPES, STATION_NAMES, type ItemId, type Recipe, type Station } from "../../shared/items";
+import { iconHtml } from "../game/ItemModels";
 import type { Inventory } from "../game/Inventory";
 import { esc } from "./Hud";
 
@@ -62,16 +63,16 @@ export class CraftingPanel {
           const full = this.inv.count(r.out) + r.n > out.stack;
           const ok = this.canCraft(r) && !full;
           const inputs = (Object.entries(r.inputs) as [ItemId, number][])
-            .map(([id, n]) => `<span class="need ${this.inv.count(id) >= n ? "ok" : "short"}">${ITEMS[id].icon} ${this.inv.count(id)}/${n} ${esc(ITEMS[id].name)}</span>`)
+            .map(([id, n]) => `<span class="need ${this.inv.count(id) >= n ? "ok" : "short"}">${iconHtml(id)} ${this.inv.count(id)}/${n} ${esc(ITEMS[id].name)}</span>`)
             .join("");
           return `<div class="recipe ${ok ? "" : "locked"}">
-            <div class="out"><span class="icon">${out.icon}</span><div><b>${esc(out.name)}${r.n > 1 ? ` ×${r.n}` : ""}</b><div class="muted small">${esc(out.desc)}</div></div></div>
+            <div class="out"><span class="icon">${iconHtml(r.out)}</span><div><b>${esc(out.name)}${r.n > 1 ? ` ×${r.n}` : ""}</b><div class="muted small">${esc(out.desc)}</div></div></div>
             <div class="inputs">${inputs}</div>
             <button class="small" data-r="${r.id}" ${ok ? "" : "disabled"}>${full ? "Full" : "Craft"}</button>
           </div>`;
         })
         .join("")}</div>
-      <div class="muted small">You carry: ${have.length ? have.map((id) => `${ITEMS[id].icon} ${this.inv.count(id)}`).join(" · ") : "no materials yet. Press E at trees, rocks, bushes and tall plants to gather."}</div>
+      <div class="muted small">You carry: ${have.length ? have.map((id) => `${iconHtml(id)} ${this.inv.count(id)}`).join(" · ") : "no materials yet. Press E at trees, rocks, bushes and tall plants to gather."}</div>
       <div class="row"><button data-act="close">Done</button></div>
     </div>`;
     this.el.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>

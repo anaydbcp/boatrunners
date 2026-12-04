@@ -1,4 +1,5 @@
 import { ITEMS } from "../../shared/items";
+import { iconHtml } from "../game/ItemModels";
 import { HOTBAR_SLOTS, type Inventory } from "../game/Inventory";
 import { esc } from "./Hud";
 
@@ -27,7 +28,7 @@ export class Hotbar {
       const n = id ? inv.count(id) : 0;
       const def = id ? ITEMS[id] : null;
       return `<div class="slot ${i === inv.selected ? "sel" : ""}" title="${def ? esc(`${def.name} — ${def.desc}`) : ""}">
-        <span class="key">${i + 1}</span>${def ? `<span class="icon">${def.icon}</span>${n > 1 ? `<span class="n">${n}</span>` : ""}` : ""}</div>`;
+        <span class="key">${i + 1}</span>${def ? `<span class="icon">${iconHtml(id!)}</span>${n > 1 ? `<span class="n">${n}</span>` : ""}` : ""}</div>`;
     }).join("");
   }
 

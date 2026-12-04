@@ -1,4 +1,5 @@
 import { ITEMS, type ItemId, FOOD } from "../../shared/items";
+import { iconHtml } from "../game/ItemModels";
 import type { Inventory } from "../game/Inventory";
 import { esc } from "./Hud";
 
@@ -31,7 +32,7 @@ export class BagPanel {
       return `<h3>${title}</h3><div class="bag-grid">${list
         .map(
           (id) =>
-            `<div class="bag-item ${kind === "tool" ? "tool" : ""} ${FOOD[id] ? "food" : ""} ${this.inv.hotbar.includes(id) ? "equipped" : ""}" data-id="${id}" title="${esc(ITEMS[id].desc)}"><span class="icon">${ITEMS[id].icon}</span><span>${esc(ITEMS[id].name)}</span><b>${kind === "tool" ? (this.inv.hotbar.includes(id) ? `slot ${this.inv.hotbar.indexOf(id) + 1}` : "click to equip") : this.inv.count(id)}</b>${FOOD[id] ? `<i class="heal">❤ +${FOOD[id]!.heal}</i>` : ""}</div>`,
+            `<div class="bag-item ${kind === "tool" ? "tool" : ""} ${FOOD[id] ? "food" : ""} ${this.inv.hotbar.includes(id) ? "equipped" : ""}" data-id="${id}" title="${esc(ITEMS[id].desc)}"><span class="icon">${iconHtml(id)}</span><span>${esc(ITEMS[id].name)}</span><b>${kind === "tool" ? (this.inv.hotbar.includes(id) ? `slot ${this.inv.hotbar.indexOf(id) + 1}` : "click to equip") : this.inv.count(id)}</b>${FOOD[id] ? `<i class="heal">❤ +${FOOD[id]!.heal}</i>` : ""}</div>`,
         )
         .join("")}</div>`;
     };
