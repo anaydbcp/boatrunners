@@ -3,7 +3,7 @@
 // south shore, and the small islet Đảo Bé to the north-west.
 // Units: metres. x = east, z = south (north is -z). Sea level y = 0.
 import { lerp, makeNoise, smoothstep } from "./noise";
-import { LAKES, RIVERS, TOWN, VILLAGES } from "./mainland";
+import { LAKES, PIRATE_ISLE, RIVERS, TOWN, VILLAGES } from "./mainland";
 
 export type V2 = [number, number];
 
@@ -90,6 +90,7 @@ export const NAMED_AREAS: { name: string; sub: string; x: number; z: number; r: 
   ...VILLAGES.map((v) => ({ name: v.name, sub: v.sub, x: v.x, z: v.z, r: v.r + 25 })),
   ...LAKES.map((l) => ({ name: l.name, sub: l.sub, x: l.x, z: l.z, r: Math.max(l.rx, l.rz) })),
   ...RIVERS.slice(0, 4).flatMap((rv) => rv.pts.slice(0, -1).map(([x, z]) => ({ name: rv.name, sub: rv.name.startsWith("Suối") ? "Suối · stream" : "Sông · river", x, z, r: 75 }))),
+  { name: PIRATE_ISLE.name, sub: "Đảo · the pirates' island — beware", x: PIRATE_ISLE.x, z: PIRATE_ISLE.z, r: PIRATE_ISLE.r + 60 },
   { name: "Cửa Đại", sub: "Cửa sông · Trà Khúc river mouth", x: -1040, z: -100, r: 110 },
   { name: "Trường Sơn", sub: "Dãy núi · the long mountains", x: -3700, z: 0, r: 900 },
   { name: "Đất liền", sub: "Quảng Ngãi · the mainland", x: -2900, z: 0, r: 1950 },

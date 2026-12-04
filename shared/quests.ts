@@ -45,6 +45,7 @@ export const QUEST_POOL: QuestDef[] = [
   { id: "chausa", title: "The old citadel", text: "Walk the road north-west from Quảng Ngãi to Thành Châu Sa, the walled citadel, and see its great hall.", kind: "visit", place: { name: "Thành Châu Sa", x: -2150, z: -700, r: 45 }, reward: 150 },
   { id: "bato", title: "Palace in the highlands", text: "Travel west past Núi Ngang into the hills to Phủ Ba Tơ, the highland palace and trading hub.", kind: "visit", place: { name: "Phủ Ba Tơ", x: -3200, z: 100, r: 45 }, reward: 220 },
   { id: "terraces", title: "The rice terraces", text: "Visit Nghĩa Hành and its rice terraces stepping down the hills.", kind: "visit", place: { name: "Nghĩa Hành", x: -2250, z: 120, r: 50 }, reward: 120 },
+  { id: "pirates", title: "Scout the pirate isle", text: "Pirates hold Đảo Hải Tặc off the north coast. Sail close enough to see their fortress, and live to report it. (Bring a sword.)", kind: "visit", place: { name: "Đảo Hải Tặc", x: -800, z: -2300, r: 200 }, reward: 180 },
   { id: "com", title: "Rice for the island", text: "Lý Sơn grows no rice. Harvest it on the mainland, cook it at a hearth, and bring 3 cơm.", kind: "deliver", item: "com", n: 3, reward: 55 },
   { id: "snakehead", title: "River fish", text: "Catch 2 snakehead in the mainland rivers or lakes.", kind: "deliver", item: "snakehead", n: 2, reward: 50 },
   { id: "garlic", title: "Garlic harvest", text: "Help with the harvest: pull 5 garlic from the fields east of An Vĩnh.", kind: "deliver", item: "garlic", n: 5, reward: 25 },

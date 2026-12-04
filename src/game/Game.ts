@@ -56,8 +56,9 @@ import type { StationSpot } from "../world/Dressing";
 import { HARBOUR } from "../../shared/harbour";
 
 const FERRY_FARE = 15;
-import { coastX, PALACES, TOWN } from "../world/mainland";
+import { coastX, PALACES, PIRATE_ISLE, TOWN } from "../world/mainland";
 import { Palace } from "../world/Palace";
+import { PirateFort } from "../world/PirateFort";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
 import { BP, type BlueprintId, type Structure } from "../../shared/buildings";
@@ -681,8 +682,14 @@ export class Game {
 
   /** Quảng Ngãi is built the first time you come within sight of it. */
   private palaces = new Map<string, Palace>();
+  private fort: PirateFort | null = null;
   private ensureTown(p: THREE.Vector3) {
     if (!this.structures) return;
+    if (!this.fort && Math.hypot(p.x - PIRATE_ISLE.x, p.z - PIRATE_ISLE.z) < 1300) {
+      this.fort = new PirateFort(this.physics, (x, z) => this.world.heightAt(x, z));
+      this.ctx.scene.add(this.fort.group);
+      void this.fort.build(this.assets);
+    }
     // palaces are built (once) when you come within sight of them
     for (const spec of PALACES) {
       if (this.palaces.has(spec.id) || Math.hypot(p.x - spec.x, p.z - spec.z) > 1300) continue;
@@ -1035,6 +1042,8 @@ export class Game {
     this.builtSettlements.clear();
     for (const pal of this.palaces.values()) pal.dispose();
     this.palaces.clear();
+    this.fort?.dispose();
+    this.fort = null;
     for (let i = this.dressing.stations.length - 1; i >= 0; i--) if (/^(town|ferry)_/.test(this.dressing.stations[i].sid ?? "")) this.dressing.stations.splice(i, 1);
     if (this.fishing) this.endFishing(null);
     this.updateLantern(null);
@@ -1219,6 +1228,7 @@ export class Game {
     this.dressing.update(focus);
     this.updateWeather(dt, t, camPos);
     this.junks?.update(this.session ? this.session.net.now() : Date.now(), t, camPos);
+    this.fort?.update(t, (x, z) => waveHeight(x, z, t));
     this.sky.update(tod, focus, camPos, this.ctx.renderer);
     this.dressing.setNight(this.sky.night);
     this.structures?.setNight(this.sky.night);
@@ -1713,7 +1723,23 @@ export class Game {
     }
   }
 
+  /** The pirates' treasure: only when no guard is left standing; it refills every 20 minutes. */
+  private lootTreasure() {
+    const f = this.fort!;
+    if (this.wildlife?.guarded(f.chest, 45)) return this.hud?.toast("☠ The pirates guard their treasure. Beat the whole garrison first!");
+    const key = `treasure_${this.session?.welcome.world.id}`;
+    const next = Number(prefGet(key) ?? 0);
+    if (Date.now() < next) return this.hud?.toast(`The chest is empty. The pirates will refill it in ${Math.ceil((next - Date.now()) / 60000)} min.`);
+    prefSet(key, String(Date.now() + 20 * 60000));
+    const haul: [ItemId, number][] = [["coin", 150 + Math.floor(Math.random() * 120)], ["pearl", 2], ["shark_tooth", 1], ["renown", 2]];
+    for (const [id, n] of haul) this.inv!.add(id, n);
+    this.audio.coin();
+    this.hud?.pickup(haul.filter(([id]) => id !== "renown").map(([id, n]) => `<span class="pick">${iconHtml(id, "pick-ico")}<b>+${n}</b> ${ITEMS[id].name}</span>`).join(""));
+    this.hud?.toast("🏴‍☠️ You've taken the pirates' treasure! (+2 guild renown)");
+  }
+
   private interact() {
+    if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
     const trap = this.nearestOwnTrap();
     if (trap && this.inv?.held !== "hammer") return this.emptyTrap(trap);
     if (this.myRide) return this.leaveRide();
@@ -1757,6 +1783,7 @@ export class Game {
 
   private updatePrompt() {
     if (this.fishing || this.placing) return; // fishing / building own the prompt
+    if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.hud!.setPrompt("E — open the pirates' treasure chest");
     const trap = this.inv?.held !== "hammer" ? this.nearestOwnTrap() : null;
     if (trap) {
       const n = this.trapCatch(trap).n;

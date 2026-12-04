@@ -113,7 +113,7 @@ const BUILDERS: Partial<Record<ItemId, (a: Assets) => Promise<THREE.Object3D> | 
   basket_boat: () => {
     const b = makeThungChai();
     b.scale.setScalar(0.06);
-    return b;
+    return group(b); // (the holder's own scale is driven by the viewmodel)
   },
   // materials
   wood: () => group(...[-0.05, 0.05, 0].map((x, i) => mesh(cyl(0.045, 0.4, 8), WOOD, x, i === 2 ? 0.08 : 0, 0, Math.PI / 2, 0, 0.2 * i))),

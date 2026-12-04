@@ -12,8 +12,12 @@ import type { Terrain } from "../world/Terrain";
 import { waveHeight } from "../world/waves";
 import { coastX } from "../world/mainland";
 import { mainlandSample } from "../world/MainlandNature";
+import { PIRATE_ISLE } from "../world/mainland";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
-type Kind = "boar" | "buffalo" | "shark" | "egret";
+type Kind = "boar" | "buffalo" | "shark" | "egret" | "pirate" | "skeleton";
+const NAMES: Record<Kind, string> = { boar: "wild boar", buffalo: "buffalo", shark: "shark", egret: "egret", pirate: "pirate", skeleton: "skeleton crewman" };
+const coins = (a: number, b: number): [ItemId, number][] => [["coin", a + Math.floor(Math.random() * (b - a + 1))]];
 
 interface Template {
   obj: THREE.Object3D;
@@ -41,6 +45,8 @@ interface Animal {
   rnd: () => number;
   /** egrets: height above ground while flying off (0 = standing) */
   fly: number;
+  /** pirates: seconds left of the sword-swing animation */
+  attackT: number;
 }
 
 const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: number; dmg: number; drops: () => [ItemId, number][] }> = {
@@ -48,6 +54,8 @@ const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: num
   buffalo: { hp: 9999, speed: 0.9, chase: 0, reach: 0, dmg: 0, drops: () => [] },
   shark: { hp: 80, speed: 2.2, chase: 4.6, reach: 2.0, dmg: 20, drops: () => [["shark_tooth", 1]] },
   egret: { hp: 9999, speed: 0.45, chase: 0, reach: 0, dmg: 0, drops: () => [] },
+  pirate: { hp: 110, speed: 1.6, chase: 4.6, reach: 1.9, dmg: 14, drops: () => coins(10, 25) },
+  skeleton: { hp: 80, speed: 1.4, chase: 3.9, reach: 1.8, dmg: 11, drops: () => [...coins(4, 10), ...(Math.random() < 0.3 ? ([["shark_tooth", 1]] as [ItemId, number][]) : [])] },
 };
 
 /** A little white egret (cò trắng), built from primitives: body, S-necked head, yellow bill, black legs, wings. */
@@ -143,6 +151,8 @@ const ANIM_IDLE = 0, ANIM_MOVE = 1, ANIM_RUN = 2;
 
 export class Wildlife {
   private templates = new Map<Kind, Template>();
+  /** several looks for one kind (the pirate crew) */
+  private variants = new Map<Kind, Template[]>();
   private list: Animal[] = [];
   /** host: this client simulates the animals and broadcasts them; puppet: it shows the host's snapshots */
   host = true;
@@ -184,11 +194,32 @@ export class Wildlife {
       prep("shark", "Shark.fbx", 0.0021, {}),
     ]).catch((e) => console.warn("[wildlife] models failed", e));
     this.templates.set("egret", { obj: makeEgret(), clips: new Map() });
+    // the pirate crew (Quaternius Pirate Kit, rigged + animated glTF)
+    const G = new GLTFLoader();
+    const crew = async (file: string) => {
+      const g = await G.loadAsync(`${import.meta.env.BASE_URL}assets/q/pirate/${file}.glb`);
+      g.scene.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) {
+          m.castShadow = true;
+          m.frustumCulled = false;
+        }
+      });
+      return { obj: g.scene, clips: new Map(g.animations.map((a) => [a.name.replace(/^.*\|/, ""), a])) } as Template;
+    };
+    try {
+      this.variants.set("pirate", await Promise.all(["captain", "anne", "henry", "mako", "sharky"].map(crew)));
+      this.templates.set("pirate", this.variants.get("pirate")![0]);
+      this.templates.set("skeleton", await crew("skeleton"));
+    } catch (e) {
+      console.warn("[wildlife] pirate crew failed", e);
+    }
     this.spawnAll();
   }
 
   private spawn(kind: Kind, x: number, z: number, seed: number) {
-    const t = this.templates.get(kind);
+    const vs = this.variants.get(kind);
+    const t = vs ? vs[seed % vs.length] : this.templates.get(kind);
     if (!t) return;
     const obj = cloneSkinned(t.obj);
     const root = new THREE.Group();
@@ -197,7 +228,7 @@ export class Wildlife {
     const mixer = new THREE.AnimationMixer(obj);
     const actions = new Map([...t.clips].map(([n, c]) => [n, mixer.clipAction(c)]));
     const rnd = mulberry32(seed);
-    const a: Animal = { id: this.list.length, net: null, kind, obj: root, mixer, actions, current: "", home: new THREE.Vector3(x, 0, z), pos: new THREE.Vector3(x, 0, z), yaw: rnd() * 6.28, hp: STATS[kind].hp, target: null, wait: rnd() * 3, cooldown: 0, angry: 0, dead: 0, rnd, fly: 0 };
+    const a: Animal = { id: this.list.length, net: null, kind, obj: root, mixer, actions, current: "", home: new THREE.Vector3(x, 0, z), pos: new THREE.Vector3(x, 0, z), yaw: rnd() * 6.28, hp: STATS[kind].hp, target: null, wait: rnd() * 3, cooldown: 0, angry: 0, dead: 0, rnd, fly: 0, attackT: 0 };
     this.play(a, kind === "shark" ? "Swim" : "Idle");
     this.list.push(a);
   }
@@ -206,8 +237,8 @@ export class Wildlife {
   private spawnAll() {
     const T = this.terrain;
     const rnd = mulberry32(777);
-    const want: Record<Kind, number> = { boar: 18, buffalo: 9, shark: 7, egret: 0 };
-    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0 };
+    const want: Record<Kind, number> = { boar: 18, buffalo: 9, shark: 7, egret: 0, pirate: 0, skeleton: 0 };
+    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0 };
     for (let tries = 0; tries < 20000; tries++) {
       const x = -480 + rnd() * 960, z = -480 + rnd() * 960;
       const h = T.heightAt(x, z), b = T.biomeAt(x, z);
@@ -227,8 +258,8 @@ export class Wildlife {
   /** The mainland: buffalo in the paddies, boars in the forests, egrets along the rivers and lagoons. */
   private spawnMainland() {
     const rnd = mulberry32(4242);
-    const want: Record<Kind, number> = { boar: 16, buffalo: 16, shark: 0, egret: 22 };
-    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0 };
+    const want: Record<Kind, number> = { boar: 16, buffalo: 16, shark: 0, egret: 22, pirate: 0, skeleton: 0 };
+    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0 };
     const start = this.list.length;
     for (let tries = 0; tries < 6000; tries++) {
       const x = -3000 + rnd() * 1950, z = -2200 + rnd() * 4400;
@@ -250,6 +281,23 @@ export class Wildlife {
       }
     }
     console.info(`[wildlife] mainland: ${got.boar} boars, ${got.buffalo} buffalo, ${got.egret} egrets`);
+    this.spawnGarrison();
+  }
+
+  /** The pirate garrison on Đảo Hải Tặc: a crew in the fortress yard and on the gate, skeletons on the beach. */
+  private spawnGarrison() {
+    const f = PIRATE_ISLE.fort;
+    const yard: [number, number][] = [[0, 0], [-8, 4], [8, 5], [-12, -6], [12, -5], [-4, 14], [4, 16], [0, 26]];
+    yard.forEach(([dx, dz], i) => this.spawn("pirate", f.x + dx, f.z + 6 + dz, 300000 + i));
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI + 0.3;
+      this.spawn("skeleton", PIRATE_ISLE.x + Math.cos(a) * 110, PIRATE_ISLE.z + Math.sin(a) * 60 + 60, 310000 + i);
+    }
+  }
+
+  /** Is anyone of the garrison still standing near `p`? */
+  guarded(p: THREE.Vector3, r: number) {
+    return this.list.some((a) => (a.kind === "pirate" || a.kind === "skeleton") && !a.dead && Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < r);
   }
 
   private play(a: Animal, name: string, timeScale = 1) {
@@ -298,7 +346,7 @@ export class Wildlife {
   dropsFor(id: number): [[ItemId, number][], string] {
     const a = this.list[id];
     if (!a) return [[], "animal"];
-    return [STATS[a.kind].drops(), a.kind === "boar" ? "wild boar" : "shark"];
+    return [STATS[a.kind].drops(), NAMES[a.kind]];
   }
 
   /** (host) damage from player `by` (local or relayed). */
@@ -310,7 +358,7 @@ export class Wildlife {
     if (a.hp <= 0) {
       a.dead = 0.001;
       this.play(a, "Death");
-      this.ev.killed(id, by, STATS[a.kind].drops(), a.kind === "boar" ? "wild boar" : "shark");
+      this.ev.killed(id, by, STATS[a.kind].drops(), NAMES[a.kind]);
     }
   }
 
@@ -383,6 +431,7 @@ export class Wildlife {
             this.poseEgret(a, move, t);
           } else if (a.kind === "shark") this.play(a, "Swim", run ? 1.8 : 1);
           else if (a.kind === "boar") this.play(a, move ? "Jump" : "Idle", run ? 1.6 : 1.1);
+          else if (a.kind === "pirate" || a.kind === "skeleton") this.play(a, run ? "Run" : move ? "Walk" : "Idle");
           else this.play(a, move ? "WalkSlow" : "Idle");
         }
         a.mixer.update(dt);
@@ -400,7 +449,11 @@ export class Wildlife {
       for (const p of players) {
         if (!p.exposed || s.chase <= 0) continue;
         const d = Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z);
-        const wants = a.kind === "boar" ? d < (night > 0.5 ? 13 : 8) || (a.angry > 0 && d < 30) : p.swimming && d < 26;
+        const wants =
+          a.kind === "boar" ? d < (night > 0.5 ? 13 : 8) || (a.angry > 0 && d < 30)
+          : a.kind === "pirate" ? d < 24 || (a.angry > 0 && d < 45)
+          : a.kind === "skeleton" ? d < (night > 0.5 ? 30 : 16) || (a.angry > 0 && d < 40)
+          : p.swimming && d < 26;
         if (wants && d < pd) {
           pd = d;
           prey = p;
@@ -421,6 +474,7 @@ export class Wildlife {
         speed = s.chase;
         if (pd < s.reach && a.cooldown <= 0) {
           a.cooldown = a.kind === "shark" ? 1.6 : 1.2;
+          a.attackT = 0.7;
           if (prey === players[0]) this.ev.hurt(s.dmg, a.pos.clone());
           else this.ev.hurtOther(prey.id, s.dmg, a.pos.clone());
         }
@@ -458,8 +512,10 @@ export class Wildlife {
           a.yaw += dy * Math.min(1, dt * 5);
         }
       }
+      a.attackT = Math.max(0, a.attackT - dt);
       if (a.kind === "shark") this.play(a, "Swim", speed > 3 ? 1.8 : 1);
       else if (a.kind === "boar") this.play(a, speed > 0 ? "Jump" : "Idle", speed > 3 ? 1.6 : 1.1); // a bounding gallop
+      else if (a.kind === "pirate" || a.kind === "skeleton") this.play(a, a.attackT > 0 ? "Sword" : speed > 3 ? "Run" : speed > 0 ? "Walk" : "Idle");
       else this.play(a, speed > 0 ? "WalkSlow" : "Idle");
       a.mixer.update(dt);
       this.place(a, t);

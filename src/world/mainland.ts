@@ -47,6 +47,16 @@ export const LAKES: Lake[] = [
 /** Quảng Ngãi town: on the north bank of the Trà Khúc, below Núi Ấn. */
 export const TOWN = { name: "Quảng Ngãi", x: -1640, z: -330, r: 120 };
 
+/** Đảo Hải Tặc: the pirates' island off the north coast, with their fortress on the hill. */
+export const PIRATE_ISLE = { name: "Đảo Hải Tặc", x: -800, z: -2300, r: 150, fort: { x: -800, z: -2330 }, dock: { x: -800, z: -2140 } };
+/** Signed distance to the pirate isle's shore (+ inside), with a wobbly coastline. */
+export function pirateIsleDist(x: number, z: number) {
+  const dx = x - PIRATE_ISLE.x, dz = z - PIRATE_ISLE.z;
+  const a = Math.atan2(dz, dx);
+  const r = PIRATE_ISLE.r * (1 + 0.14 * Math.sin(a * 3 + 1) + 0.08 * Math.sin(a * 7));
+  return r - Math.hypot(dx, dz);
+}
+
 /** Smaller settlements (each on its own levelled terrace). */
 export const VILLAGES = [
   { id: "cd", name: "Cửa Đại", sub: "Làng chài · fishing village", x: -1130, z: -232, r: 48, kind: "fishing" as const },
@@ -161,7 +171,16 @@ export function lakeAt(x: number, z: number): { n: number; lake: Lake | null } {
 /** Mainland height (m). Offshore it's the continental shelf. */
 export function mainlandHeight(x: number, z: number): number {
   const d = coastX(z) - x + fbm(x * 0.01, z * 0.01, 2) * 18; // + inland
-  if (d < 0) return -0.5 - Math.min(-d * 0.05, 18) + fbm(x * 0.02, z * 0.02, 2) * 0.6;
+  if (d < 0) {
+    const sea = -0.5 - Math.min(-d * 0.05, 18) + fbm(x * 0.02, z * 0.02, 2) * 0.6;
+    const pd = pirateIsleDist(x, z);
+    if (pd < -80) return sea;
+    // the pirate isle: beaches, a grassy hill, the fortress terrace on top
+    let ih = -3 + smoothstep(-80, 0, pd) * 3.4 + smoothstep(0, 60, pd) * 10 + fbm(x * 0.03, z * 0.03, 2) * 1.2 * smoothstep(10, 40, pd);
+    const rf = Math.hypot(x - PIRATE_ISLE.fort.x, z - PIRATE_ISLE.fort.z);
+    ih += (11 - ih) * (1 - smoothstep(42, 70, rf)) * smoothstep(0, 30, pd);
+    return Math.max(sea, ih);
+  }
   let h = -0.5 + smoothstep(0, 38, d) * 2.4;
   h += smoothstep(30, 400, d) * (1.5 + 3 * (fbm(x * 0.004, z * 0.004, 3) * 0.5 + 0.5));
   h += smoothstep(500, 2300, d) * (14 + 34 * ridged(x * 0.0016, z * 0.0016) * (fbm(x * 0.002, z * 0.002, 2) * 0.5 + 0.7));
@@ -237,6 +256,7 @@ function villageLevel(v: (typeof VILLAGES)[number]) {
 /** Distance (m) to the nearest water's edge, + on land (sea, rivers and lakes count). */
 export function mainlandCoast(x: number, z: number): number {
   const d = coastX(z) - x;
+  if (d < 0) return pirateIsleDist(x, z);
   const rv = riverAt(x, z);
   const lk = lakeAt(x, z);
   const lakeD = lk.lake ? (lk.n - 1) * Math.min(lk.lake.rx, lk.lake.rz) : Infinity;
