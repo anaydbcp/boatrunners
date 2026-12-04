@@ -16,8 +16,27 @@ export const SHIP_STATS: Record<BoatKind, ShipStats> = {
   thung_chai: { tier: 1, name: "thúng chai", hp: 40, guns: 0 },
   rowboat: { tier: 1, name: "rowboat", hp: 60, guns: 0 },
   sailboat: { tier: 2, name: "sailboat", hp: 110, guns: 0 },
+  junk: { tier: 3, name: "ghe bầu", hp: 200, guns: 1 },
   sloop: { tier: 3, name: "pirate ship", hp: 240, guns: 2 },
+  war_junk: { tier: 4, name: "thuyền chiến", hp: 420, guns: 3 },
 };
+
+/** What the shipwright asks for a new hull (coins + materials); absent = not for sale (the free rowboat, prizes). */
+export const SHIP_PRICE: Partial<Record<BoatKind, { coin: number; wood: number; rope: number; iron_ingot: number }>> = {
+  junk: { coin: 450, wood: 40, rope: 12, iron_ingot: 4 },
+  war_junk: { coin: 1400, wood: 90, rope: 24, iron_ingot: 14 },
+};
+/** What a hull is worth (for insurance): its price, or a fair value for boats bought elsewhere or taken as prizes. */
+export const SHIP_VALUE: Record<BoatKind, number> = { rowboat: 0, thung_chai: 60, sailboat: 160, junk: 600, sloop: 900, war_junk: 1800 };
+/** Insurance: this share of the hull's value covers one sinking (she's raised and waits at the shipwright). */
+export const INSURANCE_RATE = 0.15;
+export function insurancePremium(kind: BoatKind): number {
+  return Math.max(10, Math.round(SHIP_VALUE[kind] * INSURANCE_RATE));
+}
+/** Coins to repair `missing` hull points at a shipwright. */
+export function repairCost(missing: number): number {
+  return Math.ceil(missing / 2);
+}
 
 export function maxHull(kind: BoatKind): number {
   return SHIP_STATS[kind]?.hp ?? 60;

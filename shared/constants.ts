@@ -16,4 +16,4 @@ export const GLOBAL_WORLD_NAME = "Lý Sơn & Quảng Ngãi";
 export const GLOBAL_MAX_ONLINE = 80;
 
 /** Passenger seats per boat (besides the rower). */
-export const BOAT_PASSENGERS: Record<string, number> = { rowboat: 1, thung_chai: 0, sailboat: 1, sloop: 4 };
+export const BOAT_PASSENGERS: Record<string, number> = { rowboat: 1, thung_chai: 0, sailboat: 1, sloop: 4, junk: 3, war_junk: 4 };

@@ -3,14 +3,15 @@ import * as THREE from "three";
 import type { BoatSpec } from "./Boat";
 
 /** Centre a kit model on its hull, bottom at y=0, scaled, bow toward -z (the game's forward). */
-function prep(model: THREE.Object3D, scale: number, flip: boolean) {
+function prep(model: THREE.Object3D, scale: number, flip: boolean | number) {
   const box = new THREE.Box3().setFromObject(model);
   const c = box.getCenter(new THREE.Vector3());
   const inner = new THREE.Group();
   model.position.set(-c.x, -box.min.y, -c.z);
   inner.add(model);
   inner.scale.setScalar(scale);
-  if (flip) inner.rotation.y = Math.PI;
+  if (typeof flip === "number") inner.rotation.y = flip;
+  else if (flip) inner.rotation.y = Math.PI;
   const g = new THREE.Group();
   g.add(inner);
   return g;
@@ -48,6 +49,7 @@ export function sailboatSpec(model: THREE.Object3D): BoatSpec {
 
 /** Two cannons a side on deck, barrels out over the rail (the Quaternius pirate kit's cannon). */
 function mountGuns(base: THREE.Object3D, cannon: THREE.Object3D | null, guns: [number, number, number][], scale: number) {
+  // (these models' cannons are mounted level on deck: the muzzle sits ~0.55 of the scale in from x, ~0.62 above the base)
   if (!cannon) return;
   for (const [x, y, z] of guns) {
     const c = cannon.clone(true);
@@ -87,6 +89,81 @@ export function sloopSpec(model: THREE.Object3D, cannon: THREE.Object3D | null =
     uprightK: 9000,
     seat: [0, 1.7, 2.2],
     passengerSeats: [[-0.8, 1.35, 1], [0.8, 1.35, 1], [-0.8, 1.35, -2], [0.8, 1.35, -2]],
+    guns,
+    build: () => base.clone(true),
+  };
+}
+
+/** Buoyancy points on a grid over the hull (narrower toward bow and stern). */
+function hullPoints(hx: number, hz: number, y: number, rows: number): [number, number, number][] {
+  const pts: [number, number, number][] = [];
+  for (let i = 0; i < rows; i++) {
+    const z = -hz + (2 * hz * i) / (rows - 1);
+    const taper = Math.abs(z) > hz * 0.8 ? 0.5 : 1;
+    for (const x of [-hx, hx]) pts.push([x * taper, y, z]);
+  }
+  return pts;
+}
+
+/** Ghe bầu: the strait's trading junk (tier 3), on the kit's square-sailed hull. Handy and quick to turn; a swivel gun
+ * either side of the bow. */
+export function junkSpec(model: THREE.Object3D, cannon: THREE.Object3D | null = null): BoatSpec {
+  const base = prep(model, 2.4, true);
+  const guns: [number, number, number][] = [[-1.25, 1.55, -2.6], [1.25, 1.55, -2.6]];
+  mountGuns(base, cannon, guns, 0.55);
+  return {
+    kind: "junk",
+    label: "ghe bầu",
+    radius: 1.6,
+    halfHeight: 0.6,
+    box: [1.5, 0.6, 4.6],
+    density: 26,
+    buoyancyPoints: hullPoints(1.1, 4.1, 0.35, 4),
+    buoyancyK: 7000,
+    pointDamping: 1000,
+    dragLin: 170,
+    dragQuad: 75,
+    angDrag: 4500,
+    thrust: 6200,
+    reverse: 1900,
+    turnTorque: 6500,
+    boostMul: 1.3,
+    lateralDrag: 4000,
+    uprightK: 6000,
+    seat: [0, 0.85, 3.5],
+    passengerSeats: [[-0.6, 0.85, 1.6], [0.6, 0.85, 1.6], [0, 0.85, -1.4]],
+    guns,
+    build: () => base.clone(true),
+  };
+}
+
+/** Thuyền chiến: the war junk (tier 4). Big, slow to answer the helm, three guns a side; a crew of four rides along. */
+export function warJunkSpec(model: THREE.Object3D): BoatSpec {
+  const base = prep(model, 1.3, -Math.PI / 2);
+  // the model's own gun deck: three ports a side, muzzles just out of the hull
+  const guns: [number, number, number][] = [];
+  for (const x of [-3.2, 3.2]) for (const z of [0.25, 2.5, 4.75]) guns.push([x, 2.25, z]);
+  return {
+    kind: "war_junk",
+    label: "thuyền chiến",
+    radius: 3,
+    halfHeight: 1.7,
+    box: [2.9, 1.7, 8.5],
+    density: 10,
+    buoyancyPoints: hullPoints(2.3, 8, 1.55, 5),
+    buoyancyK: 18000,
+    pointDamping: 3000,
+    dragLin: 520,
+    dragQuad: 250,
+    angDrag: 27000,
+    thrust: 16500,
+    reverse: 5000,
+    turnTorque: 22000,
+    boostMul: 1.3,
+    lateralDrag: 12000,
+    uprightK: 27000,
+    seat: [0, 4.7, 7.6],
+    passengerSeats: [[-1.4, 3.45, 3], [1.4, 3.45, 3], [-1.4, 4.05, -1.5], [1.4, 4.05, -1.5]],
     guns,
     build: () => base.clone(true),
   };

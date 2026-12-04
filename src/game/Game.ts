@@ -16,13 +16,15 @@ import { CharacterView } from "../player/CharacterView";
 import { Boat, PADDLED } from "../boats/Boat";
 import { rowboatSpec } from "../boats/Rowboat";
 import { thungChaiSpec } from "../boats/ThungChai";
-import { sailboatSpec, sloopSpec } from "../boats/KitBoats";
+import { junkSpec, sailboatSpec, sloopSpec, warJunkSpec } from "../boats/KitBoats";
+import { ShipwrightPanel, type Yard } from "../ui/ShipwrightPanel";
+import { YARDS } from "../world/yards";
 import type { BoatSpec } from "../boats/Boat";
 import type { Net, WelcomeMsg } from "../net/NetClient";
 import { RemotePlayers } from "../net/RemotePlayers";
 import { Hud } from "../ui/Hud";
 import { PauseMenu } from "../ui/PauseMenu";
-import { DAY_LENGTH_MS, PROTOCOL_VERSION, isLook, isNightAt, type BoatState, type LookId, type ServerMsg, type WorldSummary } from "../../shared/protocol";
+import { DAY_LENGTH_MS, PROTOCOL_VERSION, isLook, isNightAt, type BoatKind, type BoatState, type LookId, type ServerMsg, type WorldSummary } from "../../shared/protocol";
 import { loadIdentity, loadLook, loadStyle, prefGet, prefSet } from "../net/identity";
 const loadIdentityId = () => loadIdentity().id;
 import { settings, type Settings } from "./Settings";
@@ -116,6 +118,12 @@ export class Game {
   private boatSpec!: BoatSpec;
   private basketSpec!: BoatSpec;
   private sailSpec!: BoatSpec;
+  private junkSpec!: BoatSpec;
+  private warJunkSpec!: BoatSpec;
+  /** the latest word on every boat (afloat or laid up at a shipyard) */
+  private boatInfo = new Map<string, BoatState>();
+  private tmpV = new THREE.Vector3();
+  private shipwright: ShipwrightPanel | null = null;
   private sloopSpec!: BoatSpec;
   private looks = new Map<LookId, Promise<CharacterAsset | null>>();
   private loaded = new Map<LookId, CharacterAsset | null>();
@@ -323,9 +331,13 @@ export class Game {
     const rowboat = await rowboatP;
     this.boatSpec = rowboatSpec(rowboat);
     this.basketSpec = thungChaiSpec();
-    const [sb, sl, cannon] = await Promise.all([this.assets.instance("pirate/sail_boat.glb"), this.assets.instance("pirate/sail_ship.glb"), this.assets.instance("pirate/cannon.glb").catch(() => null)]);
+    const [sb, sl, jk, wj, cannon] = await Promise.all(
+      ["pirate/sail_boat.glb", "pirate/sail_ship.glb", "pirate/viking_boat.glb", "pirate/ship.glb"].map((p) => this.assets.instance(p)).concat(this.assets.instance("pirate/cannon.glb").catch(() => null) as Promise<THREE.Object3D>),
+    );
     this.sailSpec = sailboatSpec(sb);
     this.sloopSpec = sloopSpec(sl, cannon);
+    this.junkSpec = junkSpec(jk, cannon);
+    this.warJunkSpec = warJunkSpec(wj);
     // audio may only start after a user gesture
     window.addEventListener("pointerdown", () => this.audio.start());
     window.addEventListener("keydown", () => this.audio.start());
@@ -334,6 +346,11 @@ export class Game {
     // villagers stream in after the title screen is up
     this.npcs = new Npcs(this.ctx.scene, this.world, this.dressing, this.loadLook);
     void this.npcs.spawn();
+    for (const [i, y] of YARDS.entries()) {
+      const p = new THREE.Vector3(y.x + 1.6, this.world.heightAt(y.x + 1.6, y.z - 0.8), y.z - 0.8);
+      void this.npcs.addFixed(y.wright.split(" the ")[0], p, Math.PI * 0.75, i ? "fisher_m" : "villager_m", [5, 2, 2]);
+    }
+    void this.dressYards();
     this.wildlife = new Wildlife(this.ctx.scene, this.world, {
       hurt: (dmg, from) => this.hurt(dmg, from),
       hurtOther: (to, dmg, from) => this.session?.net.send({ t: "hurt", to, dmg, x: from.x, z: from.z }),
@@ -454,6 +471,16 @@ export class Game {
     this.journalPanel = new JournalPanel(document.getElementById("ui")!, this.journal);
     this.board = new QuestBoardPanel(document.getElementById("ui")!, this.quests);
     this.market = new MarketPanel(document.getElementById("ui")!, this.inv);
+    this.shipwright = new ShipwrightPanel(document.getElementById("ui")!, this.inv, {
+      ships: () => [...this.boatInfo.values()].filter((b) => b.owner === this.myId).map((b) => ({ ...b, hp: this.boats.get(b.id)?.hp ?? b.hp })),
+      where: (id) => {
+        const b = this.boats.get(id);
+        return b ? { x: b.group.position.x, z: b.group.position.z, aboard: !!b.driver || b.passengers.length > 0 } : null;
+      },
+      send: (m) => this.session?.net.send(m),
+      launch: (kind, yard) => this.launchAtYard(kind, yard),
+      toast: (t) => this.hud?.toast(t),
+    });
     this.market.onSell = () => {
       this.quests?.flag("sold");
       this.audio.coin();
@@ -473,6 +500,7 @@ export class Game {
     const av = { x: HARBOUR.x, y: HARBOUR.deck, z: HARBOUR.z0 + HARBOUR.len - 1.5 };
     this.dressing.stations.push({ kind: "ferry", sid: "ferry_av", ...av, dest: { x: qn.x, y: 1.25, z: qn.z - 1, yaw: 0, name: "Quảng Ngãi" } });
     this.dressing.stations.push({ kind: "ferry", sid: "ferry_qn", x: qn.x, y: 1.25, z: qn.z, dest: { ...av, z: av.z - 2, yaw: Math.PI, name: "An Vĩnh" } });
+    for (const [i, y] of YARDS.entries()) this.dressing.stations.push({ kind: "shipwright", sid: `yard_${i}`, yard: i, x: y.x, y: this.world.heightAt(y.x, y.z), z: y.z });
 
     this.player = new PlayerController(this.physics, this.world);
     this.myLook = loadLook(this.myId);
@@ -637,6 +665,36 @@ export class Game {
       this.quests?.flag("map");
     }
     this.audio.rustle();
+  }
+
+  /** The yards' props (Quaternius pirate kit): a hull up on the sand, barrels, an anchor. */
+  private async dressYards() {
+    const put = async (path: string, x: number, z: number, scale: number, yaw: number, dy = 0) => {
+      const m = await this.assets.instance(path).catch(() => null);
+      if (!m) return;
+      const box = new THREE.Box3().setFromObject(m);
+      m.scale.setScalar(scale);
+      m.position.set(x, this.world.heightAt(x, z) - box.min.y * scale + dy, z);
+      m.rotation.y = yaw;
+      m.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
+      this.ctx.scene.add(m);
+    };
+    for (const y of YARDS) {
+      await Promise.all([
+        put("pirate/lifeboat.glb", y.x - 3.6, y.z + 1.5, 4, 0.4, -0.05),
+        put("pirate/barrel.glb", y.x + 2.6, y.z + 1.6, 1.3, 0.3),
+        put("pirate/barrel.glb", y.x + 3.4, y.z + 0.7, 1.3, 1.1),
+        put("pirate/anchor.glb", y.x - 0.8, y.z - 2.8, 2.2, 0.9),
+      ]);
+    }
+  }
+
+  /** Put one of your ships in the water at a free berth off the yard (a new hull, or one laid up there). */
+  private launchAtYard(kind: BoatKind, y: Yard) {
+    const busy = (x: number, z: number) => [...this.boats.values()].some((b) => Math.hypot(b.group.position.x - x, b.group.position.z - z) < 14);
+    const berth = y.berths.find((b) => !busy(b.x, b.z)) ?? y.berths[0];
+    this.session?.net.send({ t: "launch", x: berth.x, z: berth.z, yaw: berth.yaw, kind });
+    this.world.prime(new THREE.Vector3(berth.x, 0, berth.z));
   }
 
   private launchBasket(t: number, kind: "thung_chai" | "sailboat" = "thung_chai") {
@@ -808,10 +866,20 @@ export class Game {
   }
 
   private upsertBoat(b: BoatState) {
+    this.boatInfo.set(b.id, b);
     let boat = this.boats.get(b.id);
+    if (b.stored) {
+      // laid up at a shipyard: out of the water
+      if (!boat) return;
+      if (this.myBoat === boat) this.exitBoatLocal();
+      if (this.myRide === boat) this.exitRideLocal(false);
+      boat.dispose();
+      this.boats.delete(b.id);
+      return;
+    }
     const now = this.session?.net.now() ?? Date.now();
     if (!boat) {
-      const spec = b.kind === "thung_chai" ? this.basketSpec : b.kind === "sailboat" ? this.sailSpec : b.kind === "sloop" ? this.sloopSpec : this.boatSpec;
+      const spec = { thung_chai: this.basketSpec, sailboat: this.sailSpec, sloop: this.sloopSpec, junk: this.junkSpec, war_junk: this.warJunkSpec, rowboat: this.boatSpec }[b.kind] ?? this.boatSpec;
       boat = new Boat(b, spec, this.physics, this.world);
       this.boats.set(b.id, boat);
       this.ctx.scene.add(boat.group);
@@ -885,7 +953,7 @@ export class Game {
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
         break;
       case "sunk":
-        this.onSunk(m.id);
+        this.onSunk(m.id, !!m.saved);
         break;
       case "hurt":
         this.hurt(m.dmg, new THREE.Vector3(m.x, this.player?.pos.y ?? 0, m.z));
@@ -930,8 +998,9 @@ export class Game {
   }
 
   /** A boat went down: whoever was aboard is in the water, and (bar the free rowboat) the boat is lost. */
-  private onSunk(id: string) {
+  private onSunk(id: string, saved = false) {
     const b = this.boats.get(id);
+    if (!saved && this.boatInfo.get(id)?.kind !== "rowboat") this.boatInfo.delete(id);
     if (!b) return;
     this.naval?.sinkFx(b);
     const aboard = this.myBoat === b || this.myRide === b;
@@ -941,8 +1010,14 @@ export class Game {
     if (aboard) this.player?.teleport(c.x + 1, c.y - 0.4, c.z);
     const name = SHIP_STATS[b.spec.kind].name;
     if (b.owner === this.myId) {
-      if (b.spec.kind === "sailboat") this.inv?.remove("sailboat", 1);
-      this.hud?.toast(b.spec.kind === "rowboat" ? `💥 Your ${name} sank! The harbourmaster has a spare waiting at the An Vĩnh dock.` : `💥 Your ${name} sank, and everything with her. She's gone.`);
+      if (b.spec.kind === "sailboat" && !saved) this.inv?.remove("sailboat", 1);
+      this.hud?.toast(
+        b.spec.kind === "rowboat"
+          ? `💥 Your ${name} sank! The harbourmaster has a spare waiting at the An Vĩnh dock.`
+          : saved
+            ? `💥 Your ${name} sank, but she was insured: she'll be raised and laid up at the shipyard. (The policy is spent.)`
+            : `💥 Your ${name} sank, and everything with her. She's gone. (Insure your ships at a shipyard.)`,
+      );
     } else if (aboard) this.hud?.toast(`💥 The ${name} sank under you!`);
     if (b.spec.kind !== "rowboat") {
       b.dispose();
@@ -1140,6 +1215,8 @@ export class Game {
     this.board = null;
     this.market?.dispose();
     this.market = null;
+    this.shipwright?.dispose();
+    this.shipwright = null;
     this.buildPanel?.dispose();
     this.buildPanel = null;
     this.cancelPlacing();
@@ -1149,7 +1226,7 @@ export class Game {
     this.palaces.clear();
     this.fort?.dispose();
     this.fort = null;
-    for (let i = this.dressing.stations.length - 1; i >= 0; i--) if (/^(town|ferry)_/.test(this.dressing.stations[i].sid ?? "")) this.dressing.stations.splice(i, 1);
+    for (let i = this.dressing.stations.length - 1; i >= 0; i--) if (/^(town|ferry|yard)_/.test(this.dressing.stations[i].sid ?? "")) this.dressing.stations.splice(i, 1);
     if (this.fishing) this.endFishing(null);
     this.updateLantern(null);
     this.gathering = null;
@@ -1164,6 +1241,7 @@ export class Game {
     this.remotes?.clear();
     for (const b of this.boats.values()) b.dispose();
     this.boats.clear();
+    this.boatInfo.clear();
     this.myBoat = null;
     this.myRide = null;
     this.pendingRide = null;
@@ -1399,7 +1477,7 @@ export class Game {
       this.settingsPanel?.visible ||
       this.pause?.visible ||
       this.bag?.visible ||
-      [this.craft, this.board, this.market, this.buildPanel, this.journalPanel].some((p) => p?.visible)
+      [this.craft, this.board, this.market, this.shipwright, this.buildPanel, this.journalPanel].some((p) => p?.visible)
     );
   }
 
@@ -1419,7 +1497,7 @@ export class Game {
       if (esc) this.settingsPanel.close();
       return;
     }
-    for (const panel of [this.craft, this.board, this.market, this.buildPanel, this.journalPanel])
+    for (const panel of [this.craft, this.board, this.market, this.shipwright, this.buildPanel, this.journalPanel])
       if (panel?.visible) {
         busy();
         // Esc, or the key that opened it (E at a stall, J for the journal), closes it
@@ -1548,8 +1626,11 @@ export class Game {
     let best: Boat | null = null, bd = 3.4;
     for (const b of this.boats.values()) {
       if (b.driver && b.driver !== this.myId && b.passengerRoom <= 0) continue;
-      const d = Math.hypot(b.group.position.x - p.x, b.group.position.z - p.z);
-      if (d < bd && Math.abs(b.group.position.y - p.y) < 2.5) {
+      // distance from her side (big hulls: you can climb aboard anywhere along them)
+      const l = b.group.worldToLocal(this.tmpV.copy(p));
+      const [hx, hy, hz] = b.spec.box ?? [b.spec.radius, b.spec.halfHeight, b.spec.radius];
+      const d = Math.hypot(Math.max(0, Math.abs(l.x) - hx), Math.max(0, Math.abs(l.z) - hz)) + Math.min(hx, 1.4);
+      if (d < bd && l.y > -2.5 && l.y < hy * 2 + 2.5) {
         bd = d;
         best = b;
       }
@@ -1615,6 +1696,9 @@ export class Game {
     } else if (kind === "market") {
       this.market!.market = this.nearestStation()?.market ?? "anvinh";
       this.market?.open(() => this.resume());
+    } else if (kind === "shipwright") {
+      this.shipwright!.yard = YARDS[this.nearestStation()?.yard ?? 0];
+      this.shipwright?.open(() => this.resume());
     }
     else this.craft?.open(kind, () => this.resume());
   }
@@ -2061,7 +2145,7 @@ export class Game {
     if (npc) return this.hud!.setPrompt(`E — talk to ${npc.name}`);
     if (st)
       return this.hud!.setPrompt(
-        st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? "E — trade at the market" : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
+        st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? "E — trade at the market" : st.kind === "shipwright" ? `E — talk to ${YARDS[st.yard ?? 0].wright} (ships: build, repair, lay up, insure)` : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
       );
     const n = this.nearestBoat();
     const held = this.inv?.held as ItemId | null;

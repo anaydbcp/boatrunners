@@ -188,7 +188,7 @@ export class MapView {
     }
     ctx.font = "16px sans-serif";
     ctx.fillText("⚓", HARBOUR.x - X0, HARBOUR.z0 + HARBOUR.len - Z0);
-    for (const s of this.stations) ctx.fillText(s.kind === "ferry" ? "⛴" : s.kind === "smithing" ? "⚒" : s.kind === "cartography" ? "✎" : s.kind === "cooking" ? "🍲" : "🛠", s.x - X0, s.z - Z0 + 14);
+    for (const s of this.stations) ctx.fillText(s.kind === "ferry" ? "⛴" : s.kind === "shipwright" ? "⚓" : s.kind === "smithing" ? "⚒" : s.kind === "cartography" ? "✎" : s.kind === "cooking" ? "🍲" : "🛠", s.x - X0, s.z - Z0 + 14);
   }
 
   toggleChart() {

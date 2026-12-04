@@ -47,6 +47,8 @@ interface Npc {
   label: CSS2DObject;
   rnd: () => number;
   away: boolean; // indoors for the night
+  /** stands at their post (the shipwrights): never wanders, never goes home */
+  fixed?: boolean;
 }
 
 export class Npcs {
@@ -123,6 +125,21 @@ export class Npcs {
     this.list.push({ name, village: 0, ownSpots, homeId, home: door.clone(), pos: door.clone(), yaw: 0, target: null, via: [], stuckAt: door.clone(), stuckT: 0, wait: 2, talk: false, view, label, rnd, away: false });
   }
 
+  /** Someone who keeps to one spot (a shipwright in his yard): looks around, chats with passers-by. */
+  async addFixed(name: string, pos: THREE.Vector3, yaw: number, look: LookId, style: LookStyle) {
+    const asset = await this.loadLook(look);
+    const view = new CharacterView(asset, style);
+    const el = document.createElement("div");
+    el.className = "nameplate npc";
+    el.textContent = name;
+    const label = new CSS2DObject(el);
+    label.position.set(0, 2.15, 0);
+    view.root.add(label);
+    this.scene.add(view.root);
+    const rnd = mulberry32(name.length * 131);
+    this.list.push({ name, village: 0, home: pos.clone(), pos: pos.clone(), yaw, target: null, via: [], stuckAt: pos.clone(), stuckT: 0, wait: 0, talk: false, view, label, rnd, away: false, fixed: true });
+  }
+
   removeResident(homeId: string) {
     const i = this.list.findIndex((n) => n.homeId === homeId);
     if (i < 0) return;
@@ -136,7 +153,7 @@ export class Npcs {
   nearest(p: THREE.Vector3, maxD = 2.6): Npc | null {
     let best: Npc | null = null, bd = maxD;
     for (const n of this.list) {
-      if (n.away) continue;
+      if (n.away || n.fixed) continue;
       const d = Math.hypot(n.pos.x - p.x, n.pos.z - p.z);
       if (d < bd) {
         bd = d;
@@ -162,6 +179,19 @@ export class Npcs {
       // a name only shows up close, when you could talk to them (CSS2DRenderer owns style.display)
       n.label.visible = labels && !n.away && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 3.2;
       if (far) continue;
+      if (n.fixed) {
+        // turn to face you when you come up to the yard
+        const near = Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 9;
+        const want = near ? Math.atan2(-(player.x - n.pos.x), -(player.z - n.pos.z)) : n.home.y === n.pos.y ? n.yaw : n.yaw;
+        let dy = Math.atan2(Math.sin(want - n.yaw), Math.cos(want - n.yaw));
+        n.yaw += dy * Math.min(1, dt * 3);
+        n.label.visible = labels && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 6;
+        n.view.root.position.copy(n.pos);
+        n.view.root.rotation.y = n.yaw;
+        n.view.setAnim(near ? "talk" : "idle");
+        n.view.update(dt);
+        continue;
+      }
       const goHome = night > 0.6;
       if (n.away) {
         if (!goHome) n.away = false;

@@ -1,6 +1,6 @@
 import type { BoatState, ClientMsg, PlayerIdentity, PlayerSave, ServerMsg } from "../../shared/protocol";
 import { maxHull } from "../../shared/ships";
-import { PROTOCOL_VERSION, isNightAt, morningClock } from "../../shared/protocol";
+import { BOAT_KINDS, PROTOCOL_VERSION, isNightAt, morningClock, type BoatKind } from "../../shared/protocol";
 import { STARTER_BOAT_SLOTS, WORLD_SPAWN } from "../../shared/constants";
 import { STARTER_INV } from "../../shared/items";
 import type { Structure } from "../../shared/buildings";
@@ -247,10 +247,10 @@ export class LocalNet implements Net {
         return reply({ t: "time", createdAt: this.createdAt });
       }
       case "launch": {
-        const kind = m.kind === "sailboat" || m.kind === "sloop" ? m.kind : "thung_chai";
+        const kind: BoatKind = m.kind && m.kind !== "rowboat" && BOAT_KINDS.includes(m.kind) ? m.kind : "thung_chai";
         let b = this.boats.find((x) => x.owner === this.player.id && x.kind === kind);
         if (!b) this.boats.push((b = { id: `offline-${kind}`, kind, owner: this.player.id, p: [0, 0, 0], q: [0, 0, 0, 1], driver: null }));
-        Object.assign(b, { p: [m.x, 0.3, m.z], q: [0, Math.sin(m.yaw / 2), 0, Math.cos(m.yaw / 2)], driver: null });
+        Object.assign(b, { p: [m.x, 0.3, m.z], q: [0, Math.sin(m.yaw / 2), 0, Math.cos(m.yaw / 2)], driver: null, stored: undefined });
         prefSet("offline_boats_v2", JSON.stringify(this.boats));
         return reply({ t: "boat", boat: { ...b } });
       }
@@ -275,15 +275,30 @@ export class LocalNet implements Net {
         const hp = Math.max(0, Math.min(max, (b.hp ?? max) + m.d));
         b.hp = hp >= max ? undefined : Math.round(hp * 10) / 10;
         if (hp > 0) return reply({ t: "boat", boat: { ...b } });
-        // sunk: the rowboat comes back to its mooring, anything else is gone
-        reply({ t: "sunk", id: b.id, p: b.p });
+        // sunk: the rowboat comes back to its mooring, an insured ship is raised and laid up, anything else is gone
+        const saved = !!b.ins && b.kind !== "rowboat";
+        reply({ t: "sunk", id: b.id, p: b.p, ...(saved ? { saved } : {}) });
         b.driver = null;
         if (b.kind === "rowboat") {
           Object.assign(b, { p: [...STARTER_BOAT_SLOTS[0]], q: [0, 0, 0, 1], hp: undefined });
           reply({ t: "boat", boat: { ...b } });
+        } else if (saved) {
+          Object.assign(b, { ins: undefined, stored: true, hp: undefined });
+          reply({ t: "boat", boat: { ...b } });
         } else this.boats = this.boats.filter((x) => x !== b);
         prefSet("offline_boats_v2", JSON.stringify(this.boats));
         return;
+      }
+      case "store":
+      case "insure":
+      case "repair": {
+        const b = this.boats.find((x) => x.id === m.id && x.owner === this.player.id);
+        if (!b) return;
+        if (m.t === "store" && b.kind !== "rowboat") b.stored = true;
+        else if (m.t === "insure" && b.kind !== "rowboat") b.ins = true;
+        else if (m.t === "repair") b.hp = undefined;
+        prefSet("offline_boats_v2", JSON.stringify(this.boats));
+        return reply({ t: "boat", boat: { ...b } });
       }
       case "fire":
       case "engage":

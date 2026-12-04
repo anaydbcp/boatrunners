@@ -11,11 +11,12 @@
  * v7: sailboats, captured pirate ships, sails rigged on rowboats.
  * v6: launch a crafted basket boat (thúng chai).
  * v8: hull points + sinking (hull/sunk), cannon fire (fire), pirate engagements (engage, relayed to the wildlife host).
+ * v9: junks (ghe bầu, thuyền chiến), shipwrights: store / insure / repair, insured ships raised after sinking.
  * v5: sleeping (sleep vote; "time" moves the world clock to morning, "sleepers" reports the count).
  */
 import type { Structure } from "./buildings";
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 /** Where the world clock jumps to when everyone sleeps (time of day, 0.25 = sunrise). */
 export const WAKE_TOD = 0.27;
@@ -67,7 +68,8 @@ export interface PlayerSave {
   inv: Record<string, number>; // inventory: item id -> count (see shared/items.ts)
 }
 
-export type BoatKind = "rowboat" | "thung_chai" | "sailboat" | "sloop"; // v6 basket boat, v7 sailboat + captured pirate sloop
+export type BoatKind = "rowboat" | "thung_chai" | "sailboat" | "sloop" | "junk" | "war_junk"; // v6 basket boat, v7 sailboat + captured pirate sloop, v9 junks
+export const BOAT_KINDS: readonly BoatKind[] = ["rowboat", "thung_chai", "sailboat", "sloop", "junk", "war_junk"];
 
 export interface BoatState {
   id: string;
@@ -79,6 +81,8 @@ export interface BoatState {
   passengers?: string[]; // player ids riding along (not rowing); absent from older servers = none
   sail?: boolean; // v7: a rowboat rigged with a sail (faster)
   hp?: number; // v8: hull points left (absent = undamaged; max from shared/ships.ts)
+  stored?: boolean; // v9: laid up at a shipwright (not in the water)
+  ins?: boolean; // v9: insured (one sinking: she's raised and laid up at the shipwright)
 }
 
 /** Player appearance presets (character GLBs in public/assets/q/character, picked in the main menu). */
@@ -171,6 +175,9 @@ export type ClientMsg =
   | { t: "hull"; id: string; d: number } // v8: change a boat's hull points (negative = damage, positive = patched); at 0 it sinks
   | { t: "fire"; o: Vec3; v: Vec3; pirate?: number } // v8: a cannon went off (origin, muzzle velocity); everyone near sees the ball
   | { t: "engage"; ship: number; mode: "fight" | "chase" | "off" } // v8: to the wildlife host: pirate ship `ship` turns on you (or gives up)
+  | { t: "store"; id: string } // v9: lay one of your boats up at the shipwright (out of the water)
+  | { t: "insure"; id: string } // v9: insure one of your boats (premium already paid)
+  | { t: "repair"; id: string } // v9: the shipwright makes her hull good (paid for)
   | { t: "chat"; text: string }
   | { t: "ping"; n: number };
 
@@ -201,7 +208,7 @@ export type ServerMsg =
   | { t: "time"; createdAt: number } // v5: the world clock moved (everyone slept through the night)
   | { t: "sleepers"; n: number; of: number }
   | { t: "boat"; boat: BoatState }
-  | { t: "sunk"; id: string; p: Vec3 } // v8: the boat went down (a rowboat is then back at its mooring: a boat msg follows)
+  | { t: "sunk"; id: string; p: Vec3; saved?: boolean } // v8: the boat went down (a rowboat is then back at its mooring, an insured ship laid up at the shipwright (v9 saved): a boat msg follows)
   | { t: "fire"; from: string; o: Vec3; v: Vec3; pirate?: number }
   | { t: "engage"; from: string; ship: number; mode: "fight" | "chase" | "off" } // to the host only
   | { t: "members"; world: WorldSummary } // membership list changed (join/revoke/online change)

@@ -19,6 +19,7 @@ import {
   type LookStyle,
   type BoatState,
   type BoatKind,
+  BOAT_KINDS,
   type OnlinePlayer,
   type PlayerIdentity,
   type PlayerSave,
@@ -140,10 +141,12 @@ export class WorldDO extends DurableObject<Env> {
     // Load boats, then overlay live transforms kept in socket attachments (we may be waking from hibernation).
     for (const row of this.sql.exec<{ id: string; kind: string; owner: string; json: string }>("SELECT * FROM boats")) {
       try {
-        const j = JSON.parse(row.json) as { p: Vec3; q: Quat; driver: string | null; sail?: boolean; hp?: number };
+        const j = JSON.parse(row.json) as { p: Vec3; q: Quat; driver: string | null; sail?: boolean; hp?: number; stored?: boolean; ins?: boolean };
         const b: BoatState = { id: row.id, kind: row.kind as BoatState["kind"], owner: row.owner, p: j.p, q: j.q, driver: j.driver ?? null };
         if (j.sail) b.sail = true;
         if (typeof j.hp === "number") b.hp = j.hp;
+        if (j.stored) b.stored = true;
+        if (j.ins) b.ins = true;
         this.boats.set(row.id, b);
       } catch {
         /* skip corrupt row */
@@ -512,7 +515,7 @@ export class WorldDO extends DurableObject<Env> {
 
       case "board": {
         const b = typeof msg.id === "string" ? this.boats.get(msg.id) : undefined;
-        if (!b) return this.send(ws, { t: "error", message: "no such boat" });
+        if (!b || b.stored) return this.send(ws, { t: "error", message: "no such boat" });
         if (b.driver === a.pid) return this.send(ws, { t: "boat", boat: b });
         if (b.driver && this.isOnline(b.driver)) return this.send(ws, { t: "error", message: "boat already has a driver" });
         this.releaseBoatsOf(a.pid); // can only drive one boat at a time
@@ -545,7 +548,7 @@ export class WorldDO extends DurableObject<Env> {
 
       case "ride": {
         const b = typeof msg.id === "string" ? this.boats.get(msg.id) : undefined;
-        if (!b) return this.send(ws, { t: "error", message: "no such boat" });
+        if (!b || b.stored) return this.send(ws, { t: "error", message: "no such boat" });
         const riders = (b.passengers ?? []).filter((x) => x !== a.pid && this.isOnline(x));
         if (b.passengers?.includes(a.pid)) return this.send(ws, { t: "boat", boat: b });
         if (b.driver === a.pid) return this.send(ws, { t: "error", message: "you're rowing this boat" });
@@ -644,7 +647,7 @@ export class WorldDO extends DurableObject<Env> {
         const [lx, lz, lyaw] = [msg.x, msg.z, msg.yaw];
         if (typeof lx !== "number" || typeof lz !== "number" || typeof lyaw !== "number" || ![lx, lz, lyaw].every(Number.isFinite) || Math.abs(lx) > 6000 || Math.abs(lz) > 6000) return;
         const q: Quat = [0, round2(Math.sin(lyaw / 2)), 0, round2(Math.cos(lyaw / 2))];
-        const kind: BoatKind = msg.kind === "sailboat" || msg.kind === "sloop" ? msg.kind : "thung_chai";
+        const kind: BoatKind = msg.kind !== "rowboat" && BOAT_KINDS.includes(msg.kind as BoatKind) ? (msg.kind as BoatKind) : "thung_chai";
         let b = [...this.boats.values()].find((x) => x.owner === a.pid && x.kind === kind);
         if (b && (b.driver || (b.passengers?.length ?? 0) > 0)) return this.send(ws, { t: "error", message: "someone is aboard that boat" });
         if (!b) {
@@ -654,6 +657,7 @@ export class WorldDO extends DurableObject<Env> {
         }
         b.p = [round2(lx), 0.3, round2(lz)];
         b.q = q;
+        b.stored = undefined;
         this.persistBoat(b);
         this.broadcast({ t: "boat", boat: b });
         return;
@@ -679,6 +683,25 @@ export class WorldDO extends DurableObject<Env> {
         b.passengers = [];
         if (a.bt?.id === b.id) a.bt = null;
         this.setAtt(ws, a);
+        this.persistBoat(b);
+        this.broadcast({ t: "boat", boat: b });
+        return;
+      }
+
+      // ---- the shipwright (payment is taken from the player's purse on their side, like the market)
+      case "store":
+      case "insure":
+      case "repair": {
+        const b = typeof msg.id === "string" ? this.boats.get(msg.id) : undefined;
+        if (!b || b.owner !== a.pid) return;
+        if (msg.t === "store") {
+          if (b.kind === "rowboat" || b.stored) return;
+          if (b.driver || (b.passengers?.length ?? 0) > 0) return this.send(ws, { t: "error", message: "someone is aboard that boat" });
+          b.stored = true;
+        } else if (msg.t === "insure") {
+          if (b.kind === "rowboat" || b.ins) return;
+          b.ins = true;
+        } else b.hp = undefined;
         this.persistBoat(b);
         this.broadcast({ t: "boat", boat: b });
         return;
@@ -792,7 +815,8 @@ export class WorldDO extends DurableObject<Env> {
    * anything else is gone.
    */
   private sinkBoat(b: BoatState): void {
-    this.broadcast({ t: "sunk", id: b.id, p: b.p });
+    const saved = !!b.ins && b.kind !== "rowboat";
+    this.broadcast({ t: "sunk", id: b.id, p: b.p, ...(saved ? { saved } : {}) });
     for (const ws of this.liveSockets()) {
       const sa = this.att(ws);
       if (!sa) continue;
@@ -807,6 +831,15 @@ export class WorldDO extends DurableObject<Env> {
     if (b.kind === "rowboat") {
       b.p = this.slotFor(this.member(b.owner)?.idx ?? 0);
       b.q = [...IDENTITY_Q] as Quat;
+      b.hp = undefined;
+      this.persistBoat(b);
+      this.broadcast({ t: "boat", boat: b });
+      return;
+    }
+    if (saved) {
+      // the underwriters raise her: laid up at the shipwright, patched, the policy spent
+      b.ins = undefined;
+      b.stored = true;
       b.hp = undefined;
       this.persistBoat(b);
       this.broadcast({ t: "boat", boat: b });
@@ -863,7 +896,7 @@ export class WorldDO extends DurableObject<Env> {
   }
 
   private persistBoat(b: BoatState): void {
-    this.sql.exec("UPDATE boats SET json = ? WHERE id = ?", JSON.stringify({ p: b.p, q: b.q, driver: b.driver, ...(b.sail ? { sail: true } : {}), ...(b.hp !== undefined ? { hp: b.hp } : {}) }), b.id);
+    this.sql.exec("UPDATE boats SET json = ? WHERE id = ?", JSON.stringify({ p: b.p, q: b.q, driver: b.driver, ...(b.sail ? { sail: true } : {}), ...(b.hp !== undefined ? { hp: b.hp } : {}), ...(b.stored ? { stored: true } : {}), ...(b.ins ? { ins: true } : {}) }), b.id);
     this.boatPersistAt.set(b.id, Date.now());
   }
 
