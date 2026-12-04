@@ -131,6 +131,8 @@ export function mainlandHeight(x: number, z: number): number {
   h += smoothstep(500, 2300, d) * (14 + 34 * ridged(x * 0.0016, z * 0.0016) * (fbm(x * 0.002, z * 0.002, 2) * 0.5 + 0.7));
   h += smoothstep(2200, 3300, d) * (50 + 90 * ridged(x * 0.0011 + 5, z * 0.0011));
   h += fbm(x * 0.03, z * 0.03, 2) * 0.9 * smoothstep(40, 300, d);
+  // the edge of the world: the high Trường Sơn to the west, steep ranges far north and south
+  h += (smoothstep(-5300, -6200, x) + smoothstep(5300, 6000, Math.abs(z))) * (260 + 60 * ridged(x * 0.003, z * 0.003));
   h = baseHeight(x, z, d, h);
   // town and villages: level terraces
   const rt = Math.hypot(x - TOWN.x, z - TOWN.z);

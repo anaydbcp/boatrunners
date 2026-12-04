@@ -13,7 +13,8 @@ const FS = 2; // field sample spacing (m)
 const FN = FT / FS + 1; // samples per edge
 const RT = 256; // render tile size (m)
 const LODS = [{ d: 380, step: 2 }, { d: 950, step: 8 }, { d: 2100, step: 16 }];
-const REGION = { x0: -4096, x1: -512, z0: -3584, z1: 3584 };
+/** Streamed area: the whole mainland out past the Trường Sơn, which rise into an impassable wall at the far west. */
+export const REGION = { x0: -6656, x1: -512, z0: -6144, z1: 6144 };
 
 const PAL = {
   sea: new THREE.Color("#c9b27a"),
@@ -120,7 +121,7 @@ export class MainlandTerrain {
   private tiles: RenderTile[] = [];
   private colliders = new Map<string, RAPIER.RigidBody | null>();
   // water depth texture over the whole mainland, baked a few rows per frame (rivers & lagoons get shallow colours/foam)
-  private ocean = { w: 448, h: 896, cell: 8, data: null as Float32Array | null, row: 0, done: false };
+  private ocean = { w: (REGION.x1 - REGION.x0) / 8, h: (REGION.z1 - REGION.z0) / 8, cell: 8, data: null as Float32Array | null, row: 0, done: false };
   private c = new THREE.Color();
 
   constructor(
@@ -209,7 +210,7 @@ export class MainlandTerrain {
   }
 
   update(cam: THREE.Vector3, player: THREE.Vector3, budget: number) {
-    let builds = 0;
+    const todo: { t: RenderTile; step: number; d: number }[] = [];
     for (const t of this.tiles) {
       const d = this.rectDist(cam.x, cam.z, t.tx, t.tz, RT);
       if (d > LODS[LODS.length - 1].d + 200) {
@@ -230,11 +231,14 @@ export class MainlandTerrain {
       if (t.empty) continue;
       const lod = LODS.find((l) => d < l.d);
       if (!lod) continue; // in the hysteresis band: keep whatever is there
-      const step = lod.step;
-      if (step !== t.step && builds < budget) {
-        this.buildMesh(t, step);
-        builds++;
-      }
+      if (lod.step !== t.step) todo.push({ t, step: lod.step, d });
+    }
+    // nearest first, a few milliseconds a frame (after a ferry ride the whole view refills in well under a second)
+    todo.sort((a, b) => a.d - b.d);
+    const t0 = performance.now();
+    for (let i = 0; i < todo.length; i++) {
+      if (i >= budget && performance.now() - t0 > 4) break;
+      this.buildMesh(todo[i].t, todo[i].step);
     }
     // colliders: 128 m field tiles within reach of the player
     const want = new Set<string>();

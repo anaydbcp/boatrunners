@@ -10,7 +10,7 @@ import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { BIOME } from "./island";
 import { coastX, lakeAt, mainlandCoast, mainlandForest, mainlandHeight, riverAt } from "./mainland";
-import { classify } from "./MainlandTerrain";
+import { classify, REGION } from "./MainlandTerrain";
 import { makeNoise, mulberry32, smoothstep } from "./noise";
 import { ImpostorAtlas } from "./Impostors";
 import { natureScale, windAmp, withTint, FOLIAGE, type Resource, type ResourceKind } from "./Nature";
@@ -107,6 +107,9 @@ export class MainlandNature {
   }
 
   private genCell(cx: number, cz: number): Cell {
+    // nothing grows outside the streamed terrain (it would float over the sea)
+    if (cx * CELL < REGION.x0 || (cx + 1) * CELL > REGION.x1 + 1024 || cz * CELL < REGION.z0 || (cz + 1) * CELL > REGION.z1)
+      return { cx, cz, x: (cx + 0.5) * CELL, z: (cz + 0.5) * CELL, items: [], detail: [], res: [], cols: [], meshes: null, detailMeshes: null, body: null };
     const rnd = mulberry32((cx * 73856093) ^ (cz * 19349663) ^ 0x5eed);
     const items: Item[] = [], res: Resource[] = [], cols: Cell["cols"] = [];
     const v = new THREE.Vector3(), q = new THREE.Quaternion(), qt = new THREE.Quaternion(), ax = new THREE.Vector3(), s3 = new THREE.Vector3();
