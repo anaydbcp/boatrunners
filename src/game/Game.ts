@@ -1873,7 +1873,7 @@ export class Game {
     return Math.hypot(this.player.pos.x - end.x, this.player.pos.z - end.z) < 6;
   }
   private stealShip() {
-    if (this.wildlife?.guarded(this.fort!.chest, 120)) return this.hud?.toast("☠ The crew would cut you down before you cast off. Every pirate and skeleton on the island must fall first!");
+    if (this.wildlife?.guarded(this.fort!.chest, 120)) return this.hud?.toast("☠ The crew would cut you down before you cast off. Every pirate and drowned crewman on the island must fall first!");
     const s = this.fort!.shipSpot;
     this.session!.net.send({ t: "launch", x: s.x - 10, z: s.z + 6, yaw: 0.25, kind: "sloop" });
     this.audio.coin();

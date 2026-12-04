@@ -16,7 +16,7 @@ const ANIMALS: Record<string, { name: string; icon: string }> = {
   shark: { name: "Shark", icon: "🦈" },
   egret: { name: "Little egret (cò trắng)", icon: "🕊️" },
   pirate: { name: "Pirate", icon: "🏴‍☠️" },
-  skeleton: { name: "Skeleton crewman", icon: "💀" },
+  skeleton: { name: "Drowned crewman", icon: "💀" },
 };
 const PLACE_NAMES = [...new Set(NAMED_AREAS.map((a) => a.name))];
 const FIND_IDS = (Object.keys(ITEMS) as ItemId[]).filter((id) => id !== "coin" && id !== "renown");

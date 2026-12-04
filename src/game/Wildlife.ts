@@ -14,9 +14,10 @@ import { coastX } from "../world/mainland";
 import { mainlandSample } from "../world/MainlandNature";
 import { PIRATE_ISLE } from "../world/mainland";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { CharacterView } from "../player/CharacterView";
 
 type Kind = "boar" | "buffalo" | "shark" | "egret" | "pirate" | "skeleton";
-const NAMES: Record<Kind, string> = { boar: "wild boar", buffalo: "buffalo", shark: "shark", egret: "egret", pirate: "pirate", skeleton: "skeleton crewman" };
+const NAMES: Record<Kind, string> = { boar: "wild boar", buffalo: "buffalo", shark: "shark", egret: "egret", pirate: "pirate", skeleton: "drowned crewman" };
 const coins = (a: number, b: number): [ItemId, number][] => [["coin", a + Math.floor(Math.random() * (b - a + 1))]];
 
 interface Template {
@@ -152,6 +153,85 @@ export interface WildPlayer {
 
 const ANIM_IDLE = 0, ANIM_MOVE = 1, ANIM_RUN = 2;
 
+/** A pirate look on one of the villager characters (public/assets/q/character): outfit dye, hair and skin colours. */
+interface CrewLook {
+  base: "villager_m" | "villager_f" | "fisher_m" | "fisher_f" | "ranger_m" | "ranger_f";
+  dye: string;
+  hair: string;
+  skin?: string;
+  /** a ghostly sheen (the drowned crew) */
+  glow?: string;
+  sword?: boolean;
+}
+const PIRATE_LOOKS: CrewLook[] = [
+  { base: "ranger_m", dye: "#6e1c1c", hair: "#1a1410", skin: "#c99a74", sword: true }, // the bosun, hooded in red
+  { base: "fisher_m", dye: "#34343c", hair: "#16110e", skin: "#a8774f", sword: true }, // bearded, in black
+  { base: "villager_f", dye: "#2a3a5e", hair: "#120e0c", skin: "#d1a27a", sword: true }, // navy coat
+  { base: "ranger_f", dye: "#2b2522", hair: "#2a1a12", skin: "#b5835c", sword: true }, // black hood
+  { base: "villager_m", dye: "#5c2a1e", hair: "#0f0c0a", skin: "#8f5e3c", sword: true }, // rust red
+  { base: "fisher_f", dye: "#1f4a48", hair: "#3a2214", skin: "#c4916a", sword: true }, // sea green
+];
+/** The drowned crew that haunts the pirates' beach (the "skeleton" kind): grey-green and glowing faintly. */
+const DROWNED_LOOKS: CrewLook[] = [
+  { base: "fisher_m", dye: "#5d6b63", hair: "#6f7f72", skin: "#93ad9a", glow: "#2f6b4a", sword: true },
+  { base: "villager_m", dye: "#4e5a55", hair: "#5d6d61", skin: "#8aa592", glow: "#2f6b4a", sword: true },
+];
+/** Wildlife's pirate clip names -> the villager clips (Universal Animation Library). */
+const CREW_CLIPS: Record<string, string> = { Idle: "idle", Walk: "walk", Run: "run", Sword: "chop", Death: "death", HitReact: "hit" };
+
+const crewGltf = new Map<string, Promise<{ scene: THREE.Object3D; animations: THREE.AnimationClip[] }>>();
+async function villagerCrew(look: CrewLook): Promise<Template> {
+  let p = crewGltf.get(look.base);
+  if (!p) crewGltf.set(look.base, (p = new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}assets/q/character/${look.base}.glb`)));
+  const g = await p;
+  const obj = cloneSkinned(g.scene);
+  // dye: the same material slots the player's look tints (MI_Peasant / MI_Ranger outfit, MI_Hair, MI_Superhero skin)
+  const tinted = new Map<THREE.Material, THREE.Material>();
+  obj.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.castShadow = true;
+    m.frustumCulled = false;
+    const tint = (mat: THREE.Material) => {
+      let c = tinted.get(mat) as THREE.MeshStandardMaterial | undefined;
+      if (c) return c;
+      c = mat.clone() as THREE.MeshStandardMaterial;
+      const n = mat.name;
+      if (/^MI_Hair/.test(n)) c.color.set(look.hair);
+      else if (/^MI_(Peasant|Ranger)/.test(n)) c.color.set(look.dye);
+      else if (/^MI_(Superhero|Regular)/.test(n) && look.skin) c.color.set(look.skin);
+      if (look.glow && c.emissive) {
+        c.emissive.set(look.glow);
+        c.emissiveIntensity = 0.35;
+      }
+      tinted.set(mat, c);
+      return c;
+    };
+    m.material = Array.isArray(m.material) ? m.material.map(tint) : tint(m.material);
+  });
+  if (look.sword && CharacterView.itemLoader) {
+    const hand = obj.getObjectByName("hand_r");
+    if (hand) {
+      const sword = await CharacterView.itemLoader("sword");
+      obj.updateMatrixWorld(true);
+      const s = hand.getWorldScale(new THREE.Vector3()).x || 1;
+      const holder = new THREE.Group();
+      holder.add(sword);
+      holder.scale.setScalar(1 / s);
+      holder.rotation.set(Math.PI / 2, 0, 0); // as a player holds it (CharacterView.setHeld)
+      holder.position.set(0, 0.06 / s, 0);
+      hand.add(holder);
+    }
+  }
+  const byName = new Map(g.animations.map((a) => [a.name, a]));
+  const clips = new Map<string, THREE.AnimationClip>();
+  for (const [k, v] of Object.entries(CREW_CLIPS)) {
+    const c = byName.get(v);
+    if (c) clips.set(k, c);
+  }
+  return { obj, clips };
+}
+
 export class Wildlife {
   private templates = new Map<Kind, Template>();
   /** several looks for one kind (the pirate crew) */
@@ -197,23 +277,14 @@ export class Wildlife {
       prep("shark", "Shark.fbx", 0.0021, {}),
     ]).catch((e) => console.warn("[wildlife] models failed", e));
     this.templates.set("egret", { obj: makeEgret(), clips: new Map() });
-    // the pirate crew (Quaternius Pirate Kit, rigged + animated glTF)
-    const G = new GLTFLoader();
-    const crew = async (file: string) => {
-      const g = await G.loadAsync(`${import.meta.env.BASE_URL}assets/q/pirate/${file}.glb`);
-      g.scene.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh) {
-          m.castShadow = true;
-          m.frustumCulled = false;
-        }
-      });
-      return { obj: g.scene, clips: new Map(g.animations.map((a) => [a.name.replace(/^.*\|/, ""), a])) } as Template;
-    };
+    // the pirate crew: the villagers' own Quaternius characters (Universal base bodies + Fantasy outfits, Universal
+    // Animation Library), dyed in pirate colours and armed with a sword, so pirates look like people of this world
     try {
-      this.variants.set("pirate", await Promise.all(["captain", "anne", "henry", "mako", "sharky"].map(crew)));
-      this.templates.set("pirate", this.variants.get("pirate")![0]);
-      this.templates.set("skeleton", await crew("skeleton"));
+      const [pirates, drowned] = await Promise.all([Promise.all(PIRATE_LOOKS.map((l) => villagerCrew(l))), Promise.all(DROWNED_LOOKS.map((l) => villagerCrew(l)))]);
+      this.variants.set("pirate", pirates);
+      this.templates.set("pirate", pirates[0]);
+      this.variants.set("skeleton", drowned);
+      this.templates.set("skeleton", drowned[0]);
     } catch (e) {
       console.warn("[wildlife] pirate crew failed", e);
     }
@@ -308,7 +379,7 @@ export class Wildlife {
 
   /** The crew models (for the pirate ships' decks). */
   crewTemplates(): Template[] {
-    return [...(this.variants.get("pirate") ?? []), ...(this.templates.get("skeleton") ? [this.templates.get("skeleton")!] : [])];
+    return [...(this.variants.get("pirate") ?? []), ...(this.variants.get("skeleton") ?? []).slice(0, 1)];
   }
 
   /** How many of the raiding party are still fighting. */
