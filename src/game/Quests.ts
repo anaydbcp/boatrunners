@@ -4,6 +4,7 @@ import { ITEMS, rankFor } from "../../shared/items";
 import { dailyQuests, QUEST_POOL, type QuestDef } from "../../shared/quests";
 import { prefGet, prefSet } from "../net/identity";
 import { PLACES } from "../world/island";
+import { TOWN } from "../world/mainland";
 import type { Inventory } from "./Inventory";
 
 interface Active {
@@ -18,7 +19,7 @@ interface TutorialStep {
 }
 
 /** First-steps checklist for new players (skippable from the pause menu). */
-const TUTORIAL: TutorialStep[] = [
+const FIRST_STEPS: TutorialStep[] = [
   { text: "Walk to An Vĩnh's village square (WASD, mouse to look)", done: (q) => q.nearVillage },
   { text: "Gather 3 wood: press E next to a tree", done: (q) => q.inv.count("wood") >= 3 },
   { text: "Gather 4 fiber from bushes, ferns and tall grass", done: (q) => q.inv.count("fiber") >= 4 },
@@ -27,6 +28,32 @@ const TUTORIAL: TutorialStep[] = [
   { text: "Read the guild's quest board in the square (E)", done: (q) => q.flags.has("board") },
   { text: "Row out in your boat: E at the dock, W/S to row, A/D to steer", done: (q) => q.flags.has("boat") },
 ];
+
+/** Chapter 2: across the strait to the mainland, and the rice economy. */
+const TO_THE_MAINLAND: TutorialStep[] = [
+  { text: "Cross the strait to the mainland: take the ferry at the end of An Vĩnh's dock (🪙 15), or row west", done: (q) => q.pos.x < -950 },
+  { text: "Find Quảng Ngãi, the market town up the Trà Khúc river (hold a map and right click to read it)", done: (q) => Math.hypot(q.pos.x - TOWN.x, q.pos.z - TOWN.z) < 100 },
+  { text: "Get a sickle: buy one at the Quảng Ngãi market, or smith one", done: (q) => q.inv.count("sickle") > 0 },
+  { text: "Harvest 3 rice in the paddies: hold the sickle and press E", done: (q) => q.inv.count("rice") >= 3 || q.inv.count("com") > 0 },
+  { text: "Cook cơm at the hearth in Quảng Ngãi's square", done: (q) => q.inv.count("com") > 0 || q.flags.has("cooked") },
+  { text: "Sell something at a market: cơm fetches far more back home in An Vĩnh", done: (q) => q.flags.has("sold") },
+  { text: "Open your journal (J) to see what you've discovered", done: (q) => q.flags.has("journal") },
+];
+
+const CHAPTERS = [
+  { title: "First steps", steps: FIRST_STEPS, reward: 20 },
+  { title: "To the mainland", steps: TO_THE_MAINLAND, reward: 50 },
+];
+/** All steps in order; the saved "tutorial_step" indexes into this (so finishing chapter 1 leads into chapter 2). */
+const TUTORIAL: TutorialStep[] = CHAPTERS.flatMap((c) => c.steps);
+function chapterOf(i: number) {
+  let start = 0;
+  for (const c of CHAPTERS) {
+    if (i < start + c.steps.length) return { ...c, start };
+    start += c.steps.length;
+  }
+  return null;
+}
 
 /**
  * Guild contracts (accepted per world, kept in this browser), coins + renown rewards, and the tutorial.
@@ -38,6 +65,8 @@ export class Quests {
   flags = new Set<string>();
   tutorial = -1; // step index, -1 = not running
   nearVillage = false;
+  /** where the player is (for the tutorial steps) */
+  pos = new THREE.Vector3();
   private tracker: HTMLElement;
   private key: string;
   onToast: (msg: string) => void = () => {};
@@ -124,6 +153,7 @@ export class Quests {
 
   /** Per frame: visit checks, tutorial progress, tracker text. */
   update(pos: THREE.Vector3) {
+    this.pos.copy(pos);
     this.nearVillage = Math.hypot(pos.x - PLACES.village.x, pos.z - PLACES.village.z) < 10;
     for (const a of this.active) {
       const q = this.def(a.id);
@@ -134,13 +164,15 @@ export class Quests {
       }
     }
     if (this.tutorial >= 0) {
-      while (this.tutorial < TUTORIAL.length && TUTORIAL[this.tutorial].done(this)) {
+      while (this.tutorial >= 0 && this.tutorial < TUTORIAL.length && TUTORIAL[this.tutorial].done(this)) {
+        const ch = chapterOf(this.tutorial)!;
         this.tutorial++;
         prefSet("tutorial_step", String(this.tutorial));
-        if (this.tutorial === TUTORIAL.length) {
-          this.inv.add("coin", 20);
-          this.onToast("🎉 Tutorial complete: 🪙 +20. Pick up contracts at the quest board for more.");
-          this.tutorial = -1;
+        if (this.tutorial === ch.start + ch.steps.length) {
+          this.inv.add("coin", ch.reward);
+          const next = chapterOf(this.tutorial);
+          this.onToast(next ? `🎉 ${ch.title} complete: 🪙 +${ch.reward}. Next: ${next.title}.` : `🎉 ${ch.title} complete: 🪙 +${ch.reward}. Pick up contracts at the quest boards for more.`);
+          if (!next) this.tutorial = -1;
         }
       }
     }
@@ -151,8 +183,12 @@ export class Quests {
   private render() {
     const parts: string[] = [];
     if (this.tutorial >= 0) {
-      const steps = TUTORIAL.map((s, i) => `<li class="${i < this.tutorial ? "done" : i === this.tutorial ? "now" : ""}">${s.text}</li>`).join("");
-      parts.push(`<div class="t-head">First steps · ${this.tutorial}/${TUTORIAL.length}</div><ol>${steps}</ol>`);
+      const ch = chapterOf(this.tutorial)!;
+      const steps = ch.steps.map((s, k) => {
+        const i = ch.start + k;
+        return `<li class="${i < this.tutorial ? "done" : i === this.tutorial ? "now" : ""}">${s.text}</li>`;
+      }).join("");
+      parts.push(`<div class="t-head">${ch.title} · ${this.tutorial - ch.start}/${ch.steps.length}</div><ol>${steps}</ol>`);
     }
     if (this.active.length) {
       parts.push(

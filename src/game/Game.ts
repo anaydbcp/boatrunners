@@ -43,6 +43,7 @@ import { impostorLight } from "../world/Impostors";
 import { Structures } from "../world/Structures";
 import { SETTLEMENTS, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
+import { Journal, JournalPanel } from "./Journal";
 import { Rain, seedFor, weatherAt, type WeatherState } from "../world/Weather";
 import type { StationSpot } from "../world/Dressing";
 import { HARBOUR } from "../../shared/harbour";
@@ -125,6 +126,9 @@ export class Game {
   private mapView: MapView | null = null;
   private bag: BagPanel | null = null;
   private quests: Quests | null = null;
+  private journal: Journal | null = null;
+  private journalPanel: JournalPanel | null = null;
+  private animalTimer = 0;
   private board: QuestBoardPanel | null = null;
   private market: MarketPanel | null = null;
   private regrow = new Map<number, number>(); // resource id -> time it can be gathered again
@@ -342,6 +346,7 @@ export class Game {
     this.inv.onChange = () => {
       this.hotbar?.render();
       if (this.bag?.visible) this.bag.render();
+      this.journal?.checkFinds();
       const c = this.inv?.count("coin") ?? 0;
       if (c > this.lastCoins) this.audio.coin();
       this.lastCoins = c;
@@ -350,8 +355,15 @@ export class Game {
     this.craft.onCraft = () => this.audio.craft();
     this.quests = new Quests(this.hud.el, this.inv, w.world.id, w.world.createdAt, () => s.net.now(), !w.save);
     this.quests.onToast = (m) => this.hud?.toast(m);
+    this.journal = new Journal(w.world.id, this.inv);
+    this.journal.onToast = (m) => this.hud?.toast(m);
+    this.journalPanel = new JournalPanel(document.getElementById("ui")!, this.journal);
     this.board = new QuestBoardPanel(document.getElementById("ui")!, this.quests);
     this.market = new MarketPanel(document.getElementById("ui")!, this.inv);
+    this.market.onSell = () => {
+      this.quests?.flag("sold");
+      this.audio.coin();
+    };
     this.buildPanel = new BuildPanel(document.getElementById("ui")!, this.inv);
     this.buildPanel.onPick = (kind) => this.startPlacing(kind);
     this.mapView = new MapView(this.hud.el, this.world, this.dressing.stations);
@@ -413,6 +425,7 @@ export class Game {
     const s = b.s;
     const bp = BP[s.kind];
     const hook: { res?: number } = {};
+    if (s.owner === this.myId && s.owner !== "town") this.journal?.discover("built", s.kind);
     if (bp.station) this.dressing.stations.push({ kind: bp.station, x: s.x, y: b.base, z: s.z, sid: s.id });
     if (s.kind === "garden") hook.res = this.dressing.nature.addDynamicResource("berrybush", s.x, s.z);
     // in town, only every other house has someone at home (keeps the crowd affordable)
@@ -960,6 +973,9 @@ export class Game {
     this.bag = null;
     this.quests?.dispose();
     this.quests = null;
+    this.journalPanel?.dispose();
+    this.journalPanel = null;
+    this.journal = null;
     this.board?.dispose();
     this.board = null;
     this.market?.dispose();
@@ -1152,7 +1168,7 @@ export class Game {
       input.suspended = true;
       return;
     }
-    for (const panel of [this.craft, this.board, this.market, this.buildPanel])
+    for (const panel of [this.craft, this.board, this.market, this.buildPanel, this.journalPanel])
       if (panel?.visible) {
         input.suspended = true;
         if (input.pressedRaw("Escape")) panel.close();
@@ -1181,6 +1197,12 @@ export class Game {
     if (input.pressed("KeyX")) this.emote("dance");
     if (input.pressed("KeyC")) this.emote("talk");
     if (input.pressed("KeyF")) this.eat();
+    if (input.pressed("KeyJ") && this.journalPanel) {
+      input.unlock();
+      input.suspended = true;
+      this.journalPanel.open(() => this.resume());
+      this.quests?.flag("journal");
+    }
     if (input.pressed("Tab") || input.pressed("KeyI")) {
       this.bag?.toggle();
       // the bag needs the mouse (click tools to equip them)
@@ -1667,7 +1689,15 @@ export class Game {
     let best: (typeof NAMED_AREAS)[number] | null = null;
     for (const a of NAMED_AREAS) if (Math.hypot(a.x - pos.x, a.z - pos.z) < a.r && (!best || a.r < best.r)) best = a;
     const key = best?.name ?? "";
-    if (best && key !== this.lastPlace) this.hud!.showLocation(best.name, best.sub);
+    if (best && key !== this.lastPlace) {
+      this.hud!.showLocation(best.name, best.sub);
+      this.journal?.discover("places", best.name);
+    }
+    // wildlife you've been close to goes in the journal
+    if (this.wildlife && this.journal && --this.animalTimer <= 0) {
+      this.animalTimer = 2;
+      for (const k of this.wildlife.kindsNear(pos, 25)) this.journal.discover("animals", k);
+    }
     this.lastPlace = key;
   }
 

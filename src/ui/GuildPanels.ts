@@ -4,7 +4,7 @@ import type { Quests } from "../game/Quests";
 import { esc } from "./Hud";
 
 /** Shared overlay shell for the quest board and the market (same look as the crafting tables). */
-abstract class Panel {
+export abstract class Panel {
   readonly el: HTMLElement;
   private onClose: (() => void) | null = null;
   constructor(parent: HTMLElement) {
@@ -90,6 +90,7 @@ export class QuestBoardPanel extends Panel {
 export class MarketPanel extends Panel {
   /** which market's prices (set before open) */
   market: MarketId = "anvinh";
+  onSell: () => void = () => {};
   constructor(
     parent: HTMLElement,
     private inv: Inventory,
@@ -129,7 +130,10 @@ export class MarketPanel extends Panel {
       if (b.dataset.sell) {
         const id = b.dataset.sell as ItemId;
         const n = b.dataset.n === "all" ? inv.count(id) : 1;
-        if (inv.remove(id, n)) inv.add("coin", n * (SELL_PRICES[id] ?? 0));
+        if (inv.remove(id, n)) {
+          inv.add("coin", n * (SELL_PRICES[id] ?? 0));
+          this.onSell();
+        }
       }
       if (b.dataset.buy) {
         const id = b.dataset.buy as ItemId;

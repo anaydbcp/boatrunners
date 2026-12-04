@@ -269,3 +269,7 @@ button.big { width: 100%; padding: 12px 16px; font-size: 16px; }
 .bag-item.food:hover { background: rgba(255,255,255,.08); }
 .bag-item .heal { font-style: normal; font-size: 11px; color: #ff8a80; margin-left: 4px; }
 .hud .fed { color: #ffd27a; }
+.journal { max-height: 82vh; overflow: auto; }
+.jgrid { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-bottom: 6px; }
+.jent { font-size: 12px; padding: 2px 7px; border-radius: 10px; background: rgba(255,255,255,.08); }
+.jent.unknown { opacity: .35; }

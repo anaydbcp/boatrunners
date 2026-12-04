@@ -289,6 +289,11 @@ export class Wildlife {
     return hit;
   }
 
+  /** Kinds of (living) animals within `r` m of `p` (for the journal). */
+  kindsNear(p: THREE.Vector3, r: number): string[] {
+    return [...new Set(this.list.filter((a) => !a.dead && Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < r).map((a) => a.kind))];
+  }
+
   /** What killing animal `id` gives (for a non-host player who landed the killing blow). */
   dropsFor(id: number): [[ItemId, number][], string] {
     const a = this.list[id];
