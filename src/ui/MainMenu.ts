@@ -164,16 +164,16 @@ export class MainMenu {
 
   private accountHtml() {
     if (this.account === "closed")
-      return `<div class="row account-row"><button class="ghost small" data-act="account">🔑 Back up or move your identity</button></div>`;
+      return `<div class="row account-row"><button class="ghost small" data-act="account">💾 Save your character</button><button class="ghost small" data-act="restore">📂 Load a character</button></div>`;
     if (this.account === "backup")
-      return `<div class="panel account"><b>Your backup code</b>
-        <div class="muted small">Your worlds and saves belong to this identity. Keep this code somewhere safe, and paste it into another browser or device to continue there. Anyone with it can play as you, so don't share it.</div>
+      return `<div class="panel account"><b>Save your character</b>
+        <div class="muted small">This code is your character: your worlds and saves go with it. Copy it somewhere safe, and use "Load a character" on another browser or device to carry on there. Anyone with it can play as you, so don't share it.</div>
         <div class="row"><input id="m-backup" readonly value="${esc(exportIdentity(this.me))}"/><button class="small" data-act="copycode">Copy</button></div>
-        <div class="row"><button class="ghost small" data-act="restore">Restore a code instead</button><button class="ghost small" data-act="account-close">Done</button></div></div>`;
-    return `<div class="panel account"><b>Restore from a backup code</b>
-      <div class="muted small">This replaces the identity in this browser. Back up the current one first if it has worlds you want to keep.</div>
-      <div class="row"><input id="m-restore" placeholder="BR1.…"/><button class="small" data-act="restore-go">Restore</button></div>
-      <div class="row"><button class="ghost small" data-act="account">Show my code</button><button class="ghost small" data-act="account-close">Cancel</button></div></div>`;
+        <div class="row"><button class="ghost small" data-act="account-close">Done</button></div></div>`;
+    return `<div class="panel account"><b>Load a character</b>
+      <div class="muted small">Paste a saved character's code. It replaces the character in this browser, so save this one first if you want to keep it.</div>
+      <div class="row"><input id="m-restore" placeholder="BR1.…"/><button class="small" data-act="restore-go">Load</button></div>
+      <div class="row"><button class="ghost small" data-act="account-close">Cancel</button></div></div>`;
   }
 
   private showLook() {
@@ -219,7 +219,7 @@ export class MainMenu {
     if (act === "restore-go") {
       const id = importIdentity(this.el.querySelector<HTMLInputElement>("#m-restore")?.value ?? "");
       if (!id) {
-        this.err = "That doesn't look like a Boatrunners backup code (it starts with BR1.).";
+        this.err = "That doesn't look like a saved Boatrunners character (the code starts with BR1.).";
         return this.render();
       }
       Object.assign(this.me, id, { name: id.name || this.me.name });
