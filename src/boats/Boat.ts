@@ -137,6 +137,10 @@ export class Boat {
   /** Network update for a boat someone else drives (or a resting transform). */
   /** a rigged sail: much faster going forward */
   sailMul = 1;
+  /** rowed or paddled by hand (not sailed): passengers paddle too */
+  get paddled() {
+    return this.spec.kind === "rowboat" || this.spec.kind === "thung_chai";
+  }
   setSail(on: boolean) {
     if (!on || this.sailMul > 1) return;
     this.sailMul = 1.75;
@@ -233,7 +237,9 @@ export class Boat {
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
       fwd.y = 0;
       fwd.normalize();
-      const thrust = (throttle > 0 ? s.thrust * this.sailMul : s.reverse) * throttle * boost * grip;
+      // paddled boats: everyone aboard rows, so a second (and third) paddler adds real speed
+      const crew = this.paddled ? 1 + Math.min(2, this.passengers.length) * 0.4 : 1;
+      const thrust = (throttle > 0 ? s.thrust * this.sailMul : s.reverse) * throttle * boost * grip * crew;
       b.addForce({ x: fwd.x * thrust, y: 0, z: fwd.z * thrust }, true);
       b.addTorque({ x: 0, y: turn * s.turnTorque * boost * grip, z: 0 }, true);
     }
@@ -249,6 +255,10 @@ export class Boat {
     if (this.mode === "remote") {
       const s = this.snaps.sample(renderNow - 120);
       if (s) {
+        // (others estimate its speed from how far it moved since the last frame)
+        const dt = (renderNow - this.lastRemoteAt) / 1000;
+        if (dt > 0 && dt < 0.5) this.remoteVel.set((s.p[0] - this.group.position.x) / dt, 0, (s.p[2] - this.group.position.z) / dt).lerp(this.remoteVel, 0.8);
+        this.lastRemoteAt = renderNow;
         this.body.setNextKinematicTranslation({ x: s.p[0], y: s.p[1], z: s.p[2] });
         this.body.setNextKinematicRotation({ x: s.q[0], y: s.q[1], z: s.q[2], w: s.q[3] });
         this.group.position.set(s.p[0], s.p[1], s.p[2]);
@@ -299,8 +309,10 @@ export class Boat {
       const v = this.body.linvel();
       return out.set(v.x, v.y, v.z);
     }
-    return out.set(0, 0, 0);
+    return out.copy(this.remoteVel);
   }
+  private remoteVel = new THREE.Vector3();
+  private lastRemoteAt = 0;
 
   get yaw() {
     return new THREE.Euler().setFromQuaternion(this.group.quaternion, "YXZ").y;

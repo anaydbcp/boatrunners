@@ -1721,7 +1721,9 @@ export class Game {
         this.myRide.passengerSeatWorld(this.myId, p.pos);
         p.renderPos.copy(p.pos);
         p.yaw = this.myRide.yaw;
-        p.anim = "sit";
+        // in a rowboat or basket boat you row along with the driver
+        const rv = this.myRide.velocity();
+        p.anim = this.myRide.paddled && Math.hypot(rv.x, rv.z) > 0.6 ? "paddle" : "sit";
         p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
       }
       this.horses?.update(dt, input); // on horseback: rides, and carries the rider in the saddle
