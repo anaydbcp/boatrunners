@@ -32,7 +32,15 @@ export interface BoatSpec {
   seat: [number, number, number]; // local rower feet position
   passengerSeats: [number, number, number][]; // local feet positions for riders
   /** Open hull footprint (local, a squarish ellipse) and gunwale height: the sea isn't drawn inside it (Water.setHulls). */
-  waterMask?: { y: number; rx: number; rz: number; /** centre offset along the keel */ cz?: number; /** superellipse power: 2 round, higher squarer */ pow?: number };
+  waterMask?: {
+    y: number;
+    rx: number;
+    rz: number;
+    /** centre offset along the keel */ cz?: number;
+    /** superellipse power: 2 round, higher squarer */ pow?: number;
+    /** the hull's half-width at four points along the keel, bow to stern ([z, half-width], z ascending): for hulls an ellipse fits badly */
+    profile?: readonly (readonly [number, number])[];
+  };
   /** self-righting strength (heavier hulls need more) */
   uprightK?: number;
   /** cannon muzzles (local; x < 0 port, x > 0 starboard), each firing straight out to its side */

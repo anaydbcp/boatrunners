@@ -103,7 +103,12 @@ export class PlayerController {
 
   /** Fixed-step update. camYaw = camera heading (radians, 0 = looking -z/north). */
   step(dt: number, input: Input, camYaw: number, t: number) {
-    if (this.mode === "boat") return;
+    if (this.mode === "boat") {
+      // sitting in a boat is a rest: get your breath back
+      if ((this.restT += dt) > STAMINA_DELAY) this.stamina = Math.min(1, this.stamina + STAMINA_REGEN * dt);
+      if (this.winded && this.stamina >= 0.35) this.winded = false;
+      return;
+    }
     this.prevPos.copy(this.pos);
     const ax = input.moveAxis();
     const wantSprint = input.isDown("ShiftLeft") || input.isDown("ShiftRight") || input.pad.lb;

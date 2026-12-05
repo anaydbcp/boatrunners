@@ -24,7 +24,7 @@ const HOLD: Partial<Record<ItemId, { down: Pose; up?: Pose }>> = {
   lantern: { down: P(0.2, -0.17, -0.45, 0, 0, 0) },
   binoculars: { down: P(0.2, -0.19, -0.42, -0.2, 0, 0), up: P(0, -0.02, -0.16, 0, 0, 0) },
   map: { down: P(0.26, -0.22, -0.42, -1.2, 0.5, 0.3), up: P(0.2, -0.21, -0.46, -0.25, 0, 0) },
-  compass: { down: P(0.2, -0.19, -0.42, 0.25, 0, 0), up: P(0.02, -0.11, -0.3, 0.95, 0, 0) },
+  compass: { down: P(0.2, -0.19, -0.42, 0.25, 0, 0), up: P(0.02, -0.128, -0.322, 0.95, 0, 0) },
   basket_boat: { down: P(0.24, -0.22, -0.5, 0.3, 0.4, 0) },
 };
 /**
@@ -351,10 +351,8 @@ export class ViewModel {
     for (const o of [this.rightItem, this.leftItem]) {
       const n = o?.getObjectByName("needle");
       if (!n) continue;
-      // the compass may be tilted toward you: the needle and the card turn in the compass's own plane
+      // only the needle swings (in the compass's own plane, however it's tilted); the case and its face stay put
       n.rotation.y = this.needle;
-      const card = o?.getObjectByName("card");
-      if (card) card.rotation.y = this.needle;
     }
     void compassUp;
   }

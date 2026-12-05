@@ -10,11 +10,12 @@ export interface PauseOpts {
   offline: boolean;
   onResume: () => void;
   onLeave: () => void;
-  onRespawn: () => void;
   onSettings: () => void;
-  onRecall: () => void;
   onSkipTutorial: () => void;
   tutorialActive: () => boolean;
+  /** A boat race is on: offer to quit it. */
+  racing?: () => boolean;
+  onQuitRace?: () => void;
 }
 
 export class PauseMenu {
@@ -63,8 +64,7 @@ export class PauseMenu {
         <div class="row">
           <button data-act="resume">Resume <span class="key-hint">Esc</span></button>
           <button class="ghost" data-act="settings">Settings</button>
-          <button class="ghost" data-act="respawn">Go to the nearest village</button>
-          <button class="ghost" data-act="recall">Recall my boat</button>
+          ${this.o.racing?.() ? `<button class="ghost" data-act="quitrace">Quit the boat race</button>` : ""}
           ${this.o.tutorialActive() ? `<button class="ghost" data-act="skiptut">Skip tutorial</button>` : ""}
           <button class="ghost" data-act="leave">Leave world</button>
         </div>
@@ -74,9 +74,8 @@ export class PauseMenu {
         const act = b.dataset.act;
         if (act === "resume") this.o.onResume();
         else if (act === "leave") this.o.onLeave();
-        else if (act === "respawn") this.o.onRespawn();
         else if (act === "settings") this.o.onSettings();
-        else if (act === "recall") this.o.onRecall();
+        else if (act === "quitrace") this.o.onQuitRace?.();
         else if (act === "skiptut") {
           this.o.onSkipTutorial();
           this.render();

@@ -6,11 +6,11 @@ import * as THREE from "three";
 import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { ItemId } from "../../shared/items";
-import { BIOME } from "../world/island";
+import { BIOME, PLACES } from "../world/island";
 import { mulberry32 } from "../world/noise";
 import type { Terrain } from "../world/Terrain";
 import { waveHeight } from "../world/waves";
-import { coastX } from "../world/mainland";
+import { builtUp, coastX } from "../world/mainland";
 import { mainlandSample } from "../world/MainlandNature";
 import { BOSS_CASTLES, PIRATE_ISLE } from "../world/mainland";
 import { bossSpot, guardSpotsOf, toWorld } from "../world/castleLayout";
@@ -390,17 +390,19 @@ export class Wildlife {
   private spawnAll() {
     const T = this.terrain;
     const rnd = mulberry32(777);
-    const want: Record<Kind, number> = { boar: 18, buffalo: 9, shark: 7, egret: 0, pirate: 0, skeleton: 0, warlord: 0 };
+    const want: Record<Kind, number> = { boar: 36, buffalo: 9, shark: 7, egret: 0, pirate: 0, skeleton: 0, warlord: 0 };
+    // (boars keep well away from the villages and hamlets)
+    const homesteads = [PLACES.village, PLACES.anHai, PLACES.be];
     const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0, warlord: 0 };
     for (let tries = 0; tries < 20000; tries++) {
       const x = -480 + rnd() * 960, z = -480 + rnd() * 960;
       const h = T.heightAt(x, z), b = T.biomeAt(x, z);
       let kind: Kind | null = null;
-      if ((b === BIOME.FOREST || b === BIOME.BAMBOO) && h > 1.5) kind = "boar";
+      if ((b === BIOME.FOREST || b === BIOME.BAMBOO || (b === BIOME.GRASS && rnd() < 0.25)) && h > 1.5 && homesteads.every((v) => Math.hypot(v.x - x, v.z - z) > 70)) kind = "boar";
       else if (b === BIOME.GRASS && h > 2 && T.slopeAt(x, z) < 0.3 && T.coastAt(x, z) > 25) kind = "buffalo";
       else if (h < -9 && T.coastAt(x, z) > -160) kind = "shark";
       if (!kind || got[kind] >= want[kind]) continue;
-      if (this.list.some((a) => Math.hypot(a.home.x - x, a.home.z - z) < 30)) continue;
+      if (this.list.some((a) => Math.hypot(a.home.x - x, a.home.z - z) < (kind === "boar" && a.kind === "boar" ? 20 : 30))) continue;
       got[kind]++;
       this.spawn(kind, x, z, tries + 1);
     }
@@ -411,7 +413,7 @@ export class Wildlife {
   /** The mainland: buffalo in the paddies, boars in the forests, egrets along the rivers and lagoons. */
   private spawnMainland() {
     const rnd = mulberry32(4242);
-    const want: Record<Kind, number> = { boar: 16, buffalo: 16, shark: 0, egret: 22, pirate: 0, skeleton: 0, warlord: 0 };
+    const want: Record<Kind, number> = { boar: 34, buffalo: 16, shark: 0, egret: 22, pirate: 0, skeleton: 0, warlord: 0 };
     const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0, warlord: 0 };
     const start = this.list.length;
     for (let tries = 0; tries < 6000; tries++) {
@@ -420,10 +422,10 @@ export class Wildlife {
       if (p.h < 0.4) continue;
       let kind: Kind | null = null;
       if (p.b === BIOME.FIELD) kind = "buffalo";
-      else if (p.b === BIOME.FOREST && p.slope < 0.5) kind = "boar";
+      else if ((p.b === BIOME.FOREST || (p.b === BIOME.GRASS && rnd() < 0.3)) && p.slope < 0.5 && !builtUp(x, z, 60)) kind = "boar";
       else if (p.coast < 14 && p.coast > 1 && (p.b === BIOME.GRASS || p.b === BIOME.SAND || p.b === BIOME.BAMBOO) && x < coastX(z) - 40) kind = "egret";
       if (!kind || got[kind] >= want[kind]) continue;
-      const gap = kind === "egret" ? 25 : 45;
+      const gap = kind === "egret" ? 25 : kind === "boar" ? 32 : 45;
       if (this.list.slice(start).some((a) => a.kind === kind && Math.hypot(a.home.x - x, a.home.z - z) < gap)) continue;
       got[kind]++;
       this.spawn(kind, x, z, 90000 + tries);
@@ -706,6 +708,8 @@ export class Wildlife {
   private tmpC = new THREE.Color();
   /** Keeps a pirate out of buildings (set by the game: the village's house footprints). */
   pushOut: ((p: THREE.Vector3) => void) | null = null;
+  /** Something solid (a building, a wall) at standing height on the ground at (x, y, z)? (set by the game) */
+  solidAt: ((x: number, y: number, z: number) => boolean) | null = null;
 
   /**
    * @param players everyone the animals can see (local player first)
@@ -861,7 +865,7 @@ export class Wildlife {
           const nx = a.pos.x + (dx / d) * Math.min(d, speed * dt), nz = a.pos.z + (dz / d) * Math.min(d, speed * dt);
           // land animals stay on land, sharks stay in deep-ish water
           const hn = this.terrain.heightAt(nx, nz);
-          const ok = a.kind === "shark" ? hn < -2.5 : hn > 0.3;
+          const ok = a.kind === "shark" ? hn < -2.5 : hn > 0.3 && !this.solidAt?.(nx, this.groundAt(nx, nz) ?? hn, nz);
           if (ok) {
             a.pos.x = nx;
             a.pos.z = nz;
@@ -1142,7 +1146,9 @@ export class Wildlife {
   private canStand(a: Animal, x: number, z: number) {
     const deck = this.groundAt(x, z);
     if (a.boarder) return deck !== null;
-    return deck !== null || this.terrain.heightAt(x, z) > 0.3;
+    if (deck === null && this.terrain.heightAt(x, z) <= 0.3) return false;
+    // walls, closed doors, furniture, castle walls: walk round them, not through
+    return !this.solidAt?.(x, deck ?? this.terrain.heightAt(x, z), z);
   }
 
   /**

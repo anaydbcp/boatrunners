@@ -25,7 +25,7 @@ export const QUEST_POOL: QuestDef[] = [
   { id: "rope", title: "Rigging", text: "Bring 3 rope for the fishing fleet.", kind: "deliver", item: "rope", n: 3, reward: 30 },
   { id: "berries", title: "Ink for the scribe", text: "The cartographer needs 6 berries for ink.", kind: "deliver", item: "berries", n: 6, reward: 15 },
   { id: "hooks", title: "Hooks for the fleet", text: "Smith 2 fish hooks and hand them in.", kind: "deliver", item: "hook", n: 2, reward: 40 },
-  { id: "map", title: "Chart the island", text: "Make a map of Lý Sơn at the cartography table.", kind: "have", item: "map", n: 1, reward: 35 },
+  { id: "map", title: "Chart the island", text: "Make a map at a crafting table (paper and berry ink), then chart your travels on it at a cartography table.", kind: "have", item: "map", n: 1, reward: 35 },
   { id: "lantern", title: "Night watch", text: "Smith a lantern for the night watch.", kind: "have", item: "lantern", n: 1, reward: 35 },
   { id: "rod", title: "Learn to fish", text: "Craft your own fishing rod.", kind: "have", item: "fishing_rod", n: 1, reward: 25 },
   { id: "hangcau", title: "Survey Hang Câu", text: "Row to the sea cliffs at Hang Câu in the north-east and report back.", kind: "visit", place: { name: "Hang Câu", x: 182, z: -122, r: 40 }, reward: 40 },

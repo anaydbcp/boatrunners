@@ -14,7 +14,7 @@ import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import type { CastleSpec } from "./mainland";
 import { GATE_TOP, HALL, layoutOf, RAMPART, TER, type Layout } from "./castleLayout";
-import { Colliders, KitBatch, kitMaterials, tint, tiledRoof, type PaletteId } from "./castleKit";
+import { Colliders, KitBatch, kitMaterials, roofRise, roofSeat, tint, tiledRoof, type PaletteId } from "./castleKit";
 import { mergeStatic } from "./mergeStatic";
 import { mulberry32 } from "./noise";
 
@@ -108,6 +108,27 @@ export class Palace {
     }
   }
 
+  /**
+   * Carry the walls of a ring (x0..x1, z0..z1, exterior outwards) up from `y` to a sloping roof above (`top(x, z)`,
+   * castle-local): a band of 1 m wall pieces, each as tall as the roof is low over it.
+   */
+  private topUp(b: KitBatch, x0: number, x1: number, z0: number, z1: number, y: number, top: (x: number, z: number) => number, piece = BRICK) {
+    for (const [ax, az, bx, bz, ox, oz] of [[x0, z1, x1, z1, 0, 1], [x1, z0, x0, z0, 0, -1], [x1, z1, x1, z0, 1, 0], [x0, z0, x0, z1, -1, 0]]) {
+      const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(len));
+      for (let k = 0; k < n; k++) {
+        let lo = Infinity;
+        for (let j = 0; j <= 4; j++) {
+          const t = (k + j / 4) / n;
+          lo = Math.min(lo, top(ax + (bx - ax) * t, az + (bz - az) * t));
+        }
+        const hgt = lo - y + 0.05;
+        if (hgt < 0.08) continue;
+        const t = (k + 0.5) / n;
+        b.add(piece, ax + (bx - ax) * t, y, az + (bz - az) * t, Math.atan2(ox, oz), this.pal, len / n / 2, hgt / 3.12, 1);
+      }
+    }
+  }
+
   /** Floor tiles over a rect at height y. */
   private floor(b: KitBatch, x0: number, x1: number, z0: number, z1: number, y: number, piece = "Floor_Brick", pal: PaletteId = this.pal) {
     const nx = Math.max(1, Math.round((x1 - x0) / 2)), nz = Math.max(1, Math.round((z1 - z0) / 2));
@@ -156,9 +177,13 @@ export class Palace {
     b.add(W("Corner_Exterior_Wood"), x, y, z, 0, this.pal, thick, h / 3, thick);
   }
 
-  private roof(x: number, y: number, z: number, w: number, d: number, h: number, lift: number, mat: THREE.Material, yaw = 0, segs = 18) {
+  /**
+   * An upswept tiled roof at (x, y, z). With `seat` (the half extents of the walls or posts under it, in the roof's
+   * own frame), `y` is the top of those walls and the roof is set down until it rests on them: no gap under the eaves.
+   */
+  private roof(x: number, y: number, z: number, w: number, d: number, h: number, lift: number, mat: THREE.Material, yaw = 0, segs = 18, seat?: [number, number]) {
     const r = tiledRoof(w, d, h, lift, mat, segs);
-    r.position.set(x, y, z);
+    r.position.set(x, seat ? y - roofSeat(w, d, h, lift, seat[0], seat[1]) : y, z);
     r.rotation.y = yaw;
     this.roofs.add(r);
     return r;
@@ -340,11 +365,15 @@ export class Palace {
     const lw = pw - 4, lz0 = pz0 + 1.5, lz1 = pz1 - 1.5;
     // lattice walls round the inner room (doors front and back)
     this.ring(b, -lw, lw, lz0, lz1, GATE_TOP, 1, this.pal, (side, k, n) => ((side < 2 && k === Math.floor(n / 2)) ? W("Wall_Plaster_Door_Round") : W("Wall_Plaster_WoodGrid")));
-    this.roof(0, GATE_TOP + 4.2, pzc, pw * 2 + 6, pz1 - pz0 + 6, 1.8, 0.9, this.tiles);
-    // upper storey
+    // the lower roof rests on the post tops; the lattice walls are carried up to meet it
+    const RW = pw * 2 + 6, RD = pz1 - pz0 + 6;
+    const lowY = this.roof(0, GATE_TOP + 4.2, pzc, RW, RD, 1.8, 0.9, this.tiles, 0, 18, [pw, (pz1 - pz0) / 2]).position.y;
+    this.topUp(b, -lw, lw, lz0, lz1, GATE_TOP + 3, (x, z) => lowY + roofRise(RW, RD, 1.8, 0.9, x, z - pzc), W("Wall_Plaster_WoodGrid"));
+    // upper storey, standing on the lower roof
     const uw = Math.max(4, lw - 4);
-    this.ring(b, -uw, uw, pzc - 2, pzc + 2, GATE_TOP + 5.1, 1, this.pal, () => W("Wall_Plaster_WoodGrid"));
-    this.roof(0, GATE_TOP + 8.1, pzc, uw * 2 + 6, 10, 3.2, 1, this.tiles);
+    const upY = lowY + roofSeat(RW, RD, 1.8, 0.9, uw, 2) - 0.05;
+    this.ring(b, -uw, uw, pzc - 2, pzc + 2, upY, 1, this.pal, () => W("Wall_Plaster_WoodGrid"));
+    this.roof(0, upY + 3, pzc, uw * 2 + 6, 10, 3.2, 1, this.tiles, 0, 18, [uw, 2]);
     // colliders: the two blocks either side of the passage, the lintel over it, the parapets, the pavilion walls
     const C = this.col;
     C.span(-G, -Pw, 0, GATE_TOP, z0, z1);
@@ -385,7 +414,7 @@ export class Palace {
         };
         this.ring(b, cx - 4, cx + 4, cz - 4, cz + 4, RAMPART, 3, this.pal, pick);
         this.floor(b, cx - 4, cx + 4, cz - 4, cz + 4, RAMPART + 3, "Floor_WoodDark");
-        this.roof(cx, RAMPART + 9.1, cz, 12, 12, 3.4, 1, this.tiles2);
+        this.roof(cx, RAMPART + 9, cz, 12, 12, 3.4, 1, this.tiles2, 0, 18, [4, 4]);
         // the room's walls (door gap), its ceiling, the solid tower above
         const fx = cx - sx * 4;
         if (doorZ - 1 > cz - 3.9) C.span(fx - 0.3, fx + 0.3, RAMPART, RAMPART + 3, cz - 4, doorZ - 1);
@@ -411,8 +440,8 @@ export class Palace {
     }
     for (const [x, z] of spots) {
       this.ring(b, x - 4, x + 4, z - 4, z + 4, 0, 5, this.pal, (_s, k, n, row) => (row >= 3 && k === Math.floor(n / 2) ? W("Wall_UnevenBrick_Window_Thin_Round") : BRICK));
-      this.floor(b, x - 4, x + 4, z - 4, z + 4, 15.1);
-      this.roof(x, 15.1, z, 11, 11, 3, 0.9, this.tiles2);
+      this.floor(b, x - 4, x + 4, z - 4, z + 4, 14.85);
+      this.roof(x, 15, z, 11, 11, 3, 0.9, this.tiles2, 0, 18, [4, 4]);
       this.col.span(x - 4, x + 4, 0, 15.1, z - 4, z + 4);
     }
   }
@@ -584,7 +613,7 @@ export class Palace {
     }
     // the ceremonial gate at the head of the stair: two rows of posts under a golden roof
     for (let x = -9; x <= 9; x += 3) for (const z of [tz1 - 3, tz1 - 7]) if (Math.abs(x) > 1) this.post(b, x, TER, z, 4.4);
-    this.roof(0, TER + 4.4, tz1 - 5, 24, 9, 2.2, 0.9, this.tiles);
+    this.roof(0, TER + 4.4, tz1 - 5, 24, 9, 2.2, 0.9, this.tiles, 0, 18, [9, 2]);
     b.add(P(this.boss ? "Banner_2" : "Banner_1"), -1.6, TER + 4, tz1 - 2.9, 0, this.pal, 1.6);
     // the garden behind the great hall
     const gr = mulberry32(7);
@@ -641,11 +670,13 @@ export class Palace {
     C.span(hall.x1 - 0.35, hall.x1, HALL, HALL + 6, hall.z0, hall.z1);
     // the double roof with a clerestory between
     const W0 = hall.x1 - hall.x0, D0 = hall.z1 - hall.z0, zc = (hall.z0 + hall.z1) / 2;
-    this.roof(0, HALL + 6.1, zc, W0 + 9, D0 + 9, 2.4, 1.1, this.tiles, 0, 24);
+    // (each roof rests on what's under it: the lower on the colonnade, the clerestory on the lower roof)
+    const lowY = this.roof(0, HALL + 6.1, zc, W0 + 9, D0 + 9, 2.4, 1.1, this.tiles, 0, 24, [W0 / 2 + 2, D0 / 2 + 2]).position.y;
     const uw = W0 / 2 - 5;
-    this.ring(b, -uw, uw, zc - 4, zc + 4, HALL + 7.2, 1, this.pal, () => W("Wall_Plaster_WoodGrid"));
-    this.roof(0, HALL + 10.3, zc, uw * 2 + 8, 15, 3.8, 1.2, this.tiles, 0, 24);
-    b.add(W("Roof_Log"), 0, HALL + 10.3 + 3.5 - 3.85 * 1.2, zc, Math.PI / 2, this.pal, 1.2, 1.2, (uw * 2 + 2) / 10.6);
+    const clY = lowY + roofSeat(W0 + 9, D0 + 9, 2.4, 1.1, uw, 4) - 0.05;
+    this.ring(b, -uw, uw, zc - 4, zc + 4, clY, 1, this.pal, () => W("Wall_Plaster_WoodGrid"));
+    const upY = this.roof(0, clY + 3, zc, uw * 2 + 7, 15, 3.8, 1.2, this.tiles, 0, 24, [uw, 4]).position.y;
+    b.add(W("Roof_Log"), 0, upY + 3.5 - 3.85 * 1.2, zc, Math.PI / 2, this.pal, 1.2, 1.2, (uw * 2 + 2) / 10.6);
     // inside: the throne on its dais, banners, candle stands, chandeliers, bookcases, a table of state
     for (const x of [-2, 0, 2]) b.add(W("Stairs_Exterior_Platform"), x, HALL, hall.z0 + 4, 0, this.pal);
     for (const x of [-2, 0, 2]) b.add(W("Stairs_Exterior_Straight"), x, HALL, hall.z0 + 6, 0, this.pal, 1, 0.5, 0.5);
@@ -752,7 +783,7 @@ export class Palace {
       C.span(a, c, y1, y1 + 1.1, cz - 6, cz + 6);
     }
     // roof (ridge along z), lesser tiles
-    this.roof(cx, y1 + 3.1, cz, 17, 15, 3, 1, this.tiles2, Math.PI / 2);
+    this.roof(cx, y1 + 3, cz, 17, 15, 3, 1, this.tiles2, Math.PI / 2, 18, [6, 5]);
     // furnishings
     const t = at(-2.5, -3);
     d.add(P("Table_Large"), t.x, y0, t.z, Math.PI / 2, this.pal);
@@ -775,9 +806,13 @@ export class Palace {
         if (i === 0) return side === 0 && k === Math.floor(n / 2) ? W("Wall_UnevenBrick_Door_Round") : BRICK;
         return k === Math.floor(n / 2) ? W("Wall_Plaster_Window_Thin_Round") : W("Wall_Plaster_Straight");
       });
-      y += 3.1;
-      if (i < widths.length - 1) this.roof(x, y - 0.25, z, w + 3.4, w + 3.4, 0.9 + w * 0.05, 0.6, this.tiles, 0, 12);
-      y += 0.5;
+      y += 3;
+      if (i < widths.length - 1) {
+        // each eave rests on its tier's walls, and the next tier stands on the eave
+        const rw = w + 3.4, rh = 0.9 + w * 0.05;
+        const ry = this.roof(x, y, z, rw, rw, rh, 0.6, this.tiles, 0, 12, [h, h]).position.y;
+        y = ry + roofSeat(rw, rw, rh, 0.6, widths[i + 1] / 2, widths[i + 1] / 2) - 0.05;
+      } else y += 0.6;
     });
     b.add(W("Roof_Tower_RoundTiles"), x, y - 0.5, z, 0, this.pal);
     b.add(W("Door_1_Round"), x - 0.55, TER, z + 4.05, 0, this.pal);
@@ -789,7 +824,7 @@ export class Palace {
     const { x, z } = this.L.bell;
     for (const i of [-1, 0, 1]) for (const j of [-1, 0, 1]) b.add(W("Stairs_Exterior_Platform"), x + i * 2, TER, z + j * 2, 0, this.pal);
     for (const [px, pz] of [[-2.6, -2.6], [2.6, -2.6], [-2.6, 2.6], [2.6, 2.6]]) this.post(b, x + px, TER + 1, z + pz, 4.4, 2);
-    this.roof(x, TER + 5.4, z, 9.5, 9.5, 2.6, 0.9, this.tiles2);
+    this.roof(x, TER + 5.4, z, 9.5, 9.5, 2.6, 0.9, this.tiles2, 0, 18, [2.6, 2.6]);
     d.add("castle/bell.glb", x, TER + 2.6, z, 0, "town", 2.6);
     this.col.span(x - 3, x + 3, TER, TER + 1, z - 3, z + 3);
   }
@@ -863,10 +898,13 @@ export class Palace {
     }
     const top = floors * 3;
     if (!ruin) {
-      // a front veranda on posts under the roof's overhang
-      for (const px of [-hw + 0.4, hw - 0.4, 0]) if (px !== 0 || wT > 3) add(W("Corner_Exterior_Wood"), px, 0, hd + 1.6, 0, 1.6, (top - 0.1) / 3, 1.6);
-      const r = tiledRoof(hw * 2 + 3, hd * 2 + 5.2, 1.6 + hd * 0.32, 0.8, roofMat, 14);
-      r.applyMatrix4(m.clone().multiply(new THREE.Matrix4().makeTranslation(0, top + 0.05, 0.9)));
+      // deep eaves all round (the same overhang every side, so the roof rests on the wall tops with no gap), and a
+      // front veranda on posts reaching up to them
+      const RW = hw * 2 + 5.2, RD = hd * 2 + 5.2, RH = 1.6 + hd * 0.32;
+      const ry = top - roofSeat(RW, RD, RH, 0.8, hw, hd);
+      for (const px of [-hw + 0.4, hw - 0.4, 0]) if (px !== 0 || wT > 3) add(W("Corner_Exterior_Wood"), px, 0, hd + 1.6, 0, 1.6, (ry + roofRise(RW, RD, RH, 0.8, px, hd + 1.6) - 0.02) / 3, 1.6);
+      const r = tiledRoof(RW, RD, RH, 0.8, roofMat, 14);
+      r.applyMatrix4(m.clone().multiply(new THREE.Matrix4().makeTranslation(0, ry, 0)));
       (this.inVillage ? this.villageRoofs : this.roofs).add(r);
       if (this.rnd() < 0.35) add(W("Prop_Chimney2"), hw - 1.2, top + 0.4, -hd * 0.4, 0);
       if (!this.inVillage || rnd() < 0.2) add(P("Lantern_Wall"), -hw + 0.6 + door * 2 - 0.9, 1.35, hd + 0.09, 0); // (a heavy model: not on every house)

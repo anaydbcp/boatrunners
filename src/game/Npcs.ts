@@ -19,7 +19,7 @@ const LINES = [
   "The guild posts new contracts on the board every day. Good coin in them.",
   "Need iron? The dark volcanic rock along the north cliffs has ore in it.",
   "Hang Câu's sea cliffs are a sight at sunset. Row around the north-east point.",
-  "Lost your way? A map from the cartography table will help. Paper and a little berry ink.",
+  "Lost your way? Make a map at the crafting table, then chart where you've been at the cartography table.",
   "The fishmonger at the cart buys mackerel, squid, and tuna if you're lucky.",
   "Our garlic fields are the pride of Lý Sơn. Mind the fences!",
   "At night, carry a lantern. The smith can make you one.",
@@ -171,6 +171,19 @@ export class Npcs {
     this.list.push({ name, village: 0, ownSpots: spots, lines, home: start.clone(), pos: start, yaw: rnd() * 6, target: null, via: [], stuckAt: start.clone(), stuckT: 0, wait: rnd() * 3, talk: false, view, label, rnd, away: false });
   }
 
+  /**
+   * Is something solid (a wall, a closed door, furniture, a stall, a castle wall…) where a villager standing on the
+   * ground at (x, y, z) would be? Supplied by the game (a physics query); villagers walk round such things.
+   */
+  solidAt: ((x: number, y: number, z: number) => boolean) | null = null;
+  /** Houses besides An Vĩnh's (the towns' and villages', players' homes): kept out of, like those. */
+  moreHouses: () => readonly { x: number; z: number; hw: number; hd: number; yaw: number }[] = () => [];
+
+  /** Where everyone out and about is standing (so a door doesn't shut on them). */
+  positions(): THREE.Vector3[] {
+    return this.list.filter((n) => !n.away).map((n) => n.pos);
+  }
+
   /** Raised walkable floors that aren't terrain (castle terraces): height there, or null. */
   groundAt: (x: number, z: number) => number | null = () => null;
 
@@ -266,9 +279,11 @@ export class Npcs {
         } else if (!blocked) {
           speed = 1.25;
           const step = Math.min(d, speed * dt);
+          const ox = n.pos.x, oz = n.pos.z;
           n.pos.x += (dx / d) * step;
           n.pos.z += (dz / d) * step;
           this.collide(n.pos);
+          this.avoidSolid(n.pos, ox, oz);
           // wedged against something for a while: give up on this trip
           n.stuckT += dt;
           if (n.stuckT > 3) {
@@ -296,9 +311,14 @@ export class Npcs {
           if (goHome) dest = n.home.clone();
           else {
             const s = n.ownSpots ?? this.spots[n.village];
-            dest = s[Math.floor(n.rnd() * s.length)].clone();
-            dest.x += (n.rnd() - 0.5) * 1.5;
-            dest.z += (n.rnd() - 0.5) * 1.5;
+            // somewhere open to stand (not inside a house, a stall or the furniture)
+            dest = s[0].clone();
+            for (let tries = 0; tries < 5; tries++) {
+              dest = s[Math.floor(n.rnd() * s.length)].clone();
+              dest.x += (n.rnd() - 0.5) * 1.5;
+              dest.z += (n.rnd() - 0.5) * 1.5;
+              if (!this.solidHere(dest) && !this.inHouse(dest)) break;
+            }
           }
           this.route(n, dest);
         }
@@ -335,9 +355,41 @@ export class Npcs {
     n.target = dest;
   }
 
-  /** Keep a villager out of house footprints (slide along the walls). */
+  private solidHere(p: THREE.Vector3) {
+    if (!this.solidAt) return false;
+    const y = this.groundAt(p.x, p.z) ?? this.terrain.heightAt(p.x, p.z);
+    return this.solidAt(p.x, y, p.z);
+  }
+
+  /** Stepped into something solid (from ox, oz): slide along it on one axis, or stay put. */
+  private avoidSolid(p: THREE.Vector3, ox: number, oz: number) {
+    if (!this.solidHere(p)) return;
+    const nx = p.x, nz = p.z;
+    // already wedged in where they stood? let them walk on out
+    p.set(ox, p.y, oz);
+    if (this.solidHere(p)) {
+      p.set(nx, p.y, nz);
+      return;
+    }
+    if (!this.solidHere(p.set(nx, p.y, oz))) return;
+    if (!this.solidHere(p.set(ox, p.y, nz))) return;
+    p.set(ox, p.y, oz);
+  }
+
+  private inHouse(p: THREE.Vector3) {
+    for (const list of [this.dressing.houses, this.moreHouses()])
+      for (const h of list) {
+        const dx = p.x - h.x, dz = p.z - h.z;
+        if (dx * dx + dz * dz > 100) continue;
+        const c = Math.cos(h.yaw), s = Math.sin(h.yaw);
+        if (Math.abs(dx * c - dz * s) < h.hw + 0.35 && Math.abs(dx * s + dz * c) < h.hd + 0.35) return true;
+      }
+    return false;
+  }
+
+  /** Keep a villager out of house footprints (slide along the walls): they live outdoors, clear of the furniture. */
   private collide(p: THREE.Vector3) {
-    for (const h of this.dressing.houses) {
+    for (const h of [...this.dressing.houses, ...this.moreHouses()]) {
       const dx = p.x - h.x, dz = p.z - h.z;
       if (dx * dx + dz * dz > 100) continue;
       // into the house's frame (yaw about +y)

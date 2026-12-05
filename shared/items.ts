@@ -15,7 +15,7 @@ export const ITEMS = {
   binoculars: { name: "Binoculars", icon: "🔭", kind: "tool", stack: 1, desc: "Press E (or right click) to raise them and look far away." },
   axe: { name: "Axe", icon: "🪓", kind: "tool", stack: 1, desc: "Hold it to chop trees, bamboo and palms (E or left click)." },
   pickaxe: { name: "Pickaxe", icon: "⛏️", kind: "tool", stack: 1, desc: "Hold it to break rocks and mine iron ore (E or left click)." },
-  map: { name: "Map", icon: "🗺️", kind: "tool", stack: 1, desc: "Press E to hold it up and read it. It starts blank and fills in as you explore." },
+  map: { name: "Map", icon: "🗺️", kind: "tool", stack: 1, desc: "Left click to read it. Your travels go on it when you chart them at a cartography table." },
   fishing_rod: { name: "Fishing rod", icon: "🎣", kind: "tool", stack: 1, desc: "Left click near deep water to cast; click again when it bites." },
   lantern: { name: "Lantern", icon: "🏮", kind: "tool", stack: 1, desc: "Lights your way at night while you hold it." },
   hammer: { name: "Builder's hammer", icon: "🔨", kind: "tool", stack: 1, desc: "Hold it and right click to open your blueprints; left click to build." },
@@ -30,7 +30,7 @@ export const ITEMS = {
   wood: { name: "Wood", icon: "🪵", kind: "material", stack: 99, desc: "From trees." },
   stone: { name: "Stone", icon: "🪨", kind: "material", stack: 99, desc: "From boulders." },
   iron_ore: { name: "Iron ore", icon: "⛏️", kind: "material", stack: 99, desc: "Found in the dark volcanic rock of the cliffs." },
-  fiber: { name: "Fiber", icon: "🌾", kind: "material", stack: 99, desc: "From tall grass, ferns and plants." },
+  fiber: { name: "Fiber", icon: "🌾", kind: "material", stack: 99, desc: "Stripped from the red-leaved bushes." },
   berries: { name: "Berries", icon: "🫐", kind: "food", stack: 99, desc: "From flowering bushes. Also makes ink." },
   bamboo: { name: "Bamboo", icon: "🎍", kind: "material", stack: 99, desc: "Grows on Hòn Tre, the bamboo island to the south-east, and along the mainland rivers." },
   rice: { name: "Paddy rice", icon: "🎑", kind: "food", stack: 99, desc: "Cut from the mainland paddies with a sickle. Cook it at a hearth." },
@@ -76,7 +76,7 @@ export interface Recipe {
   inputs: Partial<Record<ItemId, number>>;
 }
 
-/** Fiber/wood/stone → rope & paper (crafting), iron (smithing) → hooks/lanterns, paper + ink → maps (cartography). */
+/** Fiber/wood/stone → rope, paper & maps (crafting), iron (smithing) → hooks/lanterns. (Cartography tables chart your travels.) */
 export const RECIPES: Recipe[] = [
   { id: "rope", station: "crafting", out: "rope", n: 1, inputs: { fiber: 3 } },
   { id: "paper", station: "crafting", out: "paper", n: 2, inputs: { fiber: 2, wood: 1 } },
@@ -92,7 +92,7 @@ export const RECIPES: Recipe[] = [
   { id: "cannonball", station: "smithing", out: "cannonball", n: 4, inputs: { iron_ingot: 1 } },
   { id: "lantern", station: "smithing", out: "lantern", n: 1, inputs: { iron_ingot: 1, fiber: 2, stone: 1 } },
   { id: "compass", station: "smithing", out: "compass", n: 1, inputs: { iron_ingot: 1, stone: 1 } },
-  { id: "map", station: "cartography", out: "map", n: 1, inputs: { paper: 2, berries: 1 } },
+  { id: "map", station: "crafting", out: "map", n: 1, inputs: { paper: 2, berries: 1 } },
   { id: "sail", station: "crafting", out: "sail", n: 1, inputs: { fiber: 10, rope: 2, wood: 3 } },
   { id: "sailboat", station: "crafting", out: "sailboat", n: 1, inputs: { wood: 24, rope: 4, fiber: 8, iron_ingot: 1 } },
   { id: "basket_boat", station: "crafting", out: "basket_boat", n: 1, inputs: { bamboo: 8, rope: 2, wood: 1 } },

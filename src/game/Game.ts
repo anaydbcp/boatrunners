@@ -34,9 +34,10 @@ import { SettingsPanel } from "../ui/SettingsPanel";
 import { Notice } from "../ui/Notice";
 import { Inventory } from "./Inventory";
 import { Hotbar } from "../ui/Hotbar";
-import { ITEMS, STARTER_INV, STATION_NAMES, type ItemId, FOOD } from "../../shared/items";
+import { ITEMS, RECIPES, STARTER_INV, STATION_NAMES, type ItemId, FOOD } from "../../shared/items";
 import { CraftingPanel } from "../ui/CraftingPanel";
-import { MapView } from "../ui/MapView";
+import { CHART_COST, GREAT_COST, MapView } from "../ui/MapView";
+import { MapBoards } from "../world/MapBoards";
 import { BagPanel } from "../ui/BagPanel";
 import { Quests } from "./Quests";
 import { MarketPanel, QuestBoardPanel } from "../ui/GuildPanels";
@@ -83,6 +84,7 @@ import { Strangers } from "./Strangers";
 import { TownLife } from "./TownLife";
 import { Horses } from "./Horses";
 import { Interiors, type Home } from "../world/Interiors";
+import { Doors } from "../world/Doors";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
@@ -99,9 +101,9 @@ const GATHER: Record<Resource["kind"], { verb: string; anim: "chop" | "gather"; 
   rock: { verb: "break the rock", anim: "chop", needs: "pickaxe", hits: 3, regrow: 300, fx: 0x8c8a84, give: () => [["stone", 2 + (Math.random() < 0.5 ? 1 : 0)]] },
   ironrock: { verb: "mine the dark rock", anim: "chop", needs: "pickaxe", hits: 4, regrow: 360, fx: 0x4a4440, give: () => [["stone", 1], ["iron_ore", 1 + (Math.random() < 0.4 ? 1 : 0)]] },
   pebbles: { verb: "pick up pebbles", anim: "gather", regrow: 120, fx: 0x9a958c, give: () => [["stone", 1]] },
-  bush: { verb: "gather fiber", anim: "gather", give: () => [["fiber", 1 + (Math.random() < 0.5 ? 1 : 0)]] },
-  berrybush: { verb: "pick berries", anim: "gather", give: () => [["berries", 1 + Math.floor(Math.random() * 3)], ...(Math.random() < 0.3 ? ([["fiber", 1]] as [ItemId, number][]) : [])] },
-  plant: { verb: "gather fiber", anim: "gather", give: () => [["fiber", 1 + (Math.random() < 0.3 ? 1 : 0)]] },
+  // fiber comes only from the red-leaved bushes (the whole bush is taken; it grows back)
+  bush: { verb: "gather fiber", anim: "gather", regrow: 90, fx: 0xa8231c, give: () => [["fiber", 2 + (Math.random() < 0.5 ? 1 : 0)]] },
+  berrybush: { verb: "pick berries", anim: "gather", give: () => [["berries", 1 + Math.floor(Math.random() * 3)]] },
   bamboo: { verb: "cut bamboo", anim: "chop", needs: "axe", hits: 2, regrow: 150, fx: 0x9cbf4a, give: () => [["bamboo", 2 + (Math.random() < 0.5 ? 1 : 0)]] },
   palm: { verb: "chop the palm", anim: "chop", needs: "axe", hits: 2, regrow: 200, fx: 0x7a5a36, give: () => [["coconut", 1 + (Math.random() < 0.5 ? 1 : 0)], ["wood", 1]] },
   oyster: { verb: "open oysters", anim: "gather", give: () => (Math.random() < 0.28 ? [["pearl", 1]] : []) },
@@ -166,13 +168,14 @@ export class Game {
   /** boat we're riding in as a passenger (someone else rows) */
   private myRide: Boat | null = null;
   private pendingRide: { id: string; at: number } | null = null;
-  private pendingRecall = false;
   private inv: Inventory | null = null;
   private hotbar: Hotbar | null = null;
   private fovNow = 70;
   private zoomed = false;
   private craft: CraftingPanel | null = null;
   private mapView: MapView | null = null;
+  /** the great map on a wall in every village (built once; shows the current player's great map) */
+  private mapBoards: MapBoards | null = null;
   private bag: BagPanel | null = null;
   private quests: Quests | null = null;
   private journal: Journal | null = null;
@@ -220,6 +223,8 @@ export class Game {
   horses: Horses | null = null;
   /** furniture in the walk-in houses near you */
   private interiors: Interiors | null = null;
+  /** the walk-in houses' front doors (E opens / shuts them) */
+  private doors: Doors | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -400,7 +405,11 @@ export class Game {
         if (by === this.myId) this.loot(items, what);
       },
     });
-    this.wildlife.pushOut = (p) => pushOutOfHouses(this.dressing.houses, p);
+    this.wildlife.pushOut = (p) => {
+      pushOutOfHouses(this.dressing.houses, p);
+      pushOutOfHouses(this.houseFootprints(), p);
+    };
+    this.wildlife.solidAt = (x, y, z) => this.solidAt(x, y, z);
     void this.wildlife.load().then(() => this.fleet?.addPirates(this.assets, this.physics, this.wildlife!.crewTemplates()));
     this.naval = new Naval({
       scene: this.ctx.scene,
@@ -490,7 +499,11 @@ export class Game {
       wildlife: () => this.wildlife,
       worldId: () => this.session?.welcome.world.id ?? "solo",
     });
-    if (this.npcs) this.npcs.groundAt = castleFloorAt;
+    if (this.npcs) {
+      this.npcs.groundAt = castleFloorAt;
+      this.npcs.solidAt = (x, y, z) => this.solidAt(x, y, z);
+      this.npcs.moreHouses = () => this.houseFootprints();
+    }
     this.finds = new Finds({
       scene: this.ctx.scene,
       assets: this.assets,
@@ -538,6 +551,16 @@ export class Game {
       send: (m) => this.session?.net.send(m),
       nameOf: (id) => this.remotes?.nameOf(id) ?? this.summary?.members.find((m) => m.id === id)?.name ?? "Someone",
       chat: (text) => this.hud?.chat("", text, true),
+      naval: () => this.naval,
+      fx: () => this.fx,
+      ask: (title, body, actions) => {
+        // a question at the start buoy: free the mouse for the buttons, and whichever is clicked takes it back
+        if (this.mode !== "play" || !this.notice || this.uiOpen()) return false;
+        this.input.suspended = true;
+        this.input.unlock();
+        this.notice.show(title, body, actions.map((a) => ({ ...a, run: () => (this.resume(), a.run()) })));
+        return true;
+      },
     });
     this.antics = new Antics({
       audio: this.audio,
@@ -593,7 +616,7 @@ export class Game {
       busy: () => !!(this.myBoat || this.myRide || this.deck),
     });
     const blockedHomes = new Set<string>();
-    this.interiors = new Interiors(this.ctx.scene, this.assets, this.physics, () => {
+    const homesNow = () => {
       const homes: Home[] = this.dressing.homes.map((h, i) => ({ key: `av_${i}`, x: h.x, z: h.z, base: h.base, yaw: h.yaw, w: h.spec.w, d: h.spec.d, floors: h.spec.floors, seed: h.spec.seed, floorY: h.spec.floorY }));
       for (const b of this.structures?.built.values() ?? []) {
         if (!b.walkIn) continue;
@@ -606,7 +629,9 @@ export class Game {
         }
       }
       return homes;
-    });
+    };
+    this.interiors = new Interiors(this.ctx.scene, this.assets, this.physics, homesNow);
+    this.doors = new Doors(this.ctx.scene, this.assets, this.physics, homesNow);
     settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
     this.ctx.renderer.setAnimationLoop(() => this.frame());
@@ -648,12 +673,9 @@ export class Game {
       onSettings: () => this.settingsPanel.open(),
       onSkipTutorial: () => this.quests?.skipTutorial(),
       tutorialActive: () => (this.quests?.tutorial ?? -1) >= 0,
-      onRecall: () => {
-        this.recallBoat();
-        this.resume();
-      },
-      onRespawn: () => {
-        this.respawn((at) => `Back at ${at}.`);
+      racing: () => !!this.games?.racing,
+      onQuitRace: () => {
+        this.games?.quitRace();
         this.resume();
       },
     });
@@ -708,10 +730,14 @@ export class Game {
     this.buildPanel = new BuildPanel(document.getElementById("ui")!, this.inv);
     this.buildPanel.onPick = (kind) => this.startPlacing(kind);
     this.mapView = new MapView(this.hud.el, this.world, this.dressing.stations);
-    this.mapView.setWorld(w.world.id);
+    this.mapView.setWorld(w.world.id, this.myId, this.lySon.spawn);
+    this.mapView.greatPanel.pos = () => this.player?.pos ?? this.lySon.spawn;
+    this.mapBoards ??= new MapBoards(this.ctx.scene, this.assets, this.physics, (x, z) => this.world.heightAt(x, z), this.dressing.stations, this.mapView.greatTexture);
+    this.mapBoards.setTexture(this.mapView.greatTexture);
+    this.mapBoards.build("anvinh");
+    this.mapBoards.build("anhai");
     this.finds?.setWorld(w.world.id);
     this.mapView.marks = () => [...(this.finds?.marks() ?? []), ...(this.perils?.marks() ?? []), ...(this.strangers?.marks() ?? [])];
-    this.mapView.explore(this.lySon.spawn, 140);
     this.rain = new Rain(this.ctx.scene);
     this.lanterns = new Lanterns(this.ctx.scene);
     this.lanterns.buildAnVinh(this.world);
@@ -755,7 +781,7 @@ export class Game {
         { label: "Keep playing", run: () => this.resume() },
       ]);
     else if (w.protocol < PROTOCOL_VERSION && !s.net.offline)
-      this.hud.toast("This world's server is a little out of date — riding along and boat recall may not work yet.");
+      this.hud.toast("This world's server is a little out of date — riding along may not work yet.");
     this.hud.showLocation("Lý Sơn", "Quảng Ngãi · đảo tiền tiêu");
     this.lastPlace = "Lý Sơn";
     this.input.lock();
@@ -853,7 +879,7 @@ export class Game {
       pl.ghost.rotation.y = pl.yaw;
       (pl.ghost.userData.mat as THREE.MeshBasicMaterial).color.set(pl.ok ? 0x66ff88 : 0xff5544);
     }
-    this.hud?.setPrompt(pl.ok ? `Left click — build ${bp.name.toLowerCase()} · R rotate · right click cancel` : afford ? "Can't build here: too steep, too wet, or crowded" : `Not enough materials for a ${bp.name.toLowerCase()}`);
+    this.hud?.setPrompt(pl.ok ? `Build ${bp.name.toLowerCase()} · R rotate · right click cancel` : afford ? "Can't build here: too steep, too wet, or crowded" : `Not enough materials for a ${bp.name.toLowerCase()}`);
     if (pl.ok && input.pressed("Mouse0")) {
       for (const [id, n] of Object.entries(bp.cost) as [ItemId, number][]) this.inv!.remove(id, n);
       this.session!.net.send({ t: "build", kind: pl.kind, x: pl.pos.x, z: pl.pos.z, yaw: pl.yaw });
@@ -883,7 +909,7 @@ export class Game {
     vm.raised = !vm.raised;
     if (vm.raised && this.inv?.held === "map") {
       this.mapView?.autoChart(this.player!.pos);
-      this.mapView?.drawHeld(this.player!.pos, this.cam!.yaw);
+      this.mapView?.drawHeld(this.player!.pos);
       vm.mapTexture = this.mapView?.texture ?? null;
       this.quests?.flag("map");
     }
@@ -1133,6 +1159,7 @@ export class Game {
     for (const st of SETTLEMENTS) {
       if (this.builtSettlements.has(st.id) || Math.hypot(p.x - st.x, p.z - st.z) > 900) continue;
       this.builtSettlements.add(st.id);
+      this.mapBoards?.build(st.id);
       void this.structures.addMany(st.structures()).then((list) => list.forEach((b) => this.hookStructure(b)));
       st.stations.forEach((s, i) => this.dressing.stations.push({ ...s, y: this.world.heightAt(s.x, s.z), sid: `town_${st.id}_st${i}` }));
       if (st.id === "qn") this.lanterns?.build(this.world);
@@ -1207,10 +1234,6 @@ export class Game {
       this.pendingRide = null;
       if (this.myRide !== boat) this.enterRide(boat);
     } else if (!riding && this.myRide === boat && this.pendingRide?.id !== b.id) this.exitRideLocal(true); // the server dropped us
-    if (this.pendingRecall && b.owner === this.myId && !b.driver) {
-      this.pendingRecall = false;
-      this.hud?.toast("Your rowboat is back at its mooring by the An Vĩnh dock.");
-    }
   }
 
   private onNet(m: ServerMsg) {
@@ -1262,6 +1285,7 @@ export class Game {
         this.drops?.onEvent(m.k, m.a ?? [], m.s);
         this.games?.onEvent(m.from, m.k, m.a ?? []);
         this.strangers?.onEvent(m.from, m.k, m.a ?? []);
+        if (m.k === "door" && m.s) this.doors?.set(m.s, !!m.a?.[0]);
         break;
       case "engage":
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
@@ -1315,7 +1339,6 @@ export class Game {
       case "error":
         if (this.pendingBoard) this.pendingBoard = null;
         this.pendingRide = null;
-        this.pendingRecall = false;
         // a re-claim after reconnect failed (someone else took the boat): step out where we are
         if (this.myBoat && this.myBoat.driver !== this.myId) {
           const b = this.myBoat;
@@ -1530,6 +1553,27 @@ export class Game {
 
   private camProbe = new R.Ball(0.22);
   private static readonly ID_ROT = { x: 0, y: 0, z: 0, w: 1 };
+  private solidBall = new R.Ball(0.3);
+  private footprints: { n: number; list: { x: number; z: number; hw: number; hd: number; yaw: number }[] } = { n: -1, list: [] };
+  /** Built homes (town, villages, players'): their footprints, for keeping villagers and pirates outdoors. */
+  private houseFootprints() {
+    const built = this.structures?.built;
+    if (!built) return this.footprints.list;
+    if (this.footprints.n !== built.size) {
+      const list: { x: number; z: number; hw: number; hd: number; yaw: number }[] = [];
+      for (const b of built.values()) if (b.s.kind === "hut" || b.s.kind === "house") list.push({ x: b.s.x, z: b.s.z, hw: b.s.kind === "house" ? 3 : 2, hd: b.s.kind === "house" ? 4 : 3, yaw: b.s.yaw });
+      this.footprints = { n: built.size, list };
+    }
+    return this.footprints.list;
+  }
+  /**
+   * Is anything solid at chest height over the ground at (x, y, z)? Walls, closed doors, stalls, fences, castle
+   * walls, trunks… (not boats or people). Villagers and pirates walk round such things instead of through them.
+   */
+  private solidAt(x: number, y: number, z: number) {
+    const flags = R.QueryFilterFlags.EXCLUDE_DYNAMIC | R.QueryFilterFlags.EXCLUDE_KINEMATIC | R.QueryFilterFlags.EXCLUDE_SENSORS;
+    return !!this.physics.world.intersectionWithShape({ x, y: y + 1.15, z }, Game.ID_ROT, this.solidBall, flags, undefined, this.player?.collider);
+  }
   /** Sphere-cast from the camera target toward the camera; ignores the player and the boat they're in. */
   private cameraOcclusion(from: THREE.Vector3, dir: THREE.Vector3, maxDist: number): number | null {
     const p = this.player;
@@ -1539,14 +1583,6 @@ export class Game {
       undefined, undefined, p.collider, (this.myBoat ?? this.myRide)?.body,
     );
     return hit ? hit.time_of_impact : null;
-  }
-
-  /** Pause menu → "Recall my boat": the server moors it back at the dock (we step out first if we're in it). */
-  private recallBoat() {
-    if (this.myBoat && this.myBoat.owner === this.myId) this.exitBoat();
-    if (this.myRide && this.myRide.owner === this.myId) this.leaveRide();
-    this.pendingRecall = true;
-    this.session?.net.send({ t: "recall" });
   }
 
   private blockWith(title: string, body: string, actions: { label: string; primary?: boolean; run: () => void }[]) {
@@ -1584,12 +1620,16 @@ export class Game {
   leave() {
     this.notice?.dispose();
     this.notice = null;
+    this.deathScreen?.dispose();
+    this.deathScreen = null;
+    this.deathHud = null;
     this.hotbar = null;
     this.inv = null;
     this.zoomed = false;
     this.craft?.dispose();
     this.craft = null;
-    this.mapView = null; // lives inside the HUD element
+    this.mapView?.dispose(); // (saves your maps)
+    this.mapView = null;
     this.rain?.dispose();
     this.rain = null;
     this.lanterns?.dispose();
@@ -1735,7 +1775,7 @@ export class Game {
         }
         if ((this.mapTimer -= dt) <= 0) {
           this.mapTimer = 0.1;
-          this.mapView?.drawHeld(p.pos, this.cam!.yaw);
+          this.mapView?.drawHeld(p.pos);
           vm.mapTexture = this.mapView?.texture ?? null;
         }
       }
@@ -1782,6 +1822,7 @@ export class Game {
       this.npcs?.update(dt, p.pos, this.sky.night);
       this.town?.update(dt, p.pos, this.hud?.el ?? null, this.uiOpen());
       this.interiors?.update(dt, p.pos);
+      this.doors?.update(dt);
       this.quests?.update(p.pos);
       if (this.gathering) p.anim = this.gathering.anim;
       else if (this.fishing && !this.myBoat && !this.myRide) p.anim = "fish";
@@ -1872,14 +1913,14 @@ export class Game {
 
   /** Open boats near the camera, closest first, for the water's "no sea inside a hull" mask. */
   private hullsNear(cam: THREE.Vector3) {
-    const out: { x: number; z: number; yaw: number; rx: number; rz: number; top: number; pow?: number; d: number }[] = [];
+    const out: { pos: THREE.Vector3; quat: THREE.Quaternion; cz?: number; rx: number; rz: number; top: number; pow?: number; profile?: readonly (readonly [number, number])[]; d: number }[] = [];
     for (const b of this.boats.values()) {
       const m = b.spec.waterMask;
       if (!m || b.capsized) continue;
       const p = b.group.position;
       const d = Math.hypot(p.x - cam.x, p.z - cam.z);
-      const yaw = b.yaw, cz = m.cz ?? 0;
-      if (d < 120) out.push({ x: p.x + Math.sin(yaw) * cz, z: p.z + Math.cos(yaw) * cz, yaw, rx: m.rx, rz: m.rz, top: p.y + m.y + 0.45, pow: m.pow, d });
+      // (her whole pose, so the mask pitches and rolls with her; `top` is in her own frame)
+      if (d < 120) out.push({ pos: p, quat: b.group.quaternion, cz: m.cz, rx: m.rx, rz: m.rz, top: m.y + 0.45, pow: m.pow, profile: m.profile, d });
     }
     return out.sort((a, b) => a.d - b.d);
   }
@@ -1899,7 +1940,7 @@ export class Game {
       this.settingsPanel?.visible ||
       this.pause?.visible ||
       this.bag?.visible ||
-      [this.craft, this.board, this.market, this.shipwright, this.buildPanel, this.journalPanel].some((p) => p?.visible)
+      [this.craft, this.board, this.market, this.shipwright, this.buildPanel, this.journalPanel, this.mapView?.greatPanel].some((p) => p?.visible)
     );
   }
 
@@ -1919,7 +1960,7 @@ export class Game {
       if (esc) this.settingsPanel.close();
       return;
     }
-    for (const panel of [this.craft, this.board, this.market, this.shipwright, this.givePanel, this.buildPanel, this.journalPanel])
+    for (const panel of [this.craft, this.board, this.market, this.shipwright, this.givePanel, this.buildPanel, this.journalPanel, this.mapView?.greatPanel])
       if (panel?.visible) {
         busy();
         // Esc, or the key that opened it (E at a stall, J for the journal), closes it
@@ -2115,6 +2156,7 @@ export class Game {
       if (st?.kind === "ferry") this.takeFerry(st);
       return;
     }
+    if (kind === "cartography") return this.chartTravels(); // (no panel: you sit and chart)
     this.input.unlock();
     this.input.suspended = true;
     if (kind === "quests") {
@@ -2127,7 +2169,59 @@ export class Game {
       this.shipwright!.yard = YARDS[this.nearestStation()?.yard ?? 0];
       this.shipwright?.open(() => this.resume());
     }
+    else if (kind === "bigmap") this.useGreatMap();
     else this.craft?.open(kind, () => this.resume());
+  }
+
+  // ------------------------------------------------------------------ charting: your map and the villages' great map
+
+  private costText(c: Partial<Record<ItemId, number>>) {
+    return (Object.entries(c) as [ItemId, number][]).map(([id, n]) => `${ITEMS[id].icon} ${n}`).join(" ");
+  }
+  /** Take the cost if you have it all (true), else nothing. */
+  private pay(c: Partial<Record<ItemId, number>>) {
+    const all = Object.entries(c) as [ItemId, number][];
+    if (!this.inv || all.some(([id, n]) => this.inv!.count(id) < n)) return false;
+    for (const [id, n] of all) this.inv.remove(id, n);
+    return true;
+  }
+  private chartPrompt() {
+    if (!this.inv?.count("map")) return "Cartography table · you need a map to chart onto (make one at a crafting table)";
+    if (!this.mapView?.unchartedCells) return "Cartography table · nothing new to chart";
+    return `E — chart your travels onto your map (${this.costText(CHART_COST)})`;
+  }
+  private greatPrompt() {
+    const n = this.mapView?.ungreatCells ?? 0;
+    return n ? `E — put your map on the great map (${this.costText(GREAT_COST)})` : "E — study the great map";
+  }
+
+  /** At a cartography table: ink everything you've seen since last time onto the map you carry. */
+  private chartTravels() {
+    const mv = this.mapView;
+    if (!mv || !this.inv) return;
+    if (!this.inv.count("map")) return this.hud?.toast(`You need a map to chart onto. Make one at a crafting table (${this.costText(RECIPES.find((r) => r.id === "map")!.inputs)}).`);
+    const n = mv.unchartedCells;
+    if (!n) return this.hud?.toast("Nothing new to chart: everything you've seen is already on your map. Go and explore!");
+    if (!this.pay(CHART_COST)) return this.hud?.toast(`Charting takes ${this.costText(CHART_COST)} (paper, and berries for ink).`);
+    mv.chartTravels();
+    this.audio.rustle();
+    this.quests?.flag("charted");
+    this.hud?.toast(`✎ You chart your travels: ${MapView.km2(n).toFixed(2)} km² of new ground on your map.`);
+  }
+
+  /** At a village's great map: add your map to it (it's the same great map in every village), then read it. */
+  private useGreatMap() {
+    const mv = this.mapView;
+    if (!mv) return;
+    const n = mv.ungreatCells;
+    if (n) {
+      if (this.pay(GREAT_COST)) {
+        mv.updateGreat();
+        this.audio.rustle();
+        this.hud?.toast(`🗺 You copy your map onto the great map: ${MapView.km2(n).toFixed(2)} km² more of the world. Every village's great map shows it.`);
+      } else this.hud?.toast(`Your map has ${MapView.km2(n).toFixed(2)} km² the great map lacks. Copying it on takes ${this.costText(GREAT_COST)}.`);
+    }
+    mv.greatPanel.open(() => this.resume());
   }
 
   private startGather(res: Resource) {
@@ -2316,6 +2410,7 @@ export class Game {
     const swimming = p.mode === "swim";
     this.corpse = p.mode === "walk" || swimming ? p.pos.clone() : null;
     if (this.hud && this.deathHud !== this.hud) {
+      this.deathScreen?.dispose();
       this.deathScreen = new DeathScreen(this.hud.el);
       this.deathHud = this.hud;
     }
@@ -2694,6 +2789,8 @@ export class Game {
     const st = this.nearestStation();
     if (st) return this.openStation(st.kind);
     const npc = this.npcs?.nearest(this.player!.pos);
+    const door = this.nearestDoor();
+    if (door && !this.npcBeforeDoor(npc, door)) return this.toggleDoor(door);
     if (npc) return this.hud?.toast(this.npcs!.greet(npc, this.player!.pos));
     const home = this.nearestOwnHome();
     if (home) return this.goToBed(home);
@@ -2717,14 +2814,39 @@ export class Game {
     }
   }
 
-  /** What left click does with the map, compass or binoculars in hand. */
+  /** The house door in reach in front of you (on foot), if any. */
+  private nearestDoor() {
+    if (!this.player || this.myBoat || this.myRide || this.deck) return null;
+    const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
+    return this.doors?.nearest(this.player.pos, dir) ?? null;
+  }
+
+  /** Is a villager you could talk to nearer than the door (so E talks to them instead)? */
+  private npcBeforeDoor(npc: { pos: THREE.Vector3 } | null | undefined, door: NonNullable<ReturnType<Game["nearestDoor"]>>) {
+    if (!npc) return false;
+    const p = this.player!.pos;
+    return Math.hypot(npc.pos.x - p.x, npc.pos.z - p.z) < this.doors!.distTo(door, p);
+  }
+
+  /** Open or shut a house door (and tell everyone else). It won't shut on anyone standing in its way. */
+  private toggleDoor(d: NonNullable<ReturnType<Game["nearestDoor"]>>) {
+    // (either way it swings through the doorway's inner side: never onto someone standing there)
+    if (this.doors!.inSwing(d, this.player!.pos)) return this.hud?.toast("Step out of the doorway first.");
+    if (this.npcs?.positions().some((p) => this.doors!.inSwing(d, p))) return this.hud?.toast("Someone's in the doorway.");
+    d.open = !d.open;
+    this.audio.chop();
+    this.session?.net.send({ t: "ev", k: "door", s: d.key, a: [d.open ? 1 : 0] });
+  }
+
+  /** A hint while the map, compass or binoculars are in hand (only what isn't plain left click). */
   private raisePrompt(held: ItemId) {
     const up = this.vm?.raised;
-    return held === "map" ? (up ? "Left click — put the map away · right click — other chart" : "Left click — read the map") : held === "compass" ? (up ? "Left click — put the compass away" : "Left click — look at the compass") : up ? "Left click — lower the binoculars" : "Left click — look through the binoculars";
+    // (left click itself isn't spelled out: it always uses what you hold)
+    return held === "map" && up ? "Right click — other chart" : null;
   }
 
   private updatePrompt() {
-    this.hud!.promptExtra = this.fishing || this.placing || this.inv?.held ? null : (this.antics?.handHint() ?? null);
+    this.hud!.promptExtra = null; // (no "left click — …" hints: left click always uses what you hold, or your hands)
     if (this.fishing || this.placing) return; // fishing / building own the prompt
     const ap = this.drops?.prompt() ?? this.antics?.prompt() ?? this.finds?.prompt() ?? this.castles?.prompt() ?? this.strangers?.prompt();
     if (ap) return this.hud!.setPrompt(ap);
@@ -2742,6 +2864,8 @@ export class Game {
       const n = this.trapCatch(trap).n;
       return this.hud!.setPrompt(n ? `E — empty your fish trap (${n} waiting)` : "Your fish trap is empty · check back later");
     }
+    const door = this.nearestDoor();
+    if (door && !this.npcBeforeDoor(this.npcs?.nearest(this.player!.pos) ?? null, door)) return this.hud!.setPrompt(door.open ? "E — close door" : "E — open door");
     if (this.inv?.held !== "hammer" && !this.myBoat && !this.myRide) {
       const home = this.nearestOwnHome();
       if (home) return this.hud!.setPrompt(this.nightNow() ? "E — go to bed (sleep through the night)" : "E — make this your home (wake up here)");
@@ -2753,7 +2877,7 @@ export class Game {
     if (this.myBoat || this.myRide) {
       const h = this.inv?.held as ItemId | null;
       this.hud!.setPrompt(
-        h === "fishing_rod" || h === "bamboo_rod" ? "Left click — cast" : h && RAISABLE.has(h) ? this.raisePrompt(h) : this.myBoat && !this.vm?.raised ? "Space — step out" : null,
+        h && RAISABLE.has(h) && this.vm?.raised ? this.raisePrompt(h) : this.myBoat && !this.vm?.raised ? "Space — step out" : null,
       );
       return;
     }
@@ -2762,7 +2886,7 @@ export class Game {
     if (npc) return this.hud!.setPrompt(`E — talk to ${npc.name}`);
     if (st)
       return this.hud!.setPrompt(
-        st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? "E — trade at the market" : st.kind === "shipwright" ? `E — talk to ${YARDS[st.yard ?? 0].wright} (ships: build, repair, lay up, insure)` : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
+        st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? "E — trade at the market" : st.kind === "shipwright" ? `E — talk to ${YARDS[st.yard ?? 0].wright} (ships: build, repair, lay up, insure)` : st.kind === "cartography" ? this.chartPrompt() : st.kind === "bigmap" ? this.greatPrompt() : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
       );
     const n = this.nearestBoat();
     const held = this.inv?.held as ItemId | null;
@@ -2771,9 +2895,9 @@ export class Game {
       const g = res ? GATHER[res.kind] : null;
       if (res && g)
         this.hud!.setPrompt(
-          Date.now() < (this.regrow.get(res.id) ?? 0) ? "Picked clean · grows back soon" : g.needs && held !== g.needs ? `Hold ${/^[aeiou]/i.test(ITEMS[g.needs].name) ? "an" : "a"} ${ITEMS[g.needs].name.toLowerCase()} to ${g.verb}` : g.needs ? `Left click — ${g.verb}` : `E — ${g.verb}`,
+          Date.now() < (this.regrow.get(res.id) ?? 0) ? "🌱 Growing back · come back later" : g.needs && held !== g.needs ? `Hold ${/^[aeiou]/i.test(ITEMS[g.needs].name) ? "an" : "a"} ${ITEMS[g.needs].name.toLowerCase()} to ${g.verb}` : g.needs ? null : `E — ${g.verb}`,
         );
-      else this.hud!.setPrompt(held === "fishing_rod" || held === "bamboo_rod" ? "Left click — cast toward deep water" : held && RAISABLE.has(held) ? this.raisePrompt(held) : null);
+      else this.hud!.setPrompt(held && RAISABLE.has(held) ? this.raisePrompt(held) : null);
     }
     else if (n.ride) this.hud!.setPrompt(`E — ride along with ${this.remotes?.nameOf(n.boat.driver!) ?? "them"}`);
     else this.hud!.setPrompt(`E — board ${n.boat.owner === this.myId ? "your" : "a"} ${n.boat.spec.label}`);

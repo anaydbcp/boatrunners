@@ -366,7 +366,7 @@ export class Finds {
     if (t && p.mode === "walk") return "E — dig here (the X on your map!)";
     if (p.mode === "swim") {
       const i = this.wreckNear(p.pos);
-      if (i >= 0) return this.looted[i] === this.dayKey() ? `The wreck of ${WRECKS[i].name}: picked clean today` : `E — dive down to the wreck of ${WRECKS[i].name}`;
+      if (i >= 0) return this.looted[i] === this.dayKey() ? `The wreck of ${WRECKS[i].name}: already looted today` : `E — dive down to the wreck of ${WRECKS[i].name}`;
     }
     return null;
   }

@@ -31,7 +31,8 @@ const NEAR = 24, FAR = 40, MAX_BUILT = 6;
 /**
  * Furniture for a room of `w` x `d` tiles with the door at houseDoorX(w) on the +z wall. Two layouts: the one-room
  * cottage (bed, chest, cabinet, a stool by the fire) and the big house's hall (dining table with chairs, bookcase,
- * dresser, a cooking pot by the hearth and a bed by the front window). The lane in from the door is kept clear.
+ * dresser, a cooking pot by the hearth and a bed by the front window). The lane in from the door, and the arc the
+ * door swings through (Doors.ts: about 1.2 m into the room from its hinge 0.55 m left of the doorway), are kept clear.
  */
 function layout(h: Home): Prop[] {
   const rnd = mulberry32(h.seed * 9973 + 7);
@@ -73,7 +74,8 @@ function layout(h: Home): Prop[] {
     ["props/Cabinet", iw - 0.9, 0, -id + 0.2, 0, [0.68, 0.5, 0.18]],
     ["props/CandleStick", iw - 0.6, 1.0, -id + 0.2, 0],
     ["props/Vase_2", iw - 1.25, 1.0, -id + 0.2, 0],
-    [bed, -iw + 1.22, 0, id - 1.0, Math.PI / 2, [0.94, 0.4, 1.2]],
+    // (the bed runs along the left wall, its head to the front: clear of the door's swing, x > -0.75 by the door)
+    [bed, -iw + 0.95, 0, id - 1.22, Math.PI, [0.94, 0.4, 1.2]],
     ["props/Chest_Wood", iw - 0.4, 0, -0.9, -Math.PI / 2, [0.64, 0.35, 0.38]],
     ["props/Cauldron", iw - 0.6, 0, id - 0.65, rnd() * 6, [0.5, 0.4, 0.47]],
     ["props/Shelf_Small_Bottles", iw + 0.05, 1.35, 1.2, -Math.PI / 2],

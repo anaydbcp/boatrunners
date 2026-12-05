@@ -220,6 +220,9 @@ export class Perils {
   // ui
   private warnEl: HTMLElement;
   private warnText = "";
+  /** which warning is up ("" none), when it was put up, and whether it stays until it no longer applies */
+  private warnKind = "";
+  private warnAt = 0;
 
   constructor(private h: PerilsHost) {
     h.scene.add(this.tyGroup);
@@ -853,24 +856,37 @@ export class Perils {
     this.h.hud()?.toast(`${msg} ${got.join(" ")}`);
   }
 
+  /**
+   * The banner under the compass. Real danger (in the eye, caught in a whirlpool) stays up while it lasts; news
+   * (typhoon winds, a typhoon on the horizon, a whirlpool ahead) shows for a few seconds when it first applies.
+   */
   private updateWarn(me: THREE.Vector3 | null, ms: number) {
-    let msg = "";
+    let msg = "", kind = "", sticky = false;
     const ty = this.ty;
     if (me && ty && ty.power > 0.2) {
       const d = Math.hypot(me.x - ty.x, me.z - ty.z);
-      if (this.tyNear) msg = d < TY_R * 0.9 ? "🌀 In the typhoon! The wind is wheeling you round the eye: steer hard out of it." : "🌀 Typhoon winds! Heavy seas and lightning.";
-      else if (d < TY_R * 2.2 + 1400 && this.aboard()) msg = `🌀 Typhoon ${((d - TY_R) / 1000).toFixed(1)} km to the ${dirName(ty.x - me.x, ty.z - me.z)}, moving ${dirName(ty.vx, ty.vz)}`;
+      if (this.tyNear && d < TY_R * 0.9) [msg, kind, sticky] = ["🌀 In the typhoon! The wind is wheeling you round the eye: steer hard out of it.", "eye", true];
+      else if (this.tyNear) [msg, kind] = ["🌀 Typhoon winds! Heavy seas and lightning.", "winds"];
+      else if (d < TY_R * 2.2 + 1400 && this.aboard()) [msg, kind] = [`🌀 Typhoon ${((d - TY_R) / 1000).toFixed(1)} km to the ${dirName(ty.x - me.x, ty.z - me.z)}, moving ${dirName(ty.vx, ty.vz)}`, "far"];
     }
     if (!msg && me && this.aboard()) {
       const i = WHIRLPOOLS.findIndex((w, i) => whirlPower(i, ms) > 0.2 && Math.hypot(me.x - w.x, me.z - w.z) < WP_R * 3);
       if (i >= 0) {
         const w = WHIRLPOOLS[i];
-        msg = Math.hypot(me.x - w.x, me.z - w.z) < WP_R ? `🌀 Caught in the ${w.name} whirlpool! Crowd on sail (Shift) and steer straight out!` : `🌊 The ${w.name} whirlpool is spinning just ahead. Keep clear!`;
+        if (Math.hypot(me.x - w.x, me.z - w.z) < WP_R) [msg, kind, sticky] = [`🌀 Caught in the ${w.name} whirlpool! Crowd on sail (Shift) and steer straight out!`, `wc${i}`, true];
+        else [msg, kind] = [`🌊 The ${w.name} whirlpool is spinning just ahead. Keep clear!`, `wn${i}`];
       }
     }
+    const now = performance.now();
+    if (kind !== this.warnKind) {
+      this.warnKind = kind;
+      this.warnAt = now;
+    }
+    // news fades after 6 s and comes back only once something changes
+    if (msg && !sticky && now - this.warnAt > 6000) msg = "";
     if (msg !== this.warnText) {
+      if (msg) this.warnEl.textContent = msg; // (keep the old text while it fades out)
       this.warnText = msg;
-      this.warnEl.textContent = msg;
       this.warnEl.classList.toggle("show", !!msg);
     }
   }

@@ -16,7 +16,9 @@ import type { PlayerController } from "../player/PlayerController";
 import type { Hud } from "../ui/Hud";
 import { waveHeight, waveTime } from "../world/waves";
 import type { GameAudio } from "./Audio";
+import type { HarvestFx } from "./HarvestFx";
 import type { Inventory } from "./Inventory";
+import type { Naval } from "./Naval";
 
 export interface GamesHost {
   scene: THREE.Scene;
@@ -33,6 +35,10 @@ export interface GamesHost {
   send(m: ClientMsg): void;
   nameOf(id: string): string;
   chat(text: string): void;
+  naval(): Naval | null;
+  fx(): HarvestFx | null;
+  /** A small question with buttons (frees the mouse; the chosen button hands it back). False if a menu is in the way. */
+  ask(title: string, body: string, actions: { label: string; primary?: boolean; run: () => void }[]): boolean;
 }
 
 /** The race marks, anticlockwise round Lý Sơn from the start off An Vĩnh (last = the finish, back at the start). */
@@ -50,6 +56,8 @@ export const RACE = [
   [-12, 149],
 ] as const;
 const MARK_R = 18;
+/** Metres off the line between two marks before the race is called off. */
+const OFF_COURSE = 260;
 
 const CONTEST_EVERY = 45 * 60_000;
 const CONTEST_LEN = 6 * 60_000;
@@ -64,9 +72,19 @@ export class Minigames {
   private pill: HTMLElement;
   private buoys: THREE.Object3D[] = [];
   private beam: THREE.Mesh;
+  /** The light over a mark you just rounded, flaring out and fading. */
+  private flash: THREE.Mesh;
+  private flashT = -1;
+  /** 0→1 as the shaft over the next mark rises out of the sea. */
+  private beamIn = 1;
+  /** Seconds since each buoy was last rounded (its pop) or became the mark to make for (its hop); -1 = at rest. */
+  private popT: number[] = [];
+  private hopT: number[] = [];
   // race
-  private race: { next: number; start: number } | null = null;
-  private raceCd = 0;
+  private race: { next: number; start: number; last: number } | null = null;
+  /** The race question is up, or was answered: don't ask again until you've sailed away from the start and back. */
+  private asking = false;
+  private held = false;
   private best: number;
   // fishing contest
   private contestSlot = -1;
@@ -87,15 +105,21 @@ export class Minigames {
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
-      uniforms: { uTime: { value: 0 } },
+      uniforms: { uTime: { value: 0 }, uA: { value: 1 }, uWhite: { value: 0 } },
       vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-      fragmentShader: `varying vec2 vUv; uniform float uTime;
-        void main(){ float a = (1.0 - vUv.y) * (0.55 + 0.25 * sin(uTime * 3.0 + vUv.y * 8.0)); gl_FragColor = vec4(1.0, 0.78, 0.25, a); }`,
+      fragmentShader: `varying vec2 vUv; uniform float uTime; uniform float uA; uniform float uWhite;
+        void main(){ float a = (1.0 - vUv.y) * (0.55 + 0.25 * sin(uTime * 3.0 + vUv.y * 8.0)); gl_FragColor = vec4(mix(vec3(1.0, 0.78, 0.25), vec3(1.0, 0.97, 0.85), uWhite), a * uA); }`,
     });
-    this.beam = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.2, 60, 16, 1, true), mat);
+    // (the cylinder's base sits at the group origin, so scaling y grows it up out of the sea)
+    const geo = new THREE.CylinderGeometry(2.2, 2.2, 60, 16, 1, true).translate(0, 30, 0);
+    this.beam = new THREE.Mesh(geo, mat);
     this.beam.visible = false;
     this.beam.renderOrder = 22;
     h.scene.add(this.beam);
+    this.flash = new THREE.Mesh(geo, mat.clone());
+    this.flash.visible = false;
+    this.flash.renderOrder = 23;
+    h.scene.add(this.flash);
     void this.placeBuoys();
   }
 
@@ -135,12 +159,37 @@ export class Minigames {
   update(dt: number) {
     const ms = this.h.now();
     const t = waveTime(ms);
-    for (const b of this.buoys) {
-      if (!b) continue;
+    this.buoys.forEach((b, i) => {
+      if (!b) return;
       b.position.y = waveHeight(b.position.x, b.position.z, t) - 1.1;
       b.rotation.z = Math.sin(ms / 700 + b.position.x) * 0.08;
-    }
+      // rounded: it bounces up out of the water, swells and settles; the next mark hops to say "this way"
+      let lift = 0, sc = 1;
+      const p = this.popT[i] ?? -1;
+      if (p >= 0) {
+        const k = p / 1.1;
+        if (k >= 1) this.popT[i] = -1;
+        else {
+          this.popT[i] = p + dt;
+          lift += Math.sin(Math.PI * Math.min(1, k * 1.6)) * 1.6 * (1 - k);
+          sc += Math.sin(Math.PI * Math.min(1, k * 2.2)) * 0.45 * (1 - k) - Math.sin(Math.PI * Math.min(1, Math.max(0, k * 2.2 - 1))) * 0.12;
+        }
+      }
+      const hp = this.hopT[i] ?? -1;
+      if (hp >= 0) {
+        const k = hp / 0.9;
+        if (k >= 1) this.hopT[i] = -1;
+        else {
+          this.hopT[i] = hp + dt;
+          lift += Math.abs(Math.sin(Math.PI * 2 * k)) * 0.8 * (1 - k);
+          sc += Math.sin(Math.PI * k) * 0.18;
+        }
+      }
+      b.position.y += lift;
+      b.scale.setScalar(sc);
+    });
     (this.beam.material as THREE.ShaderMaterial).uniforms.uTime.value = ms / 1000;
+    this.animBeams(dt, ms);
     const lines: string[] = [];
     this.updateRace(dt, ms, lines);
     this.updateContest(ms, lines);
@@ -148,45 +197,141 @@ export class Minigames {
     this.pill.classList.toggle("show", lines.length > 0);
   }
 
-  private updateRace(dt: number, ms: number, lines: string[]) {
-    this.raceCd -= dt;
+  /** The shaft over the next mark rising in; the one over the mark just rounded flaring out. */
+  private animBeams(dt: number, ms: number) {
+    if (this.beamIn < 1) this.beamIn = Math.min(1, this.beamIn + dt / 0.7);
+    const k = this.beamIn;
+    const ease = 1 - Math.pow(1 - k, 3);
+    this.beam.scale.set(1 - 0.4 * (1 - ease), Math.max(0.001, ease), 1 - 0.4 * (1 - ease));
+    const bu = (this.beam.material as THREE.ShaderMaterial).uniforms;
+    bu.uA.value = 0.35 + 0.65 * ease;
+    bu.uWhite.value = (1 - k) * 0.8;
+    if (this.flashT < 0) return;
+    this.flashT += dt;
+    const f = this.flashT / 0.9;
+    if (f >= 1) {
+      this.flashT = -1;
+      this.flash.visible = false;
+      return;
+    }
+    const fu = (this.flash.material as THREE.ShaderMaterial).uniforms;
+    fu.uTime.value = ms / 1000;
+    fu.uA.value = (1 - f) * (1 - f) * 1.6;
+    fu.uWhite.value = 1 - f * 0.6;
+    const w = 1 + f * 2.6;
+    this.flash.scale.set(w, 1 + f * 0.35, w);
+  }
+
+  /** Is a race on (for the pause menu's "Quit the race")? */
+  get racing() {
+    return !!this.race;
+  }
+
+  /** Stop the race where it stands: the light, the timer and the markers all go back to rest. */
+  quitRace(why = "🏁 You quit the race.") {
+    if (!this.race) return;
+    this.race = null;
+    this.held = true;
+    this.beam.visible = false;
+    this.beamIn = 1;
+    this.h.hud()?.toast(why);
+  }
+
+  private startRace() {
+    this.asking = false;
+    this.held = true;
+    const me = this.afloat()?.group.position;
+    if (!me || this.race || Math.hypot(me.x - RACE[0][0], me.z - RACE[0][1]) > MARK_R * 3) return;
+    const ms = this.h.now();
+    this.race = { next: 1, start: ms, last: ms };
+    this.markFx(0, 0);
+    this.h.hud()?.toast("🏁 The race is on! Round Lý Sơn through every buoy (follow the light). Go go go!");
+    this.h.send({ t: "ev", k: "race_go" });
+  }
+
+  /** Rounded mark `i` (the `n`th of the course): it pops with spray and sparkle, a chime, and the light moves on. */
+  private markFx(i: number, n: number) {
+    const b = this.buoys[i];
+    const [x, z] = RACE[i];
+    const y = b ? b.position.y + 1.1 : 0;
+    if (b) this.popT[i] = 0;
+    const at = new THREE.Vector3(x, y + 0.4, z);
+    const nv = this.h.naval();
+    nv?.splash(at);
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2;
+      nv?.puff(at.clone().add(new THREE.Vector3(Math.cos(a) * 1.4, 1 + Math.random() * 1.5, Math.sin(a) * 1.4)), 0xffd86b, 0.5 + Math.random() * 0.35, 0.9 + Math.random() * 0.4, 3 + Math.random() * 2, 0.6);
+    }
+    this.h.fx()?.burst(at.clone().setY(at.y + 1.6), 0xffc93c, 22, 6);
+    this.h.fx()?.burst(at.clone().setY(at.y + 1.6), 0xfff4d6, 10, 5);
+    this.h.audio.chime(n);
+    // the old light flares out where you passed; the new one rises over the next mark
+    if (this.beam.visible || n === 0) {
+      this.flash.position.set(x, y - 1, z);
+      this.flash.scale.setScalar(1);
+      this.flash.visible = true;
+      this.flashT = 0;
+    }
+    const r = this.race;
+    if (r && r.next < RACE.length) {
+      const j = r.next % (RACE.length - 1);
+      this.hopT[j] = 0;
+      this.beamIn = 0;
+    }
+  }
+
+  private updateRace(_dt: number, ms: number, lines: string[]) {
     const boat = this.afloat();
     const me = boat?.group.position;
     const r = this.race;
     if (!r) {
       this.beam.visible = false;
-      if (me && this.raceCd <= 0 && Math.hypot(me.x - RACE[0][0], me.z - RACE[0][1]) < MARK_R) {
-        this.race = { next: 1, start: ms };
-        this.h.audio.ping();
-        this.h.hud()?.toast("🏁 The race is on! Round Lý Sơn through every buoy (follow the light). Go go go!");
-        this.h.send({ t: "ev", k: "race_go" });
-      } else if (me && Math.hypot(me.x - RACE[0][0], me.z - RACE[0][1]) < 120) lines.push(`🏁 Lý Sơn boat race: sail through the flagged buoy to start${this.best ? ` · your best ${fmt(this.best)}` : ""}`);
+      const d0 = me ? Math.hypot(me.x - RACE[0][0], me.z - RACE[0][1]) : Infinity;
+      // sailed well clear of the start: you'll be asked again next time you come through
+      if (d0 > MARK_R * 2.5 && !this.asking) this.held = false;
+      if (me && d0 < MARK_R && !this.held && !this.asking) {
+        const ok = this.h.ask(
+          "🏁 Lý Sơn boat race",
+          `Start the Lý Sơn boat race? Round the island through every buoy in order (follow the light) and finish back here.${this.best ? ` Your best: ${fmt(this.best)}.` : ""} You can quit any time from the pause menu.`,
+          [
+            { label: "Start", primary: true, run: () => this.startRace() },
+            { label: "Not now", run: () => ((this.asking = false), (this.held = true)) },
+          ],
+        );
+        if (ok) this.asking = true;
+      } else if (me && d0 < 120) lines.push(`🏁 Lý Sơn boat race: sail to the flagged buoy to start${this.best ? ` · your best ${fmt(this.best)}` : ""}`);
       return;
     }
-    if (!me) {
-      this.race = null;
-      this.h.hud()?.toast("🏁 You left your boat: race abandoned.");
-      return;
-    }
+    if (!me) return this.quitRace("🏁 You left your boat: race abandoned.");
     const [nx, nz] = RACE[r.next];
     this.beam.visible = true;
-    this.beam.position.set(nx, 30, nz);
+    this.beam.position.set(nx, -2, nz);
     const d = Math.hypot(me.x - nx, me.z - nz);
+    // how far off the line from the last mark to the next: wander too far and the judges give up on you
+    const [px, pz] = RACE[r.next - 1];
+    const sx = nx - px, sz = nz - pz;
+    const u = Math.max(0, Math.min(1, ((me.x - px) * sx + (me.z - pz) * sz) / (sx * sx + sz * sz)));
+    const off = Math.hypot(me.x - (px + sx * u), me.z - (pz + sz * u));
+    if (off > OFF_COURSE) return this.quitRace("🏁 You strayed too far off the course: race abandoned.");
     lines.push(`🏁 ${fmt(ms - r.start)} · mark ${r.next}/${RACE.length - 1} · ${Math.round(d)} m`);
+    if (off > OFF_COURSE * 0.6) lines.push(`⚠️ Off course! Turn back toward the light (${Math.round(OFF_COURSE - off)} m before the race is called off)`);
     if (d < MARK_R) {
+      const i = r.next % (RACE.length - 1);
+      const split = ms - r.last;
+      r.last = ms;
       r.next++;
-      this.h.audio.ping();
+      this.markFx(i, r.next - 1);
       if (r.next >= RACE.length) return this.finishRace(ms - r.start);
+      this.h.hud()?.pickup(`🏁 Mark ${r.next - 1}/${RACE.length - 1} · ${fmt(ms - r.start)} <small>(+${fmt(split)})</small>`);
     }
-    if (ms - r.start > 15 * 60_000) {
-      this.race = null;
-      this.h.hud()?.toast("🏁 Too slow: the race is called off.");
-    }
+    if (ms - r.start > 15 * 60_000) this.quitRace("🏁 Too slow: the race is called off.");
   }
 
   private finishRace(time: number) {
     this.race = null;
-    this.raceCd = 20;
+    this.held = true;
+    this.beam.visible = false;
+    this.beamIn = 1;
     if (time < 60_000) {
       // nobody sails 2 km in under a minute
       this.h.hud()?.toast("🏁 Hm… the judges didn't see you round every buoy. No time given.");

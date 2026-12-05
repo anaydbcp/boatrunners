@@ -12,6 +12,8 @@ export interface WaterColors {
  * Colour comes from water depth (terrain height textures supplied by ChunkManager).
  */
 const HULLS = 6;
+const ONE = new THREE.Vector3(1, 1, 1);
+const HULL_SHIFT = new THREE.Matrix4();
 
 export class Water {
   readonly group = new THREE.Group();
@@ -28,9 +30,13 @@ export class Water {
     uDeep: { value: new THREE.Color() },
     uFoam: { value: new THREE.Color("#f4fbff") },
     uNight: { value: 0 },
-    // hull footprints of nearby open boats (x, z, cos yaw, sin yaw) + (rx, rz, rim height, power): no sea inside a hull
-    uHull: { value: Array.from({ length: HULLS }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    // nearby open boats: world -> hull frame (the boat's full pose, so pitch and roll are followed), its footprint
+    // (rx, rz, rim height in the hull frame, superellipse power), and optionally a half-width profile along the keel
+    // (four [z, half-width] knots, bow to stern) for hulls an ellipse fits badly: no sea inside a hull
+    uHullM: { value: Array.from({ length: HULLS }, () => new THREE.Matrix4()) },
     uHullR: { value: Array.from({ length: HULLS }, () => new THREE.Vector4(0, 0, -1e4, 0)) },
+    uHullP0: { value: Array.from({ length: HULLS }, () => new THREE.Vector4()) },
+    uHullP1: { value: Array.from({ length: HULLS }, () => new THREE.Vector4()) },
   };
   private near: THREE.Mesh;
   private far: THREE.Mesh;
@@ -89,14 +95,26 @@ varying vec3 vWaterWorld;
 uniform sampler2D uDepthTex; uniform vec4 uDepthWin;
 uniform sampler2D uOceanTex; uniform vec4 uOceanWin;
 uniform vec3 uShallow; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uTime; uniform float uNight;
-uniform vec4 uHull[${HULLS}]; uniform vec4 uHullR[${HULLS}];
+uniform mat4 uHullM[${HULLS}]; uniform vec4 uHullR[${HULLS}]; uniform vec4 uHullP0[${HULLS}]; uniform vec4 uHullP1[${HULLS}];
+// half-width of a hull at keel position z from its four knots (z ascending); < 0 past either end
+float hullHalfW(float z, vec4 a, vec4 b) {
+  if (z < a.x || z > b.z) return -1.0;
+  if (z < a.z) return mix(a.y, a.w, (z - a.x) / max(a.z - a.x, 1e-3));
+  if (z < b.x) return mix(a.w, b.y, (z - a.z) / max(b.x - a.z, 1e-3));
+  return mix(b.y, b.w, (z - b.x) / max(b.z - b.x, 1e-3));
+}
 bool inHull(vec3 w) {
   for (int i = 0; i < ${HULLS}; i++) {
-    vec4 h = uHull[i]; vec4 r = uHullR[i];
-    if (r.x <= 0.0 || w.y > r.z) continue;
-    vec2 d = w.xz - h.xy;
-    vec2 l = vec2(d.x * h.z - d.y * h.w, d.x * h.w + d.y * h.z); // into the boat's frame
-    vec2 q = abs(l / r.xy);
+    vec4 r = uHullR[i];
+    if (r.x <= 0.0) continue;
+    vec3 l = (uHullM[i] * vec4(w, 1.0)).xyz; // into the boat's own frame (heaving, pitching, rolling with her)
+    if (l.y > r.z) continue;
+    vec4 a = uHullP0[i];
+    if (a.y > 0.0) {
+      if (abs(l.x) < hullHalfW(l.z, a, uHullP1[i])) return true;
+      continue;
+    }
+    vec2 q = abs(l.xz / r.xy);
     if (pow(q.x, r.w) + pow(q.y, r.w) < 1.0) return true; // a superellipse: squarer fills a hull's bow and stern
   }
   return false;
@@ -155,10 +173,12 @@ diffuseColor.a = mix(0.45, 0.94, smoothstep(0.0, 5.0, depth));`,
   }
 
   /**
-   * Open hulls near the camera (closest first): the sea isn't drawn inside them, however high the waves. `top` is the
-   * world height of the gunwale + a margin: water above that (a swamped or sunk boat) still shows.
+   * Open hulls near the camera (closest first): the sea isn't drawn inside them, however high the waves or however
+   * she pitches and rolls. `pos`/`quat` are the boat's pose; `cz` shifts the footprint along her keel; `top` is the
+   * height in her own frame of the gunwale + a margin: water above that (a swamped or sunk boat) still shows.
+   * `profile`: four [z, half-width] knots, bow to stern (z ascending), tracing the hull at its waterline.
    */
-  setHulls(list: { x: number; z: number; yaw: number; rx: number; rz: number; top: number; pow?: number }[]) {
+  setHulls(list: { pos: THREE.Vector3; quat: THREE.Quaternion; cz?: number; rx: number; rz: number; top: number; pow?: number; profile?: readonly (readonly [number, number])[] }[]) {
     const u = this.uniforms;
     for (let i = 0; i < HULLS; i++) {
       const h = list[i];
@@ -166,9 +186,16 @@ diffuseColor.a = mix(0.45, 0.94, smoothstep(0.0, 5.0, depth));`,
         u.uHullR.value[i].set(0, 0, -1e4, 0);
         continue;
       }
-      // world -> boat local: rotate by -yaw (three's yaw turns -z toward -x)
-      u.uHull.value[i].set(h.x, h.z, Math.cos(h.yaw), Math.sin(h.yaw));
+      // world -> hull frame: the inverse of her pose, then slide back along the keel to the footprint's centre
+      const m = u.uHullM.value[i];
+      m.compose(h.pos, h.quat, ONE).invert();
+      if (h.cz) m.premultiply(HULL_SHIFT.makeTranslation(0, 0, -h.cz));
       u.uHullR.value[i].set(h.rx, h.rz, h.top, h.pow ?? 2.4);
+      const k = h.profile;
+      if (k && k.length >= 4) {
+        u.uHullP0.value[i].set(k[0][0], Math.max(0.01, k[0][1]), k[1][0], k[1][1]);
+        u.uHullP1.value[i].set(k[2][0], k[2][1], k[3][0], k[3][1]);
+      } else u.uHullP0.value[i].set(0, 0, 0, 0);
     }
   }
 

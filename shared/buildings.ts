@@ -26,7 +26,7 @@ export const BLUEPRINTS = {
   garden: { name: "Garden plot", icon: "🌱", desc: "A fenced bed of berry bushes. Harvest it with E.", cost: { wood: 2, fiber: 2, berries: 2 }, r: 1.8 },
   workbench: { name: "Workbench", icon: "🛠", desc: "A crafting table you can use anywhere.", cost: { wood: 6, iron_ingot: 1 }, r: 1.4, station: "crafting" },
   anvil: { name: "Anvil", icon: "⚒", desc: "A smithing station.", cost: { stone: 6, iron_ingot: 4 }, r: 1.3, station: "smithing" },
-  maptable: { name: "Map table", icon: "✎", desc: "A cartography station.", cost: { wood: 6, paper: 2 }, r: 1.6, station: "cartography" },
+  maptable: { name: "Map table", icon: "✎", desc: "A cartography station: sit down to chart your travels onto your map.", cost: { wood: 6, paper: 2 }, r: 1.6, station: "cartography" },
   noticeboard: { name: "Notice board", icon: "📋", desc: "A guild notice board.", cost: { wood: 4 }, r: 1.2, hidden: true },
   trap: { name: "Fish trap (lờ)", icon: "🪤", desc: "A bamboo trap staked in a river or shallow sea. Come back later and empty it with E.", cost: { bamboo: 4, rope: 1 }, r: 0.9, water: true },
   dock: { name: "Dock section", icon: "⚓", desc: "4 m of jetty over shallow water. Line them up to reach a mooring.", cost: { wood: 4 }, r: 1.9, water: true },

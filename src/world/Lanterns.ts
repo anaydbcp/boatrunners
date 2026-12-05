@@ -11,6 +11,9 @@ interface Str {
   posts: boolean;
 }
 
+/** Post tops (m above the ground): high enough that the lowest lantern clears a rider on a horse (~3 m). */
+const POST_H = 6.4;
+
 let glowTex: THREE.Texture | null = null;
 function glow() {
   if (glowTex) return glowTex;
@@ -27,6 +30,10 @@ function glow() {
 }
 
 const SAG = 0.7;
+/** most a string sags at its middle (m), however long */
+const MAX_SAG = 1;
+/** how far a string sags at its middle */
+const sagOf = (s: Str) => Math.min(MAX_SAG, SAG * (s.a.distanceTo(s.b) / 12));
 
 export class Lanterns {
   readonly group = new THREE.Group();
@@ -34,6 +41,7 @@ export class Lanterns {
   private mat = new THREE.MeshStandardMaterial({ color: 0xc8231b, emissive: 0xff3a1a, emissiveIntensity: 0.25, roughness: 0.7 });
   private glowMat = new THREE.PointsMaterial({ map: glow(), size: 1.1, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
   private builtQN = false;
+  private ground: (x: number, z: number) => number = () => 0;
 
   constructor(scene: THREE.Scene) {
     this.group.name = "lanterns";
@@ -46,8 +54,9 @@ export class Lanterns {
 
   /** Strings criss-crossing An Vĩnh's square on four posts. */
   buildAnVinh(terrain: { heightAt(x: number, z: number): number }) {
+    this.ground = (x, z) => terrain.heightAt(x, z);
     const { x, z } = PLACES.village;
-    const H = 4.4;
+    const H = POST_H - 0.6;
     const corner = (i: number) => {
       const a = Math.PI / 4 + (i * Math.PI) / 2;
       const px = x + Math.cos(a) * 10.5, pz = z + Math.sin(a) * 10.5;
@@ -60,19 +69,31 @@ export class Lanterns {
     this.commit();
   }
 
-  /** Across Quảng Ngãi's main street, from house front to house front. */
+  /**
+   * Across Quảng Ngãi's main street, high overhead: tall posts stand against the house fronts in the gaps between
+   * houses (never in the street or a doorway), and a string runs down the middle from one cross string to the next.
+   * Houses on the north side sit at TOWN.x − 48 + 15i, the south side 6 m further east (see townLayout); fronts at z ±8..9.
+   */
   build(terrain: { heightAt(x: number, z: number): number }) {
     if (this.builtQN) return;
     this.builtQN = true;
-    for (let i = 0; i < 7; i++) {
-      const x = TOWN.x - 48 + i * 15 + 3;
-      const y = terrain.heightAt(x, TOWN.z) + 3.4;
-      this.add(new THREE.Vector3(x - 1.5, y, TOWN.z - 8), new THREE.Vector3(x + 1.5, y, TOWN.z + 8), 6, true);
+    this.ground = (x, z) => terrain.heightAt(x, z);
+    const top = (x: number, z: number) => new THREE.Vector3(x, terrain.heightAt(x, z) + POST_H, z);
+    const cross: Str[] = [];
+    for (let i = 0; i < 6; i++) {
+      const xn = TOWN.x - 48 + i * 15 + 7.5; // the gap between north houses i and i+1
+      const xs = xn + 6; // and between south houses i and i+1
+      this.add(top(xn, TOWN.z - 8.6), top(xs, TOWN.z + 8.6), 6, true);
+      cross.push(this.strings[this.strings.length - 1]);
     }
-    // and one long string down the middle of the street
-    const y0 = terrain.heightAt(TOWN.x - 50, TOWN.z) + 4.2, y1 = terrain.heightAt(TOWN.x + 50, TOWN.z) + 4.2;
-    this.add(new THREE.Vector3(TOWN.x - 50, y0, TOWN.z), new THREE.Vector3(TOWN.x + 50, y1, TOWN.z), 24, true);
+    // down the middle, hung from the cross strings' low points (no posts in the street)
+    for (let i = 0; i + 1 < cross.length; i++) this.add(this.at(cross[i], 0.5), this.at(cross[i + 1], 0.5), 4, false);
     this.commit();
+  }
+
+  /** A point along a string (t 0..1), sagging in the middle. */
+  private at(s: Str, t: number) {
+    return new THREE.Vector3().lerpVectors(s.a, s.b, t).add(new THREE.Vector3(0, -sagOf(s) * 4 * t * (1 - t), 0));
   }
 
   /** (Re)build the meshes from all strings. */
@@ -82,7 +103,7 @@ export class Lanterns {
       (c as THREE.Mesh).geometry?.dispose();
     }
     const lanterns: THREE.Vector3[] = [], cord: number[] = [], posts: THREE.Vector3[] = [];
-    const at = (s: Str, t: number) => new THREE.Vector3().lerpVectors(s.a, s.b, t).add(new THREE.Vector3(0, -SAG * 4 * t * (1 - t) * (s.a.distanceTo(s.b) / 12), 0));
+    const at = (s: Str, t: number) => this.at(s, t);
     for (const s of this.strings) {
       const seg = 16;
       for (let i = 0; i < seg; i++) cord.push(...at(s, i / seg).toArray(), ...at(s, (i + 1) / seg).toArray());
@@ -110,7 +131,8 @@ export class Lanterns {
     const pole = new THREE.CylinderGeometry(0.07, 0.09, 1, 6);
     pole.translate(0, -0.5, 0);
     const pm = new THREE.InstancedMesh(pole, new THREE.MeshStandardMaterial({ color: 0x4a3322, roughness: 0.9 }), uniq.length);
-    uniq.forEach((p, i) => pm.setMatrixAt(i, m.compose(p.clone().add(new THREE.Vector3(0, 0.2, 0)), new THREE.Quaternion(), new THREE.Vector3(1, 4.8, 1))));
+    // (each pole reaches from just over its string down into the ground)
+    uniq.forEach((p, i) => pm.setMatrixAt(i, m.compose(p.clone().add(new THREE.Vector3(0, 0.2, 0)), new THREE.Quaternion(), new THREE.Vector3(1, p.y + 0.4 - this.ground(p.x, p.z), 1))));
     pm.computeBoundingSphere();
     this.group.add(pm);
   }

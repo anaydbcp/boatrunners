@@ -37,7 +37,7 @@ interface TutorialStep {
 const FIRST_STEPS: TutorialStep[] = [
   { text: "Walk to An Vĩnh's village square (WASD, mouse to look)", done: (q) => q.nearVillage, at: { label: "An Vĩnh square", ...PLACES.village } },
   { text: "Snap dry branches off a dead tree and pick up pebbles (E): 2 wood and 2 stone", done: (q) => (q.inv.count("wood") >= 2 && q.inv.count("stone") >= 2) || q.inv.count("axe") > 0 },
-  { text: "Gather 4 fiber from bushes, ferns and tall grass", done: (q) => q.inv.count("fiber") >= 4 },
+  { text: "Gather 4 fiber from the red-leaved bushes", done: (q) => q.inv.count("fiber") >= 4 },
   { text: "Open your bag (Tab)", done: (q) => q.flags.has("bag") },
   { text: "Make an axe at the crafting table in the square (E), then hold it and left click trees to chop them", done: (q) => q.inv.count("axe") > 0, at: { label: "Crafting table", station: "crafting", near: PLACES.village } },
   { text: "Read the guild's quest board in the square (E)", done: (q) => q.flags.has("board"), at: { label: "Quest board", station: "quests", near: PLACES.village } },
@@ -47,7 +47,7 @@ const FIRST_STEPS: TutorialStep[] = [
 /** Chapter 2: across the strait to the mainland, and the rice economy. */
 const TO_THE_MAINLAND: TutorialStep[] = [
   { text: "Cross the strait to the mainland: take the ferry at the end of An Vĩnh's dock (🪙 15), or row west", done: (q) => q.pos.x < -950, at: { label: "Ferry", station: "ferry", near: PLACES.harbour } },
-  { text: "Find Quảng Ngãi, the market town up the Trà Khúc river (hold a map and left click to read it)", done: (q) => Math.hypot(q.pos.x - TOWN.x, q.pos.z - TOWN.z) < 100, at: { label: "Quảng Ngãi", x: TOWN.x, z: TOWN.z } },
+  { text: "Find Quảng Ngãi, the market town up the Trà Khúc river (chart the trip at its cartography table to put it on your map)", done: (q) => Math.hypot(q.pos.x - TOWN.x, q.pos.z - TOWN.z) < 100, at: { label: "Quảng Ngãi", x: TOWN.x, z: TOWN.z } },
   { text: "Get a sickle: buy one at the Quảng Ngãi market, or smith one", done: (q) => q.inv.count("sickle") > 0, at: { label: "Market", station: "market", near: TOWN_SQUARE } },
   { text: "Harvest 3 rice in the paddies: hold the sickle and left click", done: (q) => q.inv.count("rice") >= 3 || q.inv.count("com") > 0 },
   { text: "Cook cơm at the hearth in Quảng Ngãi's square", done: (q) => q.inv.count("com") > 0 || q.flags.has("cooked"), at: { label: "Hearth", station: "cooking", near: TOWN_SQUARE } },
@@ -106,7 +106,7 @@ export class Quests {
     if (t === null && firstTimeHere) this.tutorial = 0;
     else if (t !== null && Number(t) >= 0 && Number(t) < TUTORIAL.length) this.tutorial = Number(t);
     this.tracker = document.createElement("div");
-    this.tracker.className = "tracker";
+    this.tracker.className = "tracker hidden"; // (until there is something to track)
     hudEl.appendChild(this.tracker);
     this.trackerClosed = prefGet("tracker_closed") === "1";
     this.tracker.addEventListener("click", (e) => {

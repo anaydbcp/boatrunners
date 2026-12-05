@@ -27,18 +27,22 @@
 .raid-banner.pulse { animation: rbpulse 1.2s ease-out; }
 @keyframes rbpulse { 0% { box-shadow: 0 0 0 0 rgba(255, 110, 80, 0.7); } 100% { box-shadow: 0 0 0 22px rgba(255, 110, 80, 0); } }
 
-/* death screen */
-.death { position: absolute; inset: 0; z-index: 35; display: flex; align-items: center; justify-content: center; pointer-events: none;
-  opacity: 0; transition: opacity 0.9s ease; background: radial-gradient(ellipse at center, rgba(40, 6, 4, 0.35) 0%, rgba(20, 2, 2, 0.88) 75%); }
-.death.show { opacity: 1; pointer-events: auto; }
-.death .death-card { text-align: center; transform: translateY(10px); transition: transform 1.2s ease; max-width: min(520px, 90vw); }
-.death.show .death-card { transform: none; }
+/* death screen: a slow fade to red over where you fell, then to full black; the card comes up out of the dark */
+.death { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; pointer-events: none;
+  opacity: 0; visibility: hidden; transition: opacity 0.6s ease, visibility 0s linear 0.6s;
+  background: radial-gradient(ellipse at center, rgba(60, 8, 4, 0.25) 0%, rgba(25, 2, 2, 0.85) 75%); }
+.death::before { content: ""; position: absolute; inset: 0; background: #000; opacity: 0; }
+.death.show { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 1.4s ease; }
+.death.show::before { animation: death-black 3.2s ease-in 0.8s forwards; }
+@keyframes death-black { to { opacity: 1; } }
+.death .death-card { position: relative; text-align: center; max-width: min(520px, 90vw); opacity: 0; transform: translateY(14px); }
+.death.show .death-card { animation: death-card 1.4s ease 2.2s forwards; }
+@keyframes death-card { to { opacity: 1; transform: none; } }
 .death h1 { margin: 0; font: 800 clamp(38px, 6vw, 64px) var(--display, Georgia, serif); color: #f1d9c8; letter-spacing: -0.01em;
   text-shadow: 0 4px 24px rgba(120, 10, 0, 0.6); }
 .death .death-cause { margin-top: 6px; color: #e8b9a3; font-size: 17px; }
-.death .death-lost { margin-top: 14px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-.death .death-lost span { background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 160, 120, 0.25); border-radius: 999px; padding: 4px 12px; font-size: 14px; }
-.death .death-where { margin-top: 18px; color: var(--ink-dim, #cbbfae); font-size: 14px; }
-.death button { margin-top: 14px; pointer-events: auto; min-width: 200px; }
-.death button:disabled { opacity: 0.55; cursor: default; }
-.hud:has(.death.show) .click-to-play, .hud:has(.death.show) .prompt { display: none; }
+.death .death-lost { margin-top: 14px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; color: #f1d9c8; }
+.death .death-lost span { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 160, 120, 0.25); border-radius: 999px; padding: 4px 12px; font-size: 14px; }
+.death .death-where { margin-top: 18px; color: #cbbfae; font-size: 14px; }
+.death button { margin-top: 18px; pointer-events: auto; min-width: 200px; }
+body:has(.death.show) .click-to-play, body:has(.death.show) .prompt { display: none; }

@@ -232,7 +232,7 @@ export class MainlandNature {
           c.res.push({ kind: berry ? "berrybush" : "bush", x, y: p.h, z, id: rid++, ref: out[out.length - 1] });
         } else if (u < 0.45) {
           put("nature/Fern_1", x, y, z, 0.8 + rnd() * 0.6);
-          if (rnd() < 0.4) c.res.push({ kind: "plant", x, y: p.h, z, id: rid++, ref: out[out.length - 1] });
+          rnd(); // (ferns used to give fiber; only the red bushes do now; the draw keeps the layout the same)
         } else if (u < 0.55) put("nature/Plant_1_Big", x, y, z, 0.8 + rnd() * 0.5);
         else if (u < 0.7 && !forest) for (let i = 0; i < 5; i++) put(rnd() < 0.5 ? "nature/Flower_3_Group" : "nature/Flower_4_Single", x + (rnd() - 0.5) * 3, y, z + (rnd() - 0.5) * 3, 0.8 + rnd() * 0.4);
         else if (u < 0.85 && forest) for (let i = 0; i < 3; i++) put("nature/Mushroom_Common", x + (rnd() - 0.5) * 0.8, y, z + (rnd() - 0.5) * 0.8, 0.5 + rnd() * 0.6);

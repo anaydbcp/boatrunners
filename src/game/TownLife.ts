@@ -24,6 +24,7 @@ const ICONS: Record<string, [string, string]> = {
   cooking: ["🍲", STATION_NAMES.cooking],
   ferry: ["⛴", "Ferry"],
   shipwright: ["⚓", "Shipyard"],
+  bigmap: ["🗺", "Great map"],
 };
 
 /** Extra spots to mark (stables …). */

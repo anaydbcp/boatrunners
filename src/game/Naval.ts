@@ -628,9 +628,9 @@ export class Naval {
     const balls = this.g.inv()?.count("cannonball") ?? 0;
     const what = station ? `${side > 0 ? "Starboard" : "Port"} gun` : `${side > 0 ? "Starboard" : "Port"} guns`;
     this.aimEl.textContent = station
-      ? `${what} ${ready ? "ready" : "reloading…"} · left click — fire · right click — climb in and fire yourself · Space — stand back · ⚫ ${balls}`
+      ? `${what} ${ready ? "ready" : "reloading…"} · right click — climb in and fire yourself · Space — stand back · ⚫ ${balls}`
       : aiming
-        ? `${what} ${ready ? "ready" : "reloading…"} · left click — fire · ⚫ ${balls}`
+        ? `${what} ${ready ? "ready" : "reloading…"} · ⚫ ${balls}`
         : `Empty hands, look out to port or starboard to lay the guns · ⚫ ${balls} cannonballs`;
     const mounts = guns.filter((g) => Math.sign(g[0]) === side);
     const muzzle = (g: [number, number, number]) => boat.group.localToWorld(new THREE.Vector3(g[0] + Math.sign(g[0]) * 0.5, g[1], g[2]));

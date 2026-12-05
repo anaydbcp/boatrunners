@@ -51,7 +51,7 @@ function garlicGeometry(): THREE.BufferGeometry {
 }
 
 export interface StationSpot {
-  kind: Station | "market" | "quests" | "ferry" | "shipwright";
+  kind: Station | "market" | "quests" | "ferry" | "shipwright" | "bigmap";
   /** shipyards: which one (index into YARDS) */
   yard?: number;
   /** markets: which price list */

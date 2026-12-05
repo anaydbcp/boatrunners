@@ -65,11 +65,8 @@ function compassModel() {
   for (const [t, px, py] of lbl) x.fillText(t, px, py);
   const face = mesh(new THREE.CircleGeometry(0.042, 32), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(c), roughness: 0.6 }), 0, 0.0095, 0, -Math.PI / 2);
   (face.material as THREE.MeshStandardMaterial).map!.colorSpace = THREE.SRGBColorSpace;
-  // a ship's compass: the card (letters and all) floats and turns with the needle, so N on it always points north
-  const card = new THREE.Group();
-  card.name = "card";
-  card.add(face);
-  g.add(card);
+  // the face is printed on the case: it stays put in your hand, and only the needle turns to north
+  g.add(face);
   // the needle: red tip to north (rotated each frame by its owner)
   const needle = new THREE.Group();
   needle.name = "needle";
@@ -80,8 +77,9 @@ function compassModel() {
   g.add(needle);
   const glass = mesh(new THREE.CircleGeometry(0.044, 24), new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.12, roughness: 0.05 }), 0, 0.016, 0, -Math.PI / 2);
   g.add(glass);
-  // held resting on the palm: the grip point is just under the case
-  g.position.set(0, 0.032, -0.03);
+  // held resting on the fingertips, clear of the palm: the grip point is well under the case (closer and the
+  // thumb pokes up through the face)
+  g.position.set(0, 0.06, -0.03);
   return group(g);
 }
 
@@ -136,6 +134,8 @@ const BUILDERS: Partial<Record<ItemId, (a: Assets) => Promise<THREE.Object3D> | 
   stone: () => mesh(new THREE.DodecahedronGeometry(0.1, 0), M(0x8c8a84, { flatShading: true })),
   iron_ore: () => group(mesh(new THREE.DodecahedronGeometry(0.1, 0), M(0x3a3634, { flatShading: true })), ...[[0.06, 0.03, 0.05], [-0.04, 0.06, 0.04], [0.02, -0.05, 0.07]].map(([x, y, z]) => mesh(new THREE.OctahedronGeometry(0.025), M(0xc0682a, { metalness: 0.4 }), x, y, z))),
   iron_ingot: () => mesh(new THREE.BoxGeometry(0.18, 0.05, 0.08), IRON),
+  // a little pyramid of shot, as stacked by a ship's gun
+  cannonball: () => group(...[[-0.055, 0, 0.03], [0.055, 0, 0.03], [0, 0, -0.065], [0, 0.085, 0]].map(([x, y, z]) => mesh(new THREE.SphereGeometry(0.06, 16, 12), M(0x2b2b2e, { metalness: 0.6, roughness: 0.45 }), x, y, z))),
   hook: () => group(mesh(new THREE.TorusGeometry(0.04, 0.006, 4, 16, Math.PI * 1.4), IRON, 0, 0, 0, 0, 0, Math.PI * 0.8), mesh(cyl(0.006, 0.1), IRON, 0.04, 0.05, 0)),
   fiber: () => group(...Array.from({ length: 9 }, (_, i) => mesh(cyl(0.006, 0.3, 3), LEAF, (i % 3) * 0.015 - 0.015, 0, Math.floor(i / 3) * 0.015 - 0.015, 0, 0, (i - 4) * 0.05)), mesh(cyl(0.03, 0.03), ROPE)),
   rope: (a) => asset(a, "props/Rope_1", 0.3),

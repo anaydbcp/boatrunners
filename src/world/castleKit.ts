@@ -184,6 +184,31 @@ export function tiledRoof(w: number, d: number, h: number, lift: number, mat: TH
   return m;
 }
 
+/** Height of a tiledRoof(w, d, h, lift) surface above its origin at local (x, z) (the same formula as the mesh). */
+export function roofRise(w: number, d: number, h: number, lift: number, x: number, z: number) {
+  const hw = w / 2, hd = d / 2;
+  const edge = Math.max(0, Math.min(hd - Math.abs(z), hw - Math.abs(x)));
+  let y = h * Math.pow(Math.min(1, edge / hd), 0.85);
+  const near = 1 - Math.min(1, edge / (hd * 0.35));
+  y += lift * near * near;
+  y += lift * 1.6 * Math.pow(Math.min(Math.abs(x) / hw, Math.abs(z) / hd), 6);
+  return y;
+}
+
+/**
+ * How far a roof's surface rises above its origin along the line of the walls under it (a centred wx × wz
+ * half-extent rectangle): the lowest point all round. Set a roof this much lower than the wall top and it sits on
+ * the walls with no gap (and with equal overhangs all round, it meets them along their whole length).
+ */
+export function roofSeat(w: number, d: number, h: number, lift: number, wx: number, wz: number) {
+  let lo = Infinity;
+  for (let i = 0; i <= 24; i++) {
+    const t = -1 + (i / 24) * 2;
+    lo = Math.min(lo, roofRise(w, d, h, lift, t * wx, wz), roofRise(w, d, h, lift, wx, t * wz));
+  }
+  return lo;
+}
+
 /** The kit's round-tile and wood-trim materials (from a roof piece), for procedural roofs and beams. */
 export async function kitMaterials(assets: Assets) {
   const roofModel = await assets.model("medieval/Roof_RoundTiles_4x4");

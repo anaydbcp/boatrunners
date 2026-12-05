@@ -1,11 +1,10 @@
-// The death screen: when your health runs out the world fades to red-black over where you fell, and you're told
-// what got you and what you lost; after a short count you can wake up (or do after a few more seconds anyway).
+// The death screen: when your health runs out the world slowly fades to red, then to full black over where you
+// fell; you're told what got you and what you lost, and you wake up when you press the button (no countdown).
 import { esc } from "../ui/Hud";
 import "../ui/combat.css";
 
-/** How long before you can wake up, and before you wake up by yourself (s). */
-const READY = 3;
-const AUTO = 9;
+/** When the card appears (and the button can be pressed), s after you fall. */
+const READY = 2.6;
 
 export interface DeathInfo {
   /** what got you, e.g. "Cut down by a pirate" */
@@ -32,12 +31,18 @@ export class DeathScreen {
   private btn: HTMLButtonElement | null = null;
   private at = 0;
   private onWake: (() => void) | null = null;
-  private shownCount = -1;
+  private keyWake = (e: KeyboardEvent) => {
+    if ((e.code === "Enter" || e.code === "Space") && this.ready) {
+      e.preventDefault();
+      this.wake();
+    }
+  };
 
-  constructor(parent: HTMLElement) {
+  constructor(_parent: HTMLElement) {
+    // on top of everything (toasts, event banners, panels): it's mounted on the page, not inside the HUD
     this.el = document.createElement("div");
     this.el.className = "death";
-    parent.appendChild(this.el);
+    document.body.appendChild(this.el);
   }
 
   /** You're down (and not yet back up). */
@@ -45,46 +50,44 @@ export class DeathScreen {
     return this.onWake !== null;
   }
 
+  private get ready() {
+    return performance.now() - this.at >= READY * 1000;
+  }
+
   show(info: DeathInfo, onWake: () => void) {
     this.onWake = onWake;
     this.at = performance.now();
-    this.shownCount = -1;
     this.el.innerHTML = `<div class="death-card">
       <h1>You fell</h1>
       <div class="death-cause">${esc(info.cause)}</div>
       ${info.lost.length ? `<div class="death-lost">${info.lost.map((l) => `<span>${esc(l)}</span>`).join("")}</div>` : `<div class="death-lost"><span>Nothing lost</span></div>`}
       <div class="death-where">${esc(info.where)}</div>
-      <button disabled>Wake up</button>
+      <button>Wake up</button>
     </div>`;
     this.btn = this.el.querySelector("button");
     this.btn?.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (performance.now() - this.at >= READY * 1000) this.wake();
+      if (this.ready) this.wake();
     });
-    requestAnimationFrame(() => this.el.classList.add("show"));
-    this.update();
+    window.addEventListener("keydown", this.keyWake);
+    this.el.classList.remove("show");
+    void this.el.offsetWidth; // restart the fade
+    this.el.classList.add("show");
   }
 
-  /** Per frame while down: the countdown, then waking up by yourself. */
-  update() {
-    if (!this.onWake) return;
-    const s = (performance.now() - this.at) / 1000;
-    if (s >= AUTO) return this.wake();
-    const n = s < READY ? Math.ceil(READY - s) : Math.ceil(AUTO - s);
-    if (n === this.shownCount || !this.btn) return;
-    this.shownCount = n;
-    this.btn.disabled = s < READY;
-    this.btn.textContent = s < READY ? `Wake up in ${n}…` : `Wake up (${n})`;
-  }
+  /** Per frame while down (nothing to count down: you wake up when you choose to). */
+  update() {}
 
   private wake() {
     const cb = this.onWake;
     this.onWake = null;
+    window.removeEventListener("keydown", this.keyWake);
     this.el.classList.remove("show");
     cb?.();
   }
 
   dispose() {
+    window.removeEventListener("keydown", this.keyWake);
     this.el.remove();
   }
 }

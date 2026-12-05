@@ -11,9 +11,6 @@ export type CameraMode = "first" | "third";
 export class ThirdPersonCamera {
   mode: CameraMode = "third";
   private bob = 0;
-  /** mouse look not yet applied (radians), eased in over the next frames */
-  private lookX = 0;
-  private lookY = 0;
   yaw = Math.PI; // camera heading: 0 = looking north (-z)
   pitch = -0.28;
   distance = 6;
@@ -46,14 +43,9 @@ export class ThirdPersonCamera {
   update(dt: number, input: Input, focus: THREE.Vector3, height = 1.55, eye = 1.62, speed = 0) {
     const fp = this.mode === "first";
     if (!input.suspended) {
-      // mouse look is eased over a few frames (~25 ms): uneven mouse reports and frame times stop making the view
-      // judder, which is what makes fast looking around feel dizzying. What's not applied yet carries over.
-      this.lookX += input.mouseDX * this.sensitivity;
-      this.lookY += input.mouseDY * this.sensitivity * (this.invertY ? -1 : 1);
-      const k = 1 - Math.exp(-dt * 40);
-      const lx = this.lookX * k, ly = this.lookY * k;
-      this.lookX -= lx;
-      this.lookY -= ly;
+      // mouse look is applied 1:1 the frame it arrives (no easing: any smoothing reads as lag)
+      const lx = input.mouseDX * this.sensitivity;
+      const ly = input.mouseDY * this.sensitivity * (this.invertY ? -1 : 1);
       this.yaw -= lx + input.pad.rx * dt * 2.6;
       this.pitch -= ly + input.pad.ry * dt * 2.0 * (this.invertY ? -1 : 1);
       // first person: in TP, pitch < 0 looks down at the player; in FP the same sign looks down from the eyes

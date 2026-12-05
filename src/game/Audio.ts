@@ -247,6 +247,12 @@ export class GameAudio {
   ping() {
     this.tone(1180, 1180, 0.003, 0.14, 0.07, "sine");
   }
+  /** A race mark rounded: a bright rising arpeggio, a step higher for each mark (0 = the start gun). */
+  chime(step = 0) {
+    const base = 660 * Math.pow(2, (Math.min(step, 12) * 2) / 12);
+    [1, 1.26, 1.5, 2].forEach((m, i) => this.tone(base * m, base * m, 0.004, 0.32 + i * 0.06, 0.09, "triangle", i * 0.065));
+    this.tone(base * 4, base * 4.02, 0.002, 0.5, 0.03, "sine", 0.2);
+  }
 
   // ------------------------------------------------------------------ combat
   /** A pirate war horn: two long, low, brassy blasts (`far` 0 = right here, 1 = distant). */

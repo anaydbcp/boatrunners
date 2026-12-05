@@ -87,8 +87,17 @@ export class Input {
   }
 
   lock() {
-    const p = this.canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
-    p?.catch?.(() => {});
+    // raw mouse movement (no OS pointer acceleration), like a desktop game's "raw input": the view turns exactly as
+    // far as the mouse moves, every time. Browsers without it fall back to a plain lock.
+    const req = this.canvas.requestPointerLock as unknown as ((o?: { unadjustedMovement?: boolean }) => Promise<void> | undefined) | undefined;
+    if (!req) return;
+    let p: Promise<void> | undefined;
+    try {
+      p = req.call(this.canvas, { unadjustedMovement: true });
+    } catch {
+      p = undefined;
+    }
+    p?.catch?.(() => (req.call(this.canvas) as Promise<void> | undefined)?.catch?.(() => {}));
   }
   unlock() {
     if (document.pointerLockElement) {

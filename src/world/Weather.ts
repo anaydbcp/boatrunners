@@ -20,7 +20,8 @@ function hash(a: number, b: number) {
 }
 function slot(seed: number, i: number): [number, number] {
   const h = hash(seed, i);
-  return h < 0.6 ? [0, 0] : h < 0.88 ? [0.75, 0.1] : [1, 1];
+  // about a third of the time it rains: 68% clear, 23% squalls, 9% storms
+  return h < 0.68 ? [0, 0] : h < 0.91 ? [0.75, 0.1] : [1, 1];
 }
 
 export function seedFor(id: string) {

@@ -25,7 +25,10 @@ export function rowboatSpec(model: THREE.Object3D): BoatSpec {
     lateralDrag: 420,
     seat: [0, 0.02, 0.3],
     passengerSeats: [[0, 0.06, 1.12]], // stern bench, facing forward
-    waterMask: { y: 0.58, rx: 0.8, rz: 1.47, pow: 2.2 }, // the hull at its waterline
+    // the hull at its waterline: a pointed bow (−z), widest just aft of amidships, a broad square stern. Traced from
+    // the model, between the inside of her planking at the gunwale and the outside at the keel, so no sea shows in
+    // her and no hole opens in the sea round her, at any draught.
+    waterMask: { y: 0.58, rx: 0.8, rz: 1.47, pow: 2.2, profile: [[-1.45, 0.15], [-0.85, 0.7], [0.55, 0.88], [1.62, 0.67]] },
     build: () => model.clone(true),
   };
 }

@@ -23,7 +23,7 @@ import { addWind } from "./Wind";
 import { ImpostorAtlas } from "./Impostors";
 
 /** Something you can gather from with E (nothing is removed; each spot has a per-player cooldown). */
-export type ResourceKind = "tree" | "deadtree" | "rock" | "ironrock" | "bush" | "berrybush" | "plant" | "bamboo" | "palm" | "oyster" | "rice" | "garlic" | "pebbles";
+export type ResourceKind = "tree" | "deadtree" | "rock" | "ironrock" | "bush" | "berrybush" | "bamboo" | "palm" | "oyster" | "rice" | "garlic" | "pebbles";
 /** Which drawn instance a resource is (so harvesting can make it visibly disappear). */
 export interface ScatterToken {
   key: string;
@@ -562,8 +562,7 @@ export class Nature {
       }
       if (cls === "mid" && T.heightAt(x, z) > 0.3) {
         if (/Bush_Common_Flowers/.test(path)) this.addResource("berrybush", x, z, tok);
-        else if (/Bush_Common/.test(path)) this.addResource("bush", x, z, tok);
-        else if (/Fern|Grass_.*Tall|Plant_1_Big/.test(path)) this.addResource("plant", x, z, tok);
+        else if (/Bush_Common/.test(path)) this.addResource("bush", x, z, tok); // (the red-leaved bush: the only fiber)
       }
       // loose pebbles: stone you can pick up by hand (for your first pickaxe)
       // (every loose pebble can be picked up: ones you couldn't take read as "picked clean" while still lying there)

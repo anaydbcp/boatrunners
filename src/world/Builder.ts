@@ -198,11 +198,11 @@ export async function composeHouse(batch: StaticBatch, spec: HouseSpec, world: T
           const ox = Math.sin(s.out) * 0.1, oz = Math.cos(s.out) * 0.1;
           await add(rnd() < 0.5 ? "Prop_Vine1" : "Prop_Vine2", x + ox, y + 2.75, z + oz, s.out + conv.wallYaw);
         }
-        if (piece.includes("Door")) {
+        if (piece.includes("Door") && !spec.open) {
           // door leaf hinges at its origin: wall-local (-0.55, 0, -0.10)
+          // (a walk-in house's door opens and shuts: world/Doors.ts draws it)
           const o = new THREE.Vector3(-0.55, 0, -0.1).applyAxisAngle(new THREE.Vector3(0, 1, 0), s.out);
-          // walk-in houses leave the door swung open, into the room
-          await add(piece.includes("Round") ? "Door_1_Round" : "Door_1_Flat", x + o.x, y, z + o.z, s.out + conv.wallYaw + (spec.open ? 1.7 : 0));
+          await add(piece.includes("Round") ? "Door_1_Round" : "Door_1_Flat", x + o.x, y, z + o.z, s.out + conv.wallYaw);
         }
       }
     }
