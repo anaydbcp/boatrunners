@@ -22,8 +22,8 @@ export const PALETTES = {
     MI_Plaster: [0xf3d58a, 0.6, 1.25],
     MI_UnevenBrick: [0xcdbb98, 0.45, 1.35],
     MI_Brick: [0xd9b27c, 0.35, 1.2],
-    MI_Banner: [0xf2c230, 0.9, 2.2],
-    MI_Trim_Cloth: [0xf2c230, 0.8, 2],
+    MI_Banner: [0xf2c230, 0.9, 3.4],
+    MI_Trim_Cloth: [0xf2c230, 0.8, 3],
   } as Palette,
   /** the side halls and towers of a village castle: green glazed tiles */
   jade: {

@@ -79,9 +79,47 @@ export class HarvestFx {
       });
       mesh.material = Array.isArray(mesh.material) ? mats : mats[0];
     });
-    this.scene.add(stump);
+    const holder = new THREE.Group();
+    holder.add(stump);
+    // the trunk is a hollow shell: close the cut with pale fresh wood, as wide as the trunk is at that height
+    stump.updateMatrixWorld(true);
+    const cutY = pos.y + stumpH, v = new THREE.Vector3();
+    const ring: THREE.Vector3[] = [];
+    let bark: THREE.Color | null = null, barkN = 0;
+    stump.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const at = mesh.geometry.getAttribute("position");
+      let n = 0;
+      for (let i = 0; i < at.count; i++) {
+        v.fromBufferAttribute(at, i).applyMatrix4(mesh.matrixWorld);
+        if (Math.abs(v.y - cutY) < 0.12) {
+          ring.push(v.clone());
+          n++;
+        }
+      }
+      const mt = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+      if (n > barkN && mt.color) {
+        barkN = n;
+        bark = mt.color.clone();
+      }
+    });
+    if (ring.length >= 3) {
+      const c = ring.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(ring.length);
+      const rs = ring.map((p) => Math.hypot(p.x - c.x, p.z - c.z)).sort((a, b) => a - b);
+      const r = rs[Math.floor(rs.length * 0.8)];
+      if (r > 0.02 && r < 1.5) {
+        const wood = new THREE.Color(0xa87a48).lerp(bark ?? new THREE.Color(0x6b4a2b), 0.3);
+        const cap = new THREE.Mesh(new THREE.CircleGeometry(r * 0.98, 14), new THREE.MeshStandardMaterial({ color: wood, roughness: 0.95 }));
+        cap.rotation.x = -Math.PI / 2;
+        cap.position.set(c.x, cutY - 0.005, c.z);
+        cap.receiveShadow = true;
+        holder.add(cap);
+      }
+    }
+    this.scene.add(holder);
     this.stumps.get(id)?.removeFromParent();
-    this.stumps.set(id, stump);
+    this.stumps.set(id, holder);
   }
 
   /** Grown back: the stump goes. */

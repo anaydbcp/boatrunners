@@ -187,20 +187,23 @@ export function folkRegionsOf(c: CastleSpec): (Rect & { y: number })[] {
 
 /**
  * What the ground looks like on a castle's levelled land: 2 = packed earth / paving (inside the walls, the village
- * streets), 1 = grass (the village yards), 0 = not castle land.
+ * streets), 1 = grass (the village yards, the courts' lawns), 3 = scorched earth (round a boss castle), 0 = not castle
+ * land.
  */
-export function castleGround(x: number, z: number): 0 | 1 | 2 {
+export function castleGround(x: number, z: number): 0 | 1 | 2 | 3 {
   for (const c of CASTLES) {
     const dx = x - c.x, dz = z - c.z;
     if (dx * dx + dz * dz > (c.flat + 10) * (c.flat + 10)) continue;
     const co = Math.cos(c.yaw), s = Math.sin(c.yaw);
     const lx = dx * co - dz * s, lz = dx * s + dz * co;
     const hw = c.w / 2, hd = c.d / 2;
-    if (Math.abs(lx) < hw + 4 && Math.abs(lz) < hd + 4) return Math.abs(lx) < 8 || Math.abs(lx) > hw - 8 || Math.abs(lz) > hd - 8 ? 2 : 1; // lawns, a path along the walls and up the middle
+    const boss = c.kind === "boss";
+    if (Math.abs(lx) < hw + 4 && Math.abs(lz) < hd + 4) return boss ? (Math.abs(lx) < 6 ? 2 : 3) : Math.abs(lx) < 8 || Math.abs(lx) > hw - 8 || Math.abs(lz) > hd - 8 ? 2 : 1; // lawns, a path along the walls and up the middle
     const L = layoutOf(c);
     if (Math.abs(lx) < 5 && (lz > 0 ? lz < hd + 30 + L.avenue + 30 : lz > -(hd + 30 + L.avenue * 0.7))) return 2; // the streets out of the gates
     const ring = Math.max(Math.abs(lx) - hw, Math.abs(lz) - hd);
     if (ring > 31 && ring < 37) return 2; // the lane round the moat
+    if (boss) return Math.hypot(dx, dz) < c.flat * 0.85 ? 3 : 0;
     return 1;
   }
   return 0;

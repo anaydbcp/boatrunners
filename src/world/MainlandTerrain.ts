@@ -73,7 +73,7 @@ export function classify(x: number, z: number, h: number, slope: number, coast: 
     const lane = (1 - smoothstep(1.8, 4.2, Math.abs(x - TOWN.x - 62) - n * 0.6)) * smoothstep(TOWN.z, TOWN.z + 6, z) * (1 - smoothstep(TOWN.z + 112, TOWN.z + 124, z));
     earth = Math.max(street, square, lane);
     b = earth > 0.5 ? BIOME.PATH : BIOME.GRASS;
-  } else if (castleGround(x, z)) b = castleGround(x, z) === 2 ? BIOME.PATH : BIOME.GRASS; // a castle's courts, streets and yards
+  } else if (castleGround(x, z)) b = [0, BIOME.GRASS, BIOME.PATH, BIOME.ROCK][castleGround(x, z)]; // a castle's courts, streets and yards (scorched round a boss's)
   else if (roadDist(x, z) < 2.4 + fbm(x * 0.2, z * 0.2, 1) * 0.6) b = BIOME.PATH;
   else if (terraceAt(x, z) > 0.5 && slope < 0.45) b = BIOME.FIELD;
   else if (VILLAGES.some((v) => Math.hypot(x - v.x, z - v.z) < v.r * 1.1)) {

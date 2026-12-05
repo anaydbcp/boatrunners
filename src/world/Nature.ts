@@ -567,7 +567,7 @@ export class Nature {
       }
       // loose pebbles: stone you can pick up by hand (for your first pickaxe)
       // (every loose pebble can be picked up: ones you couldn't take read as "picked clean" while still lying there)
-      if (cls === "small" && /Pebble/.test(path) && T.heightAt(x, z) > 0.2 && (rnd(), true)) this.addResource("pebbles", x, z, tok);
+      if ((cls === "small" || cls === "mid") && /Pebble/.test(path) && T.heightAt(x, z) > 0.03 && (cls === "mid" || (rnd(), true))) this.addResource("pebbles", x, z, tok);
       return tok;
     };
     const ok = (x: number, z: number, r = 0.8) => T.heightAt(x, z) > 0.35 && roadDist(x, z) > 2.6 && free(x, z, r);

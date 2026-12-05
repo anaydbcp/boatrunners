@@ -128,7 +128,7 @@ export class Palace {
    * A flight of stone stairs: `steps` steps of 1 m up, 2 m each, starting at (x0, z0) on height y0 and climbing
    * towards (dx, dz), `wide` pieces across; solid stone underneath. Adds a ramp collider.
    */
-  private flight(b: KitBatch, x0: number, z0: number, dx: number, dz: number, steps: number, y0: number, wide = 1, rise = 1) {
+  private flight(b: KitBatch, x0: number, z0: number, dx: number, dz: number, steps: number, y0: number, wide = 1, rise = 1, landing = false) {
     const yaw = Math.atan2(-dx, -dz);
     const px = -dz, pz = dx; // across
     for (let k = 0; k < steps; k++) {
@@ -143,6 +143,12 @@ export class Palace {
       if (k > 0) this.col.box(cx, y0 - 0.5, cz, Math.abs(dx) + Math.abs(px) * wide, k * rise / 2 + 0.25, Math.abs(dz) + Math.abs(pz) * wide);
     }
     this.col.ramp(x0, y0, z0, x0 + dx * 2 * steps, y0 + steps * rise, z0 + dz * 2 * steps, wide * 2);
+    if (landing) {
+      // a solid landing at the top, level with where the stair arrives
+      const lx = x0 + dx * (1 + 2 * steps), lz = z0 + dz * (1 + 2 * steps);
+      for (let j = 0; j < steps; j++) b.add(W("Stairs_Exterior_Platform"), lx, y0 + j * rise, lz, yaw, this.pal, 1, rise, 1);
+      this.col.box(lx, y0, lz, 1, (steps * rise) / 2, 1);
+    }
   }
 
   /** A red-lacquered post (a kit corner post blown up) from y, `h` tall. */
@@ -260,10 +266,15 @@ export class Palace {
     } else C.span(-hw, hw, 0, RAMPART, -hd, -hdi);
     C.span(-hw, -hwi, 0, RAMPART, -hdi, hdi);
     C.span(hwi, hw, 0, RAMPART, -hdi, hdi);
-    C.span(-hw, -G, RAMPART, RAMPART + 1.5, hd - 0.6, hd);
-    C.span(G, hw, RAMPART, RAMPART + 1.5, hd - 0.6, hd);
-    C.span(-hw, hw, RAMPART, RAMPART + 1.5, -hd, -hd + 0.6);
-    for (const s of [-1, 1]) C.span(s * (hw - 0.6), s * hw, RAMPART, RAMPART + 1.5, -hd, hd);
+    // (the outer parapets stop at the bastions, which have their own round the tower rooms)
+    const B = 7;
+    C.span(-hw + B, -G, RAMPART, RAMPART + 1.5, hd - 0.6, hd);
+    C.span(G, hw - B, RAMPART, RAMPART + 1.5, hd - 0.6, hd);
+    if (BG) {
+      C.span(-hw + B, -BG, RAMPART, RAMPART + 1.5, -hd, -hd + 0.6);
+      C.span(BG, hw - B, RAMPART, RAMPART + 1.5, -hd, -hd + 0.6);
+    } else C.span(-hw + B, hw - B, RAMPART, RAMPART + 1.5, -hd, -hd + 0.6);
+    for (const s of [-1, 1]) C.span(s * (hw - 0.6), s * hw, RAMPART, RAMPART + 1.5, -hd + B, hd - B);
     void T;
   }
 
@@ -276,16 +287,16 @@ export class Palace {
     for (const s of [-1, 1]) {
       // along the inside of the front wall, climbing away from the gate
       const x0 = s * (G + 4);
-      this.flight(b, x0, hdi - 1, s, 0, 9, 0);
-      this.stairTops.push({ x: x0 + s * 17, z: hdi }, { x: x0 + s * 15, z: hdi });
+      this.flight(b, x0, hdi - 1, s, 0, 9, 0, 1, 1, true);
+      this.stairTops.push({ x: x0 + s * 19, z: hdi }, { x: x0 + s * 17, z: hdi });
       // along the back wall
       const bx = s * 14;
-      this.flight(b, bx, -hdi + 1, s, 0, 9, 0);
-      this.stairTops.push({ x: bx + s * 17, z: -hdi }, { x: bx + s * 15, z: -hdi });
+      this.flight(b, bx, -hdi + 1, s, 0, 9, 0, 1, 1, true);
+      this.stairTops.push({ x: bx + s * 19, z: -hdi }, { x: bx + s * 17, z: -hdi });
       // up the side walls near the front
       const sz = 40;
-      this.flight(b, s * (hwi - 1), sz, 0, 1, 9, 0);
-      this.stairTops.push({ x: s * hwi, z: sz + 17 }, { x: s * hwi, z: sz + 15 });
+      this.flight(b, s * (hwi - 1), sz, 0, 1, 9, 0, 1, 1, true);
+      this.stairTops.push({ x: s * hwi, z: sz + 19 }, { x: s * hwi, z: sz + 17 });
       // from the wall walk up onto the gatehouse
       this.flight(b, s * (G + 6), hd - 3, -s, 0, 3, RAMPART);
     }
@@ -486,15 +497,28 @@ export class Palace {
     for (const lh of L.longHouses) this.house(b, lh.x, 0, lh.z, lh.x < 0 ? Math.PI / 2 : -Math.PI / 2, 12, 5, 2, this.tiles2, this.pal, true);
     for (const br of L.barracks) this.house(b, br.x, 0, br.z, br.x < 0 ? Math.PI / 2 : -Math.PI / 2, 11, 6, 1, this.tiles2, this.pal, true);
     // trees in the courts
+    // trees in the courts: avenues of them either side of the ponds and down the side lawns, hedges between
     const tr = mulberry32(99);
-    for (let i = 0; i < 26; i++) {
-      const s = i % 2 ? 1 : -1;
-      const x = s * (40 + tr() * (L.hwi - 52)), z = 2 + tr() * (L.hdi - 20);
-      if (L.ponds.some((p) => x > p.x0 - 4 && x < p.x1 + 4 && z > p.z0 - 4 && z < p.z1 + 4)) continue;
-      if (Math.hypot(x - L.flag.x, z - L.flag.z) < 16 || L.longHouses.some((h) => Math.abs(x - h.x) < 9 && Math.abs(z - h.z) < 15)) continue;
-      if (Math.abs(x) < 34 && z < 22) continue;
-      d.add(this.boss ? `nature/DeadTree_${1 + (i % 5)}` : `nature/CommonTree_${1 + (i % 5)}`, x, 0, z, tr() * 6, "town", this.boss ? 0.55 : 0.75);
-    }
+    const clear = (x: number, z: number, r: number) =>
+      !L.ponds.some((p) => x > p.x0 - r && x < p.x1 + r && z > p.z0 - r && z < p.z1 + r) &&
+      Math.hypot(x - L.flag.x, z - L.flag.z) > 14 + r &&
+      !L.longHouses.some((h) => Math.abs(x - h.x) < 8 + r && Math.abs(z - h.z) < 14 + r) &&
+      !(Math.abs(x) < 32 + r && z < 21) &&
+      !(Math.abs(x) > L.hwi - 6 && z > 32 && z < 62) &&
+      z < L.hdi - 14;
+    let i = 0;
+    for (const ax of [36, 48, 62, 76])
+      for (let z = 4; z < L.hdi - 12; z += 9)
+        for (const s of [-1, 1]) {
+          const x = s * ax + (tr() - 0.5), zz = z + (ax === 48 || ax === 76 ? 4.5 : 0);
+          if (!clear(x, zz, 2)) continue;
+          i++;
+          if (this.boss) d.add(`nature/DeadTree_${1 + (i % 5)}`, x, 0, zz, tr() * 6, "town", 0.55);
+          else d.add(i % 3 ? "nature/CommonTree_3" : "nature/CommonTree_5", x, 0, zz, tr() * 6, "town", 0.9 + tr() * 0.25);
+        }
+    if (!this.boss)
+      for (const p of L.ponds)
+        for (let x = p.x0 - 2; x <= p.x1 + 2; x += 2.2) for (const z of [p.z0 - 2, p.z1 + 2]) d.add(tr() < 0.3 ? "nature/Bush_Common_Flowers" : "nature/Bush_Common", x, 0, z, tr() * 6, "town", 0.75);
     if (!this.boss) {
       // the market (sellers stand at these: see town.ts sellerSpots) and the well
       b.add(P("Stall_Empty"), -14, 0, 8, Math.PI / 2, "town");
@@ -626,7 +650,23 @@ export class Palace {
     for (const x of [-2, 0, 2]) b.add(W("Stairs_Exterior_Platform"), x, HALL, hall.z0 + 4, 0, this.pal);
     for (const x of [-2, 0, 2]) b.add(W("Stairs_Exterior_Straight"), x, HALL, hall.z0 + 6, 0, this.pal, 1, 0.5, 0.5);
     C.span(-3, 3, HALL, HALL + 1, hall.z0 + 3, hall.z0 + 5);
-    b.add(P("Chair_1"), 0, HALL + 1, hall.z0 + 4, 0, this.pal, 1.9);
+    C.ramp(0, HALL, hall.z0 + 6.6, 0, HALL + 1, hall.z0 + 5, 6);
+    b.add(P("Chair_1"), 0, HALL + 1, hall.z0 + 4, 0, this.pal, 2.1);
+    // a gilded lattice screen behind the throne (the warlord hides his hoard behind it), a banner across it
+    for (const x of [-2, 0, 2]) b.add(W("Wall_Plaster_WoodGrid"), x, HALL + 1, hall.z0 + 2.75, 0, this.pal, 1, 1.15, 1);
+    for (const x of [-3, 3]) this.post(b, x, HALL, hall.z0 + 2.6, 4.7, 1.8);
+    b.add(P(this.boss ? "Banner_2_Cloth" : "Banner_1_Cloth"), 0, HALL + 4.5, hall.z0 + 2.85, 0, this.pal, 1.8);
+    C.span(-3.2, 3.2, HALL, HALL + 4.6, hall.z0 + 2.35, hall.z0 + 2.85);
+    // two rows of red-lacquered columns down the hall, a coffered wooden ceiling over it
+    for (const x of [-11, -5.5, 5.5, 11])
+      for (let z = hall.z0 + 8; z < hall.z1 - 1; z += 4) {
+        if (Math.abs(x) > hall.x1 - 2) continue;
+        this.post(b, x, HALL, z, 6, 2.2);
+        C.span(x - 0.3, x + 0.3, HALL, HALL + 6, z - 0.3, z + 0.3);
+      }
+    const flip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+    for (let x = hall.x0 + 1; x < hall.x1; x += 2)
+      for (let z = hall.z0 + 1; z < hall.z1; z += 2) b.addMatrix(W("Floor_WoodDark"), new THREE.Matrix4().compose(new THREE.Vector3(x, HALL + 6.02, z), flip, new THREE.Vector3(1, 1, 1)), this.pal);
     for (const s of [-1, 1]) {
       d.add(P("Banner_1_Cloth"), s * 2.6, HALL + 5.6, hall.z0 + 0.45, 0, this.pal, 2.2);
       d.add(P("CandleStick_Stand"), s * 3.8, HALL, hall.z0 + 6.5, 0, this.pal, 1.3);
@@ -829,7 +869,7 @@ export class Palace {
       r.applyMatrix4(m.clone().multiply(new THREE.Matrix4().makeTranslation(0, top + 0.05, 0.9)));
       (this.inVillage ? this.villageRoofs : this.roofs).add(r);
       if (this.rnd() < 0.35) add(W("Prop_Chimney2"), hw - 1.2, top + 0.4, -hd * 0.4, 0);
-      add(P("Lantern_Wall"), -hw + 0.6 + door * 2 - 0.9, 1.35, hd + 0.09, 0);
+      if (!this.inVillage || rnd() < 0.2) add(P("Lantern_Wall"), -hw + 0.6 + door * 2 - 0.9, 1.35, hd + 0.09, 0); // (a heavy model: not on every house)
     } else {
       // rubble and scorched timbers
       for (let i = 0; i < 4; i++) add(P(i % 2 ? "Vase_Rubble_Medium" : "Crate_Wooden"), (rnd() - 0.5) * hw * 1.6, 0, (rnd() - 0.5) * hd * 1.6, rnd() * 6, 1.2, i % 2 ? 1.4 : 0.6, 1.2);
@@ -879,7 +919,7 @@ export class Palace {
       const t = back((r() - 0.5) * wT * 2, -dT * 2 - 3);
       const ty = this.ground(t.x, t.z);
       const k = r();
-      b.add(k < 0.4 ? `nature/CommonTree_${1 + Math.floor(r() * 5)}` : k < 0.7 ? "tropical/palm_a.glb" : "tropical/bamboo_mid.glb", t.x, ty, t.z, r() * 6, "town", k < 0.4 ? 0.6 : k < 0.7 ? 1 : 1.4);
+      b.add(k < 0.25 ? (r() < 0.5 ? "nature/CommonTree_3" : "nature/CommonTree_5") : k < 0.65 ? "tropical/palm_a.glb" : "tropical/bamboo_mid.glb", t.x, ty, t.z, r() * 6, "town", k < 0.25 ? 0.6 : k < 0.65 ? 1 : 1.4);
       const f = back(wT * 2 + 1.2, 0);
       for (let i = -1; i <= 1; i++) {
         const q = back(wT * 2 + 1.2, i * 2);
@@ -888,7 +928,8 @@ export class Palace {
       void f;
       if (r() < 0.4) {
         const q = back(-wT * 2 + 0.5, dT * 2 + 3);
-        b.add(r() < 0.5 ? P("Barrel") : "castle/cart.glb", q.x, this.ground(q.x, q.z), q.z, yaw + r(), "town", r() < 0.5 ? 1 : 2);
+        const cart = r() < 0.25;
+        b.add(cart ? "castle/cart.glb" : P("Barrel"), q.x, this.ground(q.x, q.z), q.z, yaw + r(), "town", cart ? 2 : 1);
       }
     };
     // the market just outside the gate

@@ -15,7 +15,7 @@ const HOLD: Partial<Record<ItemId, { down: Pose; up?: Pose }>> = {
   // (item +y leans forward and in toward the centre, so the blade / head stays in view)
   sword: { down: P(0.25, -0.2, -0.44, -0.8, 0, 0.42) },
   axe: { down: P(0.26, -0.2, -0.42, -0.88, 0, 0.47) },
-  pickaxe: { down: P(0.3, -0.25, -0.44, -0.4, 0, 0.22) }, // carried nearly upright, out to the side: its head doesn't fill the view
+  pickaxe: { down: P(0.31, -0.29, -0.5, -0.72, 0, 0.16) }, // low and out to the side, head edge-on: it doesn't fill the view
   hammer: { down: P(0.25, -0.19, -0.42, -0.85, 0, 0.42) },
   sickle: { down: P(0.23, -0.19, -0.42, -0.5, 0.4, -0.2) },
   spear: { down: P(0.26, -0.22, -0.4, -1.2, 0, -0.05) },
@@ -237,6 +237,7 @@ export class ViewModel {
     this.heldId = id;
     this.raised = false;
     this.raiseT = 0;
+    this.baseScale = obj?.scale.x ?? 1;
     if (obj) {
       obj.rotation.y += TWIST[id!] ?? 0;
       this.right.add(obj);
@@ -253,6 +254,8 @@ export class ViewModel {
   private lastSwing = 0;
   /** 0 → 1 as a newly picked item comes up into view */
   private equipT = 1;
+  /** the held model's own scale (the item builders size kit props by scaling them) */
+  private baseScale = 1;
   private alt = false;
   private shake = 0;
   /** called the moment a blow lands (for a camera kick) */
@@ -308,7 +311,8 @@ export class ViewModel {
     this.right.visible = !!id || swing > 0;
     this.placeFore(this.rightParts, this.right, 1);
     // a lowered map is folded small at your side; it opens out as you raise it
-    if (this.rightItem) this.rightItem.scale.setScalar(id === "map" ? 0.3 + 0.7 * k : 1);
+    // (relative to the model's own size: overwriting its scale made kit props like the pickaxe twice as big)
+    if (this.rightItem) this.rightItem.scale.setScalar(this.baseScale * (id === "map" ? 0.3 + 0.7 * k : 1));
 
     // the map is held in both hands; the compass (if you have one) comes up in the left beside it
     const mapUp = id === "map" && k > 0.05;
