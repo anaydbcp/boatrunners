@@ -362,10 +362,6 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
 .vitals .health-fill { height: 100%; width: 100%; background: linear-gradient(180deg, #f2735a, #c8321f 60%, #9c2414); transition: width .25s; }
 .vitals .health-shine { position: absolute; inset: 1px 6px auto; height: 5px; border-radius: 99px; background: rgba(255, 255, 255, .25); pointer-events: none; }
 .vitals .hp-num { font-weight: 800; font-size: 14px; min-width: 2.4em; font-variant-numeric: tabular-nums; }
-.vitals .stamina { grid-column: 2; height: 6px; border-radius: 99px; overflow: hidden; background: rgba(20, 12, 6, .6); border: 1px solid rgba(201, 162, 90, .7); transition: opacity .6s; }
-.vitals .stamina-fill { height: 100%; width: 100%; background: linear-gradient(180deg, #ffe08a, #e0a93a); }
-.vitals.rested .stamina { opacity: 0; }
-.vitals.winded .stamina-fill { background: linear-gradient(180deg, #c9b9a0, #8e7f6a); }
 .vitals .fed-tag { grid-column: 2 / span 2; font-size: 12px; font-weight: 600; color: #ffd27a; display: none; }
 .vitals.fed .fed-tag { display: block; }
 .vitals.low .heart { animation: beat .7s infinite; }

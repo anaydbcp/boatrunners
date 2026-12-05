@@ -1854,7 +1854,6 @@ export class Game {
       this.view!.root.visible = !fp;
       if (fp && !seated && p.mode !== "boat") p.yaw = this.cam!.yaw;
       this.cam!.update(dt, input, p.renderPos, seated ? 1.2 : 1.55, seated ? 1.08 : p.mode === "swim" ? 1.5 : 1.62 - p.crouch * 0.7, seated || p.slideT > 0 ? 0 : p.speed);
-      this.hud!.setStamina(p.stamina, p.winded);
       if (!this.cam!.waterAt) this.cam!.waterAt = (x, z) => waveHeight(x, z, waveTime(this.session ? this.session.net.now() : Date.now()));
       // Space steps out of a boat (E too); off a deck, it's over the side
       if (this.naval?.manning && !input.suspended && (input.pressed("Space") || input.padPressed.a)) this.naval.unman();
