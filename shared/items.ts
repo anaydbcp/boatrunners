@@ -124,6 +124,19 @@ export const MARKETS: Record<MarketId, { name: string; note: string; sell: Parti
   },
 };
 
+/**
+ * What a single market stall deals in: a slice of its market's price list (buy and sell). A stall without a trade is
+ * the whole market.
+ */
+export type TradeId = "fish" | "produce" | "iron" | "chandler" | "curios";
+export const TRADES: Record<TradeId, { name: string; note: string; items: ItemId[] }> = {
+  fish: { name: "Fishmonger", note: "Cá tươi: the catch of the day, and hooks and rods to catch more.", items: ["fish", "squid", "tuna", "snakehead", "catfish", "grilled_fish", "shark_tooth", "hook", "fishing_rod"] },
+  produce: { name: "Rice & produce", note: "Gạo và rau: rice, garlic, fruit and meat, bought and sold by the basket.", items: ["rice", "com", "garlic", "berries", "coconut", "meat", "sickle"] },
+  iron: { name: "Ironmonger", note: "Lò rèn: ore in, tools and iron out.", items: ["iron_ore", "iron_ingot", "axe", "pickaxe", "sickle", "hook", "hammer", "cannonball", "stone"] },
+  chandler: { name: "Ship's chandler", note: "Tạp hóa: rope, sails, lanterns, charts and boats for the voyage.", items: ["rope", "paper", "lantern", "compass", "sail", "sailboat", "basket_boat", "wood", "bamboo", "hide"] },
+  curios: { name: "Pearls & curios", note: "Đồ quý: pearls, trophies and fine leather, at a jeweller's prices.", items: ["pearl", "shark_tooth", "hide", "tuna", "lantern", "compass"] },
+};
+
 /** Eating: health restored, and (cooked food) seconds of being "well fed" (faster healing). */
 export const FOOD: Partial<Record<ItemId, { heal: number; fed?: number }>> = {
   com: { heal: 35, fed: 180 },

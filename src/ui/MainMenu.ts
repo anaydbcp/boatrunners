@@ -1,4 +1,4 @@
-import { DYE_COLORS, HAIR_COLORS, LOOKS, SKIN_TONES, type LookId, type LookStyle, type PlayerIdentity, type WorldSummary } from "../../shared/protocol";
+import { type LookId, type LookStyle, type PlayerIdentity, type WorldSummary } from "../../shared/protocol";
 import type { CharacterAsset } from "../assets/Assets";
 import { api, SERVER_URL } from "../net/api";
 import { clearCharacter, exportIdentity, importIdentity, loadLook, loadStyle, prefGet, prefSet, saveIdentity, saveLook, saveStyle } from "../net/identity";
@@ -12,15 +12,6 @@ export interface MenuCallbacks {
   loadLook: (look: LookId) => Promise<CharacterAsset | null>;
   onSettings: () => void;
 }
-
-const LOOK_LABELS: Record<LookId, string> = {
-  villager_m: "Farmer",
-  villager_f: "Farmer",
-  fisher_m: "Fisherman",
-  fisher_f: "Fisherwoman",
-  ranger_m: "Ranger",
-  ranger_f: "Ranger",
-};
 
 /** Title screen over the live Lý Sơn backdrop: name, SMP worlds (create / join / continue), art style sampler. */
 export class MainMenu {
@@ -79,13 +70,7 @@ export class MainMenu {
 
   private render() {
     const named = !!this.me.name;
-    const swatches = (label: string, slot: number, cols: readonly string[]) =>
-      `<div class="swatches"><span class="muted small">${label}</span>${cols
-        .map(
-          (c, i) =>
-            `<button class="swatch ${this.style[slot] === i ? "on" : ""} ${i === 0 ? "auto" : ""}" data-style="${slot},${i}" title="${i === 0 ? "Default" : c}" aria-label="${label} ${i === 0 ? "default" : i}" style="--c:${c}"></button>`,
-        )
-        .join("")}</div>`;
+    const female = this.look.endsWith("_f");
     const last = prefGet("last_world");
     const lastWorld = this.worlds.find((w) => w.id === last) ?? null;
     const worldRow = (w: WorldSummary) => {
@@ -113,13 +98,11 @@ export class MainMenu {
           <div class="look-picker">
             <div class="look-canvas"></div>
             <div class="look-ctl">
-              <div class="muted small">Your look</div>
+              <div class="muted small">Your character</div>
               <div class="row">
-                <button class="ghost small" data-look="-1" aria-label="Previous look">◀</button>
-                <b class="look-name">${LOOK_LABELS[this.look]} ${this.look.endsWith("_f") ? "♀" : "♂"}</b>
-                <button class="ghost small" data-look="1" aria-label="Next look">▶</button>
+                <button class="small ${female ? "ghost" : ""}" data-sex="m" aria-pressed="${!female}">♂ Male</button>
+                <button class="small ${female ? "" : "ghost"}" data-sex="f" aria-pressed="${female}">♀ Female</button>
               </div>
-              ${swatches("Hair", 0, HAIR_COLORS)}${swatches("Clothes", 1, DYE_COLORS)}${swatches("Skin", 2, SKIN_TONES)}
             </div>
           </div>
           ${named ? "" : `<div class="row"><button data-act="name">Continue</button></div>`}
@@ -237,19 +220,16 @@ export class MainMenu {
       this.err = "";
       return this.refresh();
     }
-    if (b.dataset.style) {
-      const [slot, i] = b.dataset.style.split(",").map(Number);
-      this.style = [...this.style] as LookStyle;
-      this.style[slot] = i;
-      saveStyle(this.style);
-      this.showLook();
-      return this.render();
-    }
-    if (b.dataset.look) {
-      const i = LOOKS.indexOf(this.look);
-      this.look = LOOKS[(i + Number(b.dataset.look) + LOOKS.length) % LOOKS.length];
-      saveLook(this.look);
-      this.showLook();
+    if (b.dataset.sex) {
+      // the title screen only picks male or female: the plain villager, default colours (looks come later, in game)
+      const look: LookId = b.dataset.sex === "f" ? "villager_f" : "villager_m";
+      if (look !== this.look) {
+        this.look = look;
+        this.style = [0, 0, 0];
+        saveLook(look);
+        saveStyle(this.style);
+        this.showLook();
+      }
       return this.render();
     }
     if (b.dataset.play) {

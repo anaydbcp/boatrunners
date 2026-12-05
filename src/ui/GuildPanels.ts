@@ -1,4 +1,4 @@
-import { ITEMS, MARKETS, type ItemId, type MarketId } from "../../shared/items";
+import { ITEMS, MARKETS, TRADES, type ItemId, type MarketId, type TradeId } from "../../shared/items";
 import { iconHtml } from "../game/ItemModels";
 import type { Inventory } from "../game/Inventory";
 import type { Quests } from "../game/Quests";
@@ -93,6 +93,8 @@ export class QuestBoardPanel extends Panel {
 export class MarketPanel extends Panel {
   /** which market's prices (set before open) */
   market: MarketId = "anvinh";
+  /** a single stall's line of goods (null: the whole market) */
+  trade: TradeId | null = null;
   onSell: () => void = () => {};
   constructor(
     parent: HTMLElement,
@@ -103,12 +105,15 @@ export class MarketPanel extends Panel {
   protected render() {
     const inv = this.inv;
     const M = MARKETS[this.market];
+    const T = this.trade ? TRADES[this.trade] : null;
+    const deals = (id: string) => !T || T.items.includes(id as ItemId);
     const SELL_PRICES = M.sell, BUY_PRICES = M.buy;
-    const sell = (Object.entries(SELL_PRICES) as [ItemId, number][]).filter(([id]) => inv.count(id) > 0);
-    const buy = Object.entries(BUY_PRICES) as [ItemId, number][];
+    const sell = (Object.entries(SELL_PRICES) as [ItemId, number][]).filter(([id]) => inv.count(id) > 0 && deals(id));
+    const buy = (Object.entries(BUY_PRICES) as [ItemId, number][]).filter(([id]) => deals(id));
+    const wants = (Object.keys(SELL_PRICES) as ItemId[]).filter(deals).map((id) => ITEMS[id].name.toLowerCase());
     this.el.innerHTML = `<div class="panel">
-      <h2>${esc(M.name)}</h2>
-      <div class="muted small">${esc(M.note)}</div>
+      <h2>${esc(T ? `${T.name} · ${M.name}` : M.name)}</h2>
+      <div class="muted small">${esc(T ? T.note : M.note)}</div>
       <h3>Sell</h3>
       <div class="recipes">${
         sell.length
@@ -118,10 +123,10 @@ export class MarketPanel extends Panel {
             <div class="inputs"></div><div class="row tight"><button class="small ghost" data-sell="${id}" data-n="1">Sell 1</button><button class="small" data-sell="${id}" data-n="all">Sell all</button></div></div>`,
               )
               .join("")
-          : `<div class="muted">Nothing the market wants. Fish, squid, tuna, berries, ore, wood and stone all sell.</div>`
+          : `<div class="muted">${T ? `Nothing this stall wants. It buys ${esc(wants.join(", "))}.` : "Nothing the market wants. Fish, squid, tuna, berries, ore, wood and stone all sell."}</div>`
       }</div>
       <h3>Buy</h3>
-      <div class="recipes">${buy
+      <div class="recipes">${buy.length ? "" : `<div class="muted">Nothing for sale at this stall.</div>`}${buy
         .map(([id, p]) => {
           const full = inv.count(id) >= ITEMS[id].stack;
           return `<div class="recipe ${inv.count("coin") >= p && !full ? "" : "locked"}"><div class="out"><span class="icon">${iconHtml(id)}</span><div><b>${esc(ITEMS[id].name)}</b><div class="muted small">${esc(ITEMS[id].desc)}</div></div></div>

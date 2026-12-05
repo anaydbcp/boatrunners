@@ -1,6 +1,7 @@
 // Places everything on the island using only Quaternius MegaKit assets:
 // An Vĩnh village + harbour dock, An Hải hamlet, Đảo Bé hamlet, fields, rock paths,
 // and the nature scatter (trees, bushes, rocks, flowers) + near-player grass.
+import type { TradeId } from "../../shared/items";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RAPIER as R, type Physics } from "../engine/physics";
@@ -56,6 +57,8 @@ export interface StationSpot {
   yard?: number;
   /** markets: which price list */
   market?: "anvinh" | "quangngai";
+  /** market stalls: what this one deals in (none: the whole market) */
+  trade?: TradeId;
   /** ferry landings: where the boatman takes you */
   dest?: { x: number; y: number; z: number; yaw: number; name: string };
   /** set for stations players built (structure id) */

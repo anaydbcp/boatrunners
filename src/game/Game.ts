@@ -34,7 +34,7 @@ import { SettingsPanel } from "../ui/SettingsPanel";
 import { Notice } from "../ui/Notice";
 import { Inventory } from "./Inventory";
 import { Hotbar } from "../ui/Hotbar";
-import { ITEMS, RECIPES, STARTER_INV, STATION_NAMES, type ItemId, FOOD } from "../../shared/items";
+import { ITEMS, RECIPES, STARTER_INV, STATION_NAMES, TRADES, type ItemId, FOOD } from "../../shared/items";
 import { CraftingPanel } from "../ui/CraftingPanel";
 import { CHART_COST, GREAT_COST, MapView } from "../ui/MapView";
 import { MapBoards } from "../world/MapBoards";
@@ -2281,7 +2281,9 @@ export class Game {
       this.quests?.flag("board");
       this.board?.open(() => this.resume());
     } else if (kind === "market") {
-      this.market!.market = this.nearestStation()?.market ?? "anvinh";
+      const st = this.nearestStation();
+      this.market!.market = st?.market ?? "anvinh";
+      this.market!.trade = st?.trade ?? null;
       this.market?.open(() => this.resume());
     } else if (kind === "shipwright") {
       this.shipwright!.yard = YARDS[this.nearestStation()?.yard ?? 0];
@@ -3120,7 +3122,7 @@ export class Game {
     if (npc) return this.hud!.setPrompt(`E — talk to ${npc.name}`);
     if (st)
       return this.hud!.setPrompt(
-        st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? "E — trade at the market" : st.kind === "shipwright" ? `E — talk to ${YARDS[st.yard ?? 0].wright} (ships: build, repair, lay up, insure)` : st.kind === "cartography" ? this.chartPrompt() : st.kind === "bigmap" ? this.greatPrompt() : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
+        st.kind === "ferry" ? `E — take the ferry to ${st.dest!.name} (🪙 ${FERRY_FARE})` : st.kind === "quests" ? "E — read the guild's quest board" : st.kind === "market" ? (st.trade ? `E — trade at the stall (${TRADES[st.trade].name.toLowerCase()})` : "E — trade at the market") : st.kind === "shipwright" ? `E — talk to ${YARDS[st.yard ?? 0].wright} (ships: build, repair, lay up, insure)` : st.kind === "cartography" ? this.chartPrompt() : st.kind === "bigmap" ? this.greatPrompt() : `E — use the ${STATION_NAMES[st.kind].toLowerCase()}`,
       );
     const n = this.nearestBoat();
     const held = this.inv?.held as ItemId | null;

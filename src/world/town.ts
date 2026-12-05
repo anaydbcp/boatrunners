@@ -1,6 +1,8 @@
 // Quảng Ngãi, the market town on the Trà Khúc: laid out as ordinary building records (the same ones players
 // build), so it gets houses with residents, lamp posts, market stalls, working stations and a river jetty for free.
 import type { Structure } from "../../shared/buildings";
+import type { TradeId } from "../../shared/items";
+import { layoutOf } from "./castleLayout";
 import { BRIDGE, mainlandHeight, PALACES, TOWN, VILLAGES } from "./mainland";
 
 /** The end of the town jetty on the Trà Khúc (deck height 1.25): where the ferry from An Vĩnh lands. */
@@ -55,7 +57,7 @@ export interface Settlement {
   x: number;
   z: number;
   structures: () => Structure[];
-  stations: { kind: "market" | "quests"; x: number; z: number; market?: "anvinh" | "quangngai" }[];
+  stations: { kind: "market" | "quests"; x: number; z: number; market?: "anvinh" | "quangngai"; trade?: TradeId }[];
 }
 
 function layoutVillage(v: (typeof VILLAGES)[number]): Structure[] {
@@ -155,9 +157,24 @@ export function stallLocal(s: { x: number; z: number; yaw: number }, lx: number,
   return { x: s.x + lx * c + lz * n, z: s.z - lx * n + lz * c };
 }
 
-/** Every market stall is a shop: its seller stands behind the counter and you trade (E) standing in front of it. */
-function stallMarkets(list: Structure[]): Settlement["stations"] {
-  return list.filter((s) => s.kind === "stall").map((s) => ({ kind: "market" as const, ...stallLocal(s, 0, 1.5), market: "quangngai" as const }));
+/**
+ * Every market stall is a shop: its seller stands behind the counter and you trade (E) standing in front of it.
+ * Each deals in its own line of goods (`trades`, in stall order, repeating).
+ */
+function stallMarkets(list: Structure[], trades: TradeId[]): Settlement["stations"] {
+  return list
+    .filter((s) => s.kind === "stall")
+    .map((s, i) => ({ kind: "market" as const, ...stallLocal(s, 0, 1.5), market: "quangngai" as const, trade: trades[i % trades.length] }));
+}
+
+/** The market stands outside a village castle's main gate (Palace.townOutside): castle-local spots and trades. */
+const GATE_TRADES: TradeId[] = ["fish", "produce", "iron", "chandler", "curios", "produce", "fish", "chandler"];
+function gateStands(p: (typeof PALACES)[number]) {
+  const hd = layoutOf(p).hd;
+  const out: { lx: number; lz: number; side: number; trade: TradeId }[] = [];
+  let k = 0;
+  for (let i = 0; i < 4; i++) for (const side of [-1, 1]) out.push({ lx: side * 8.5, lz: hd + 32 + i * 6, side, trade: GATE_TRADES[k++] });
+  return out;
 }
 
 /** A stall with somebody selling at it: where they stand and which way they face (character yaw, faces -z at 0). */
@@ -180,6 +197,8 @@ export function sellerSpots(): SellerSpot[] {
     const cart = { ...palaceLocal(p, -14, 2), yaw: p.yaw + Math.PI / 2 };
     out.push({ id: `${p.id}_stall`, ...stallLocal(stall, 0, -1.05), yaw: stall.yaw + Math.PI });
     out.push({ id: `${p.id}_cart`, ...stallLocal(cart, -0.6, -1.05), yaw: cart.yaw + Math.PI });
+    // a seller behind each market stand outside the gate, facing the street
+    for (const [i, g] of gateStands(p).entries()) out.push({ id: `${p.id}_gate${i}`, ...palaceLocal(p, g.side * 9.9, g.lz), yaw: p.yaw + g.side * (Math.PI / 2) });
   }
   return out;
 }
@@ -190,9 +209,9 @@ export const SETTLEMENTS: Settlement[] = [
     x: TOWN.x,
     z: TOWN.z,
     structures: townLayout,
-    stations: [...stallMarkets(townLayout()), { kind: "quests", x: TOWN_SQUARE.x - 12, z: TOWN_SQUARE.z + 2 }],
+    stations: [...stallMarkets(townLayout(), ["fish", "produce", "iron", "chandler"]), { kind: "quests", x: TOWN_SQUARE.x - 12, z: TOWN_SQUARE.z + 2 }],
   },
-  { id: "cd", x: VILLAGES[0].x, z: VILLAGES[0].z, structures: () => layoutVillage(VILLAGES[0]), stations: stallMarkets(layoutVillage(VILLAGES[0])) },
+  { id: "cd", x: VILLAGES[0].x, z: VILLAGES[0].z, structures: () => layoutVillage(VILLAGES[0]), stations: stallMarkets(layoutVillage(VILLAGES[0]), ["fish"]) },
   { id: "nn", x: VILLAGES[1].x, z: VILLAGES[1].z, structures: () => layoutVillage(VILLAGES[1]), stations: [] },
   { id: "br", x: BRIDGE.x, z: (BRIDGE.z0 + BRIDGE.z1) / 2, structures: layoutBridge, stations: [] },
   ...VILLAGES.filter((v) => v.kind === "farming").map((v) => ({
@@ -200,7 +219,7 @@ export const SETTLEMENTS: Settlement[] = [
     x: v.x,
     z: v.z,
     structures: () => layoutFarming(v),
-    stations: [...stallMarkets(layoutFarming(v)), { kind: "quests" as const, x: v.x - 14, z: v.z + 2 }],
+    stations: [...stallMarkets(layoutFarming(v), ["produce", "iron"]), { kind: "quests" as const, x: v.x - 14, z: v.z + 2 }],
   })),
   ...PALACES.map((p) => {
     const m = palaceLocal(p, -12, 8), b = palaceLocal(p, 13, 11.8);
@@ -211,8 +230,10 @@ export const SETTLEMENTS: Settlement[] = [
       structures: () => layoutPalace(p),
       stations: [
         { kind: "market" as const, x: m.x, z: m.z, market: "quangngai" as const },
-        { kind: "market" as const, ...palaceLocal(p, -12.4, 2.4), market: "quangngai" as const },
+        { kind: "market" as const, ...palaceLocal(p, -12.4, 2.4), market: "quangngai" as const, trade: "produce" as const },
         { kind: "quests" as const, x: b.x, z: b.z },
+        // the stands outside the gate: step up to one from the street
+        ...gateStands(p).map((g) => ({ kind: "market" as const, ...palaceLocal(p, g.side * 6.4, g.lz), market: "quangngai" as const, trade: g.trade })),
       ],
     };
   }),
