@@ -364,6 +364,16 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
 .vitals .hp-num { font-weight: 800; font-size: 14px; min-width: 2.4em; font-variant-numeric: tabular-nums; }
 .vitals .fed-tag { grid-column: 2 / span 2; font-size: 12px; font-weight: 600; color: #ffd27a; display: none; }
 .vitals.fed .fed-tag { display: block; }
+/* strength left for swimming (only shown in the water, or while you get your breath back) */
+.vitals .breath { grid-column: 1 / span 3; display: none; align-items: center; gap: 8px; margin-top: 4px; }
+.vitals .breath span { font-size: 16px; width: 26px; text-align: center; }
+.vitals .breath-track { width: 210px; height: 9px; border-radius: 99px; overflow: hidden; background: rgba(10, 30, 50, .55); border: 1px solid rgba(160, 220, 255, .35); }
+.vitals .breath-fill { height: 100%; width: 100%; background: linear-gradient(180deg, #bfeaff, #4fb0e8 60%, #2a7fc0); transition: width .3s; }
+.vitals.swimming .breath { display: flex; }
+.vitals.tiring .breath-fill { animation: pulse .5s infinite alternate; background: linear-gradient(180deg, #ffd0c0, #e86a4f); }
+/* going under: the edges close in, dark and watery */
+.drown { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .25s;
+  background: radial-gradient(ellipse at center, rgba(10, 40, 60, 0) 25%, rgba(8, 40, 64, .75) 70%, rgba(2, 14, 24, .97) 100%); }
 .vitals.low .heart { animation: beat .7s infinite; }
 .vitals.low .health-fill { animation: pulse .8s infinite alternate; }
 @keyframes beat { 0%, 100% { transform: scale(1); } 30% { transform: scale(1.25); } }

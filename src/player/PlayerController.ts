@@ -66,6 +66,9 @@ export class PlayerController {
   }
   private slideDir = { x: 0, z: 0 };
   private slideCd = 0;
+  /** 0 … 1: too tired to keep your head up (drowning, see Game.updateDrowning): you sink and bob under */
+  sinking = 0;
+  private sinkPhase = 0;
   /** 0 … 1: how far the body is down (sliding), for the camera's eye height */
   crouch = 0;
 
@@ -206,7 +209,9 @@ export class PlayerController {
       const spd = sprint ? SWIM_FAST : SWIM;
       dx = wx * spd * dt;
       dz = wz * spd * dt;
-      const floatY = surface - 1.3; // head just above water
+      // head just above water (or, worn out, slipping under it and fighting back up)
+      this.sinkPhase += dt * 2.3;
+      const floatY = surface - 1.3 - this.sinking * (0.2 + 0.16 * Math.sin(this.sinkPhase) + 0.08 * Math.sin(this.sinkPhase * 2.7));
       // swimming into a bank no higher than your chest above the water (a moat wall, a rocky ledge): haul out onto it
       if (wlen > 0.1) {
         const lx = this.pos.x + (wx / wlen) * 1.4, lz = this.pos.z + (wz / wlen) * 1.4;
@@ -225,7 +230,7 @@ export class PlayerController {
           return;
         }
       }
-      if (input.isDown("Space") || input.pad.a) this.vy = Math.min(3, (floatY + 0.35 - this.pos.y) * 4 + 1);
+      if ((input.isDown("Space") || input.pad.a) && this.sinking < 0.5) this.vy = Math.min(3, (floatY + 0.35 - this.pos.y) * 4 + 1);
       else this.vy = THREE.MathUtils.clamp((floatY - this.pos.y) * 3, -2.5, 2.5);
       dy = this.vy * dt;
     }

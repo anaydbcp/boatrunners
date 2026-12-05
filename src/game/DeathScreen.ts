@@ -18,6 +18,7 @@ export interface DeathInfo {
 /** "pirate" → "Cut down by a pirate", by what hit you last. */
 export function causeOfDeath(what: string | undefined, swimming: boolean): string {
   if (!what) return swimming ? "You went under" : "You were knocked out";
+  if (what === "drowning") return "You drowned";
   const a = /^[aeiou]/i.test(what) ? "an" : "a";
   if (/shark/.test(what)) return `Taken by ${a} ${what}`;
   if (/boar|buffalo/.test(what)) return `Gored by ${a} ${what}`;

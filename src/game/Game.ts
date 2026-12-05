@@ -1822,6 +1822,7 @@ export class Game {
         if (res && this.toolPick(res)) this.swingCd = 0.5;
       }
       this.updateCombat(dt, held);
+      this.updateDrowning(dt);
       this.updateBuilding(held, t);
       const raid = this.updateRaid(p.pos, t);
       this.wildlife?.update(dt, this.wildPlayers(p, input.suspended), p.pos, this.sky.night, t, raid);
@@ -2475,6 +2476,8 @@ export class Game {
     const wake = () => {
       this.corpse = null;
       this.hp = 100;
+      this.breath = 1;
+      p.sinking = 0;
       this.hud?.setHealth(this.hp, 100);
       this.respawn((at) => `You come to in ${at}…${lost ? ` (dropped 🪙 ${lost})` : ""}`);
       this.input.lock();
@@ -2499,6 +2502,51 @@ export class Game {
       this.cam?.kick(Math.max(0, 0.55 - d / 40));
     } else if (what === "vanish" || what === "appear") this.audio.vanish(vol, what === "appear");
     else this.audio.hit(what === "kill");
+  }
+
+  /**
+   * Swimming wears you out (about two minutes at a steady stroke; much less swimming flat out or in a storm, more
+   * just treading water). Run out of strength and you start going under: you lose health until you drown, unless
+   * you make it to land or a boat. On dry land (or aboard) your strength comes back in a few seconds.
+   */
+  private breath = 1;
+  private breathWarned = 0;
+  private nextGurgle = 0;
+  private updateDrowning(dt: number) {
+    const p = this.player;
+    if (!p) return;
+    const swimming = p.mode === "swim" && !this.myBoat && !this.myRide && !this.deathScreen?.active;
+    if (swimming) {
+      const pace = p.speed > 3 ? 2.4 : p.speed > 0.4 ? 1 : 0.55;
+      this.breath = Math.max(0, this.breath - (dt / 120) * pace * (1 + 0.9 * this.wx.storm));
+    } else {
+      if (this.breath < 0.15 && this.breathWarned === 2) this.audio.gasp();
+      this.breath = Math.min(1, this.breath + dt / 5);
+      this.breathWarned = 0;
+    }
+    const under = swimming && this.breath <= 0;
+    p.sinking += ((under ? 1 : 0) - p.sinking) * Math.min(1, dt * 1.5);
+    if (swimming && this.breath < 0.3 && this.breathWarned === 0) {
+      this.breathWarned = 1;
+      this.hud?.toast("🫧 You're tiring! Get to land or a boat before your strength gives out.");
+    }
+    if (under) {
+      if (this.breathWarned < 2) {
+        this.breathWarned = 2;
+        this.hud?.toast("🌊 You're going under!");
+      }
+      // drowning: health drains away (and doesn't come back while you're under)
+      this.hp -= 9 * dt;
+      this.lastHurt = performance.now();
+      const now = performance.now();
+      if (now > this.nextGurgle) {
+        this.nextGurgle = now + 900 + Math.random() * 700;
+        this.audio.gurgle();
+      }
+      if (this.hp <= 0) return this.die("drowning");
+      this.hud?.setHealth(this.hp, 100);
+    }
+    this.hud?.setBreath(swimming || this.breath < 1 ? this.breath : null, p.sinking * 0.85);
   }
 
   /** Eat `id` (or, with none given, the best food you have). */
