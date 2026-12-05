@@ -46,6 +46,7 @@ import { GameAudio, type Surface } from "./Audio";
 import { Npcs } from "./Npcs";
 import { Wildlife, type CombatSound, type WildRaid } from "./Wildlife";
 import { CombatFx } from "./CombatFx";
+import { BLOOD_RED } from "./BloodFx";
 import { impostorLight } from "../world/Impostors";
 import { Structures } from "../world/Structures";
 import { SETTLEMENTS, TOWN_SQUARE, townJettyEnd } from "../world/town";
@@ -1843,7 +1844,7 @@ export class Game {
       if (this.gathering && performance.now() > this.gathering.until) this.finishGather();
       this.updateRegrow(dt);
       this.fx?.update(dt);
-      this.cfx?.update(dt);
+      this.cfx?.update(dt, this.ctx.camera);
       // axe / pickaxe: hold left click to keep swinging at the tree or rock in front of you
       if ((held === "axe" || held === "pickaxe") && this.useHeld() && this.swinging <= 0 && performance.now() >= this.hitCd) {
         const res = this.nearestGatherable();
@@ -2423,6 +2424,11 @@ export class Game {
     this.hud?.hurtFlash();
     this.audio.ouch();
     this.cam?.kick(Math.min(0.7, 0.2 + dmg / 45));
+    if (dmg >= 4) {
+      const away = new THREE.Vector3(p.pos.x - from.x, 0, p.pos.z - from.z);
+      if (away.lengthSq() < 1e-4) away.set(0, 0, 1);
+      this.cfx?.blood.spill(p.pos.clone().setY(p.pos.y + 1.1), away.normalize(), p.mode === "swim" ? null : p.pos.y, 0.6);
+    }
     const push = new THREE.Vector3(p.pos.x - from.x, 0, p.pos.z - from.z).setLength(1.1);
     if (p.mode === "walk" && this.naval?.deckAt(p.pos.x, p.pos.z) == null) p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
     if (this.hp <= 0) return this.die(what);
@@ -2561,10 +2567,14 @@ export class Game {
       const counter = performance.now() < this.counterUntil;
       const dmg = Math.round(weapon.dmg * (counter ? 1.75 : 1));
       const at = p.pos.clone().addScaledVector(dir, 1.6).add(new THREE.Vector3(0, 1.2, 0));
-      const landed = (where: THREE.Vector3, flesh: boolean, kill = false) => {
+      // flesh: how it bleeds (colour), the ground under it (null: in the water), how big a pool it leaves
+      const landed = (where: THREE.Vector3, flesh: { blood: number; ground: number | null; big: number; at: THREE.Vector3 } | null, kill = false) => {
         this.audio.blade(kind, counter);
-        this.fx?.burst(where, 0x8a1010, flesh ? 7 : 3, 2);
-        this.cfx?.sparks(where, counter ? 0x9ee8ff : 0xffc46a, counter || kill ? 26 : 14, counter ? 9 : 7, dir);
+        if (flesh) {
+          this.cfx?.blood.spill(where, dir, flesh.ground, kill ? 2.4 : counter ? 1.8 : 1, flesh.blood);
+          if (kill && flesh.ground !== null) window.setTimeout(() => this.cfx?.blood.pool(flesh.at, flesh.ground!, flesh.blood, flesh.big), 700);
+        } else this.fx?.burst(where, 0x3a2a20, 4, 2);
+        this.cfx?.sparks(where, counter ? 0x9ee8ff : 0xffc46a, counter || kill ? 22 : flesh ? 8 : 14, counter ? 9 : 7, dir);
         this.cam?.kick(kill ? 0.42 : counter ? 0.38 : 0.2);
         if (counter) {
           this.counterUntil = 0;
@@ -2573,16 +2583,17 @@ export class Game {
       };
       if (this.perils?.melee(p.pos, dir, weapon.range, dmg)) {
         this.audio.hit();
-        landed(at, false);
+        landed(at, null);
         return;
       }
       const hit = this.wildlife?.attack(p.pos, dir, weapon.range, dmg, this.myId, weapon.arc, counter);
-      if (hit) return landed(hit.pos.clone().setY(hit.pos.y + 1.15 * hit.scale), true, hit.kill); // (its sound and number come from Wildlife)
+      // (its sound and number come from Wildlife)
+      if (hit) return landed(hit.pos.clone().setY(hit.pos.y + 1.15 * hit.scale), { blood: hit.blood, ground: hit.ground, big: hit.big, at: hit.pos.clone() }, hit.kill);
       // villagers can be cut down too (they flee, and so does anyone who saw it)
       const v = this.npcs?.strike(p.pos, dir, weapon.range, dmg);
       if (v) {
         this.audio.hit(v.killed);
-        landed(at, true, v.killed);
+        landed(at.clone().setY(p.pos.y + 1.15), { blood: BLOOD_RED, ground: p.pos.y, big: 1.3, at: p.pos.clone().addScaledVector(dir, 1.4) }, v.killed);
         if (v.killed) this.hud?.toast(`${v.name} falls. The villagers scatter in terror.`);
       }
     }, this.swingDur * 500);

@@ -4,6 +4,7 @@
 import * as THREE from "three";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import "../ui/combat.css";
+import { BloodFx } from "./BloodFx";
 
 /** A damage number over `pos` (world), rising and fading (`kind`: a killing blow is bigger and gold; a counter is bigger still). */
 export function damageNumber(scene: THREE.Scene, pos: THREE.Vector3, n: number, kind: "hit" | "kill" | "hurt" | "crit" = "hit") {
@@ -72,7 +73,11 @@ export class CombatFx {
   private wallTex = gradientTexture([[0, "rgba(255,255,255,1)"], [0.25, "rgba(255,255,255,0.75)"], [1, "rgba(255,255,255,0)"]]);
   private laneTex = gradientTexture([[0, "rgba(255,255,255,0.95)"], [0.12, "rgba(255,255,255,0.25)"], [0.5, "rgba(255,255,255,0.12)"], [0.88, "rgba(255,255,255,0.25)"], [1, "rgba(255,255,255,0.95)"]], 4, 64, true);
 
+  /** droplets, mist, splats and pools */
+  readonly blood: BloodFx;
+
   constructor(private scene: THREE.Scene) {
+    this.blood = new BloodFx(scene);
     const mat = new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false });
     this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, CombatFx.CAP);
     this.mesh.count = 0;
@@ -183,7 +188,8 @@ export class CombatFx {
     };
   }
 
-  update(dt: number) {
+  update(dt: number, camera: THREE.Camera) {
+    this.blood.update(dt, camera);
     const ps = this.parts;
     let w = 0;
     for (let i = 0; i < ps.length; i++) {

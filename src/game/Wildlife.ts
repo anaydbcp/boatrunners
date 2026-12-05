@@ -18,6 +18,19 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { CharacterView } from "../player/CharacterView";
 import { addGlow, assignRing, MAX_ATTACKERS, RECOVER_SECS, STRIKE_SECS, swordClipTime, WEDGE, type Glow } from "./PirateTactics";
 import { damageNumber, type CombatFx, type LaneFx, type RingFx } from "./CombatFx";
+import { BLOOD_RED, ICHOR } from "./BloodFx";
+
+/** What a blow struck: where it stands, whether it fell, its size (for where the wound is), how it bleeds. */
+export interface StrikeResult {
+  pos: THREE.Vector3;
+  kill: boolean;
+  scale: number;
+  blood: number;
+  /** the ground under it (null: in the water) */
+  ground: number | null;
+  /** how big a pool it leaves */
+  big: number;
+}
 
 type Kind = "boar" | "buffalo" | "shark" | "egret" | "pirate" | "skeleton" | "warlord";
 const NAMES: Record<Kind, string> = { boar: "wild boar", buffalo: "buffalo", shark: "shark", egret: "egret", pirate: "pirate", skeleton: "drowned crewman", warlord: "warlord" };
@@ -637,7 +650,7 @@ export class Wildlife {
    * Strike from `from` toward `dir` (horizontal unit vector) as player `by`. The host applies damage directly;
    * others send the hit to the host (and show a stagger right away). Returns true if something was hit.
    */
-  attack(from: THREE.Vector3, dir: THREE.Vector3, range: number, dmg: number, by: string, arc = 0.45, crit = false): { pos: THREE.Vector3; kill: boolean; scale: number } | null {
+  attack(from: THREE.Vector3, dir: THREE.Vector3, range: number, dmg: number, by: string, arc = 0.45, crit = false): StrikeResult | null {
     // one blow lands on one foe: the nearest one in front of you (within `arc`: the cosine of how far off line)
     let best: Animal | null = null, bd = Infinity, bx = 0, bz = 0;
     for (const a of this.list) {
@@ -670,7 +683,15 @@ export class Wildlife {
       this.ev.sendHit(best.id, dmg);
       if (isCrew(best.kind)) this.staggerLocal(best);
     }
-    return { pos: best.pos, kill, scale: best.kind === "warlord" ? 1.45 : best.kind === "shark" ? 0.3 : best.kind === "boar" ? 0.45 : 1 };
+    const drowned = best.kind === "skeleton" || best.boss === "dg";
+    return {
+      pos: best.pos,
+      kill,
+      scale: best.kind === "warlord" ? 1.45 : best.kind === "shark" ? 0.3 : best.kind === "boar" ? 0.45 : 1,
+      blood: drowned ? ICHOR : BLOOD_RED,
+      ground: best.kind === "shark" ? null : best.pos.y,
+      big: best.kind === "warlord" ? 1.8 : best.kind === "boar" ? 0.9 : best.kind === "buffalo" ? 2 : 1.3,
+    };
   }
 
   /** A pirate reels from a blow (unless it's still steadying itself from the last one): its wind-up is broken. */
