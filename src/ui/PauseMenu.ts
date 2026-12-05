@@ -63,7 +63,7 @@ export class PauseMenu {
         <div class="row">
           <button data-act="resume">Resume <span class="key-hint">Esc</span></button>
           <button class="ghost" data-act="settings">Settings</button>
-          <button class="ghost" data-act="respawn">Return to spawn</button>
+          <button class="ghost" data-act="respawn">Go to the nearest village</button>
           <button class="ghost" data-act="recall">Recall my boat</button>
           ${this.o.tutorialActive() ? `<button class="ghost" data-act="skiptut">Skip tutorial</button>` : ""}
           <button class="ghost" data-act="leave">Leave world</button>

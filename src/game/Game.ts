@@ -46,7 +46,7 @@ import { Npcs } from "./Npcs";
 import { Wildlife, type WildRaid } from "./Wildlife";
 import { impostorLight } from "../world/Impostors";
 import { Structures } from "../world/Structures";
-import { SETTLEMENTS, townJettyEnd } from "../world/town";
+import { SETTLEMENTS, TOWN_SQUARE, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
 import { Fleet } from "../world/Fleet";
 import { type Raid } from "./Raids";
@@ -69,7 +69,7 @@ import type { StationSpot } from "../world/Dressing";
 import { HARBOUR } from "../../shared/harbour";
 
 const FERRY_FARE = 15;
-import { coastX, PIRATE_ISLE, TOWN } from "../world/mainland";
+import { coastX, PALACES, PIRATE_ISLE, TOWN, VILLAGES } from "../world/mainland";
 import { castleFloorAt } from "../world/castleLayout";
 import { Castles } from "./Castles";
 import { PirateFort } from "../world/PirateFort";
@@ -87,7 +87,7 @@ import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
 import { BP, type BlueprintId, type Structure } from "../../shared/buildings";
-import { BIOME, sampleField } from "../world/island";
+import { BIOME, PLACES, sampleField } from "../world/island";
 
 /**
  * What E does at each kind of gatherable and what it gives. Trees and rocks need the right tool in hand and a few
@@ -653,7 +653,7 @@ export class Game {
         this.resume();
       },
       onRespawn: () => {
-        this.respawn("Back at An Vĩnh harbour.");
+        this.respawn((at) => `Back at ${at}.`);
         this.resume();
       },
     });
@@ -1463,7 +1463,9 @@ export class Game {
     if (dist !== undefined) this.cam!.distance = dist;
   }
 
-  private respawn(msg: string) {
+  /** Knocked out / lost at sea / stuck: you come to at home if you have one, otherwise in the nearest village. */
+  private respawn(msg: (place: string) => string) {
+    const from = this.player!.pos.clone();
     if (this.myBoat) this.exitBoat();
     if (this.myRide) this.leaveRide();
     this.horses?.dismount();
@@ -1475,9 +1477,55 @@ export class Game {
       this.hud?.toast("🏠 You come to at home.");
       return;
     }
-    const s = this.lySon.spawn;
-    this.player!.teleport(s.x, s.y + 0.1, s.z);
-    this.hud?.toast(msg);
+    const t = this.respawnTarget(from);
+    const c = this.clearSpot(t);
+    this.player!.teleport(c.x, this.world.heightAt(c.x, c.z) + 0.4, c.z);
+    this.hud?.toast(msg(t.name));
+  }
+
+  /** Friendly places you can come to (not the boss castles' burnt villages), with their buildings to keep clear of. */
+  private respawnPlaces: { name: string; x: number; z: number; avoid: { x: number; z: number }[] }[] | null = null;
+  /** The nearest friendly village to `from`, skipping one the pirates are raiding right now. */
+  private respawnTarget(from: THREE.Vector3) {
+    if (!this.respawnPlaces) {
+      const built = (id: string) => SETTLEMENTS.find((s) => s.id === id)?.structures() ?? [];
+      this.respawnPlaces = [
+        { name: "An Vĩnh", x: PLACES.village.x, z: PLACES.village.z, avoid: [] },
+        { name: "An Hải", x: PLACES.anHai.x, z: PLACES.anHai.z, avoid: [] },
+        { name: TOWN.name, x: TOWN_SQUARE.x, z: TOWN_SQUARE.z, avoid: built("qn") },
+        ...VILLAGES.filter((v) => v.kind === "fishing" || v.kind === "hamlet" || v.kind === "farming").map((v) => ({ name: v.name, x: v.x, z: v.z, avoid: built(v.id) })),
+        ...PALACES.map((c) => {
+          // the castle courtyard, by the guild board
+          const q = SETTLEMENTS.find((s) => s.id === c.id)?.stations.find((s) => s.kind === "quests");
+          return { name: c.name, x: q?.x ?? c.x, z: q?.z ?? c.z, avoid: built(c.id) };
+        }),
+      ];
+    }
+    const raid = this.lastRaid && this.raidBeaten !== this.lastRaid.id ? this.lastRaid.target.land : null;
+    let best = this.respawnPlaces[0], bd = Infinity;
+    for (const pl of this.respawnPlaces) {
+      if (raid && Math.hypot(pl.x - raid[0], pl.z - raid[1]) < 120) continue;
+      const d = Math.hypot(pl.x - from.x, pl.z - from.z);
+      if (d < bd) [best, bd] = [pl, d];
+    }
+    return best;
+  }
+
+  /** Open dry ground near a village's centre: clear of its houses (laid out or already built) and out of the water. */
+  private clearSpot(pl: { x: number; z: number; avoid: { x: number; z: number }[] }) {
+    const probe = new R.Capsule(0.5, 0.35);
+    for (let r = 0; r <= 30; r += 2) {
+      const n = r === 0 ? 1 : Math.ceil(r * 1.5);
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const x = pl.x + Math.cos(a) * r, z = pl.z + Math.sin(a) * r;
+        const h = this.world.heightAt(x, z);
+        if (h < 0.5 || pl.avoid.some((s) => Math.hypot(s.x - x, s.z - z) < 6)) continue;
+        if (this.physics.world.intersectionWithShape({ x, y: h + 1.2, z }, Game.ID_ROT, probe, undefined, undefined, this.player?.collider)) continue;
+        return { x, z };
+      }
+    }
+    return { x: pl.x, z: pl.z };
   }
 
   private camProbe = new R.Ball(0.22);
@@ -1770,7 +1818,7 @@ export class Game {
       if (input.pressed("KeyE") || input.padPressed.x) this.interact();
       this.updatePrompt();
       this.hud!.setHeading(THREE.MathUtils.radToDeg(-this.cam!.yaw));
-      if (p.pos.y < -70) this.respawn("Lost at sea… washed up at An Vĩnh harbour.");
+      if (p.pos.y < -70) this.respawn((at) => `Lost at sea… washed up at ${at}.`);
       this.remotes!.update(dt, now, this.sky.night);
       this.netSend(dt);
       this.updatePlace(dt, p.pos);
@@ -2278,11 +2326,11 @@ export class Game {
       this.corpse = null;
       this.hp = 100;
       this.hud?.setHealth(this.hp, 100);
-      this.respawn(`You come to on the An Vĩnh beach…${lost ? ` (dropped 🪙 ${lost})` : ""}`);
+      this.respawn((at) => `You come to in ${at}…${lost ? ` (dropped 🪙 ${lost})` : ""}`);
       this.input.lock();
     };
     if (!this.deathScreen) return wake();
-    this.deathScreen.show({ cause: causeOfDeath(what, swimming), lost: lost ? [`🪙 −${lost} coins`] : [], where: home ? "You'll come to at home." : "You'll come to on the An Vĩnh beach." }, wake);
+    this.deathScreen.show({ cause: causeOfDeath(what, swimming), lost: lost ? [`🪙 −${lost} coins`] : [], where: home ? "You'll come to at home." : `You'll come to in ${this.respawnTarget(p.pos).name}.` }, wake);
   }
 
   /** Combat sounds out in the world, by how close they are. */
