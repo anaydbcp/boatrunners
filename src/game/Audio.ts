@@ -103,9 +103,11 @@ export class GameAudio {
   thunder(delay: number) {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running") return;
+    const near = delay < 0.6; // a close strike: a sharp crack ahead of the boom, and a longer roll after it
     window.setTimeout(() => {
-      this.burst("lowpass", 160, 0.5, 0.05, 2.6, 0.9, 0.6);
-      this.burst("lowpass", 420, 0.6, 0.01, 0.9, 0.35);
+      if (near) this.burst("bandpass", 1600, 0.4, 0.003, 0.35, 0.55);
+      this.burst("lowpass", 160, 0.5, 0.05, near ? 3.6 : 2.6, near ? 1 : 0.7, 0.6);
+      this.burst("lowpass", 420, 0.6, 0.01, 0.9, near ? 0.45 : 0.25);
     }, delay * 1000);
   }
 

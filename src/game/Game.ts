@@ -285,9 +285,16 @@ export class Game {
     sea.scale = Math.min(4, (1 + 1.5 * w.storm + 0.15 * w.rain) * swellScale(roughness(camPos.x, camPos.z)));
     this.rain?.update(t, camPos, w, false);
     this.audio.setWeather(w.rain, w.storm);
-    if (w.storm > 0.6 && Math.random() < dt / 14) {
-      this.sky.flash = 1;
-      this.audio.thunder(0.4 + Math.random() * 3);
+    // lightning: now and then in a storm, every few seconds in the worst of one; a near strike flickers (a flash,
+    // a dark beat, a second flash) and its thunder cracks almost at once, a far one is a dim glow and a late rumble
+    if (w.storm > 0.6 && Math.random() < dt / (w.storm > 0.9 ? 5 : 12)) {
+      const near = Math.random() < (w.storm > 0.9 ? 0.45 : 0.2);
+      this.sky.flash = near ? 1.3 : 0.55;
+      if (near) {
+        window.setTimeout(() => (this.sky.flash = 0.15), 70);
+        window.setTimeout(() => (this.sky.flash = 1.1), 150);
+      }
+      this.audio.thunder(near ? 0.15 + Math.random() * 0.4 : 1.5 + Math.random() * 3);
     }
     if (this.mode === "play" && w.kind !== prev && this.hud)
       this.hud.toast(w.kind === "storm" ? "⛈ A storm is coming in: the sea is getting rough. Make for shore!" : w.kind === "squall" ? "🌧 A rain squall is blowing in." : "🌤 The rain is clearing.");
