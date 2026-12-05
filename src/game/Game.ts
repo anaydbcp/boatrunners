@@ -71,6 +71,7 @@ import { Perils } from "./Perils";
 import { Antics } from "./Antics";
 import { Finds } from "./Finds";
 import { Minigames } from "./Minigames";
+import { Strangers } from "./Strangers";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
@@ -198,6 +199,7 @@ export class Game {
   private antics: Antics | null = null;
   private finds: Finds | null = null;
   private games: Minigames | null = null;
+  private strangers: Strangers | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -413,7 +415,7 @@ export class Game {
         this.session!.net.send({ t: "board", id: b.id });
       },
       launchShip: (x, z, yaw) => this.session?.net.send({ t: "launch", x, z, yaw, kind: "sloop" }),
-      ballHit: (p, mine) => this.perils?.ballHit(p, mine) ?? false,
+      ballHit: (p, mine) => (this.perils?.ballHit(p, mine) ?? false) || (this.strangers?.ballHit(p, mine) ?? false),
       seaExtra: (x, z) => this.perils?.seaExtra(x, z) ?? 0,
     });
     this.wildlife.groundAt = this.naval.deckAt;
@@ -456,6 +458,22 @@ export class Game {
       inv: () => this.inv,
       naval: () => this.naval,
       send: (m) => this.session?.net.send(m),
+      chat: (text) => this.hud?.chat("", text, true),
+    });
+    this.strangers = new Strangers({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      audio: this.audio,
+      now: () => (this.session ? this.session.net.now() : Date.now()),
+      myId: () => this.myId,
+      player: () => this.player,
+      myBoat: () => this.myBoat,
+      myRide: () => this.myRide,
+      hud: () => this.hud,
+      inv: () => this.inv,
+      naval: () => this.naval,
+      send: (m) => this.session?.net.send(m),
+      nameOf: (id) => this.remotes?.nameOf(id) ?? this.summary?.members.find((m) => m.id === id)?.name ?? "Someone",
       chat: (text) => this.hud?.chat("", text, true),
     });
     this.games = new Minigames({
@@ -606,7 +624,7 @@ export class Game {
     this.mapView = new MapView(this.hud.el, this.world, this.dressing.stations);
     this.mapView.setWorld(w.world.id);
     this.finds?.setWorld(w.world.id);
-    this.mapView.marks = () => [...(this.finds?.marks() ?? []), ...(this.perils?.marks() ?? [])];
+    this.mapView.marks = () => [...(this.finds?.marks() ?? []), ...(this.perils?.marks() ?? []), ...(this.strangers?.marks() ?? [])];
     this.mapView.explore(this.lySon.spawn, 140);
     this.rain = new Rain(this.ctx.scene);
     this.lanterns = new Lanterns(this.ctx.scene);
@@ -1163,6 +1181,7 @@ export class Game {
         this.antics?.onEvent(m.from, m.k, m.a ?? [], m.s);
         this.finds?.onEvent(m.k, m.s);
         this.games?.onEvent(m.from, m.k, m.a ?? []);
+        this.strangers?.onEvent(m.from, m.k, m.a ?? []);
         break;
       case "engage":
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
@@ -1599,6 +1618,7 @@ export class Game {
       this.antics?.update(dt, input);
       this.finds?.update(dt);
       this.games?.update(dt);
+      this.strangers?.update(dt);
       const pull = this.perils?.swimPull;
       if (pull && p.mode === "swim") p.teleport(p.pos.x + pull.x * dt, p.pos.y, p.pos.z + pull.z * dt);
       if (this.perils) this.perils.swimPull = null;
@@ -2358,6 +2378,7 @@ export class Game {
     if (this.naval?.interact()) return;
     if (this.antics?.interact()) return;
     if (this.finds?.interact()) return;
+    if (this.strangers?.interact()) return;
     if (this.deckInteract()) return;
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
     if (this.nearPirateShip()) return this.stealShip();
@@ -2406,7 +2427,7 @@ export class Game {
   private updatePrompt() {
     this.hud!.promptExtra = this.fishing || this.placing ? null : (this.antics?.qHint() ?? null);
     if (this.fishing || this.placing) return; // fishing / building own the prompt
-    const ap = this.antics?.prompt() ?? this.finds?.prompt();
+    const ap = this.antics?.prompt() ?? this.finds?.prompt() ?? this.strangers?.prompt();
     if (ap) return this.hud!.setPrompt(ap);
     const naval = this.naval?.prompt();
     if (naval) return this.hud!.setPrompt(naval);
