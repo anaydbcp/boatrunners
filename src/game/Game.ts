@@ -2395,6 +2395,7 @@ export class Game {
   private hurt(dmg: number, from: THREE.Vector3, what?: string) {
     const p = this.player;
     if (!p || !this.session || this.deathScreen?.active) return;
+    if (p.dodging) return; // (slid clear of it)
     this.hp -= dmg;
     this.lastHurt = performance.now();
     this.hud?.hurtFlash();

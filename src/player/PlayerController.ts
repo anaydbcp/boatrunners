@@ -16,8 +16,11 @@ const GRAVITY = -22;
 const JUMP_V = 7.2;
 /** sprinting (on land or in the water) burns stamina: ~6 s from full; it comes back after a short breather */
 const STAMINA_DRAIN = 1 / 6, STAMINA_REGEN = 1 / 4, STAMINA_DELAY = 0.7;
-/** C while running: a slide along the ground (speed bleeds off over its length) */
-const SLIDE_T = 0.75, SLIDE_V = 9.5, SLIDE_COST = 0.18;
+/**
+ * C: a dodge, a quick low slide the way you're moving (or straight back if you're standing still). It surges and
+ * eases out smoothly, and for most of it nothing can hit you.
+ */
+const SLIDE_T = 0.5, SLIDE_V = 12, SLIDE_COST = 0.12, SLIDE_CD = 0.25, DODGE_SAFE = 0.38;
 
 /** Third-person kinematic character: walk / sprint / jump / swim (at the surface); boat mode handled by Boat. */
 export class PlayerController {
@@ -57,6 +60,10 @@ export class PlayerController {
   private restT = 0;
   /** sliding (C while running): seconds left, and the direction you're sliding in */
   slideT = 0;
+  /** In the safe part of a dodge: blows and bites miss. */
+  get dodging() {
+    return this.slideT > SLIDE_T - DODGE_SAFE;
+  }
   private slideDir = { x: 0, z: 0 };
   private slideCd = 0;
   /** 0 … 1: how far the body is down (sliding), for the camera's eye height */
@@ -159,28 +166,23 @@ export class PlayerController {
         this.flipT = 0.7;
         this.flips++;
       }
-      // C while running: drop into a slide
+      // C: dodge (from a standstill too: then it's a hop back, away from where you're looking)
       this.slideCd -= dt;
-      if (this.grounded && !stunned && this.slideT <= 0 && this.slideCd <= 0 && wlen > 0.05 && this.speed > 3 && input.pressed("KeyC") && this.stamina >= SLIDE_COST) {
+      if (this.grounded && !stunned && this.slideT <= 0 && this.slideCd <= 0 && input.pressed("KeyC") && this.stamina >= SLIDE_COST) {
         this.slideT = SLIDE_T;
-        this.slideCd = SLIDE_T + 0.35;
-        this.slideDir = { x: wx / wlen, z: wz / wlen };
+        this.slideCd = SLIDE_T + SLIDE_CD;
+        this.slideDir = wlen > 0.05 ? { x: wx / wlen, z: wz / wlen } : { x: sin, z: cos };
         this.stamina -= SLIDE_COST;
         this.restT = 0;
       }
       if (this.slideT > 0) {
         this.slideT -= dt;
-        // the slide carries you on (you can lean it a little), slowing as it goes
-        if (wlen > 0.05) {
-          const k = Math.min(1, dt * 2.5);
-          this.slideDir.x += (wx / wlen - this.slideDir.x) * k;
-          this.slideDir.z += (wz / wlen - this.slideDir.z) * k;
-          const l = Math.hypot(this.slideDir.x, this.slideDir.z) || 1;
-          this.slideDir.x /= l;
-          this.slideDir.z /= l;
-        }
-        const f = Math.max(0, this.slideT / SLIDE_T);
-        const spd = stunned ? 0 : WALK + (SLIDE_V - WALK) * f;
+        // the dodge goes where you aimed it (a dodge you could steer would just follow the blow); its speed
+        // surges in over the first moment and eases out smoothly into a walk, so it never jerks
+        const f = Math.max(0, this.slideT / SLIDE_T); // 1 → 0
+        const rise = Math.min(1, (1 - f) / 0.12);
+        const ease = f * f * (3 - 2 * f);
+        const spd = stunned ? 0 : (WALK + (SLIDE_V - WALK) * ease) * (0.55 + 0.45 * rise);
         dx = this.slideDir.x * spd * dt;
         dz = this.slideDir.z * spd * dt;
       } else {
@@ -268,8 +270,11 @@ export class PlayerController {
       this.yaw += d * Math.min(1, dt * 12);
     }
     this.speed = (Math.hypot(mv.x, mv.z) / dt) || 0;
-    if (this.mode !== "walk" || !this.grounded) this.slideT = Math.min(this.slideT, 0);
-    this.crouch += ((this.slideT > 0 ? 1 : 0) - this.crouch) * Math.min(1, dt * 14);
+    // (a dodge survives a bump or a step down; it ends if you really leave the ground)
+    if (this.mode !== "walk" || (!this.grounded && this.airTime > 0.2)) this.slideT = Math.min(this.slideT, 0);
+    // duck down quickly into a dodge, rise back up gently (the first-person view follows this)
+    const duck = this.slideT > 0 ? 1 : 0;
+    this.crouch += (duck - this.crouch) * Math.min(1, dt * (duck > this.crouch ? 16 : 7));
     // stamina: sprinting while actually moving burns it; resting (a moment after) brings it back
     if (sprint && wlen > 0.05 && this.slideT <= 0) {
       this.stamina = Math.max(0, this.stamina - STAMINA_DRAIN * dt);
