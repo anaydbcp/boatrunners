@@ -35,6 +35,7 @@ export class Hud {
       <div class="net-status"></div>
       <div class="crosshair"></div>
       <div class="hurt"></div>
+      <div class="dodge-flash"></div>
       <div class="vitals full"><div class="heart">❤</div><div class="health"><div class="health-fill"></div><div class="health-shine"></div></div><div class="hp-num">100</div><div class="fed-tag" title="Well fed: health comes back faster">🍲 well fed</div></div>
       <div class="click-to-play">Click or move to look around</div>
       <div class="binoculars"></div>
@@ -136,6 +137,21 @@ export class Hud {
     el.classList.remove("on");
     void el.offsetWidth; // restart the animation
     el.classList.add("on");
+  }
+
+  /** A word that pops under the crosshair (a dodge, a counter) or high up (a boss's roar). */
+  combatPop(text: string, kind: "dodge" | "counter" | "boss" = "dodge") {
+    const el = document.createElement("div");
+    el.className = `combat-pop ${kind}`;
+    el.textContent = text;
+    this.el.appendChild(el);
+    window.setTimeout(() => el.remove(), kind === "boss" ? 2500 : 900);
+    if (kind === "dodge") {
+      const f = this.el.querySelector<HTMLElement>(".dodge-flash")!;
+      f.classList.remove("on");
+      void f.offsetWidth;
+      f.classList.add("on");
+    }
   }
 
   /** First person shows a small centre dot. */

@@ -16,6 +16,9 @@ type Env = {
 
 export type Surface = "grass" | "sand" | "stone" | "wood";
 
+/** How loud the ambient bed (surf, wind, leaves, rain, birds, crickets) is, relative to its original mix. */
+const AMBIENT = 0.6;
+
 function noiseBuffer(ctx: AudioContext, seconds: number, color: "white" | "pink" | "brown") {
   const n = Math.floor(ctx.sampleRate * seconds);
   const buf = ctx.createBuffer(1, n, ctx.sampleRate);
@@ -129,7 +132,8 @@ export class GameAudio {
     const t = ctx.currentTime;
     this.swellPhase += dt;
     const swell = 0.55 + 0.45 * Math.sin(this.swellPhase * 0.55) * Math.sin(this.swellPhase * 0.17 + 1.3);
-    const set = (k: string, v: number) => this.layers[k]?.gain.setTargetAtTime(v, t, 0.25);
+    // (the ambient bed sits well under effects and music: AMBIENT scales every layer of it)
+    const set = (k: string, v: number) => this.layers[k]?.gain.setTargetAtTime(v * AMBIENT, t, 0.25);
     set("surf", 0.55 * env.sea * (0.6 + 0.4 * swell));
     set("wash", 0.22 * env.sea * swell * swell);
     const gust = 0.6 + 0.4 * Math.sin(this.swellPhase * 0.31) * Math.sin(this.swellPhase * 0.09 + 2);
@@ -141,12 +145,12 @@ export class GameAudio {
     // birds by day in the trees and fields, crickets at night on land
     if (t > this.nextBird) {
       this.nextBird = t + 1.5 + Math.random() * 5;
-      if (env.night < 0.4 && env.sea < 0.8 && Math.random() < 0.4 + 0.5 * env.forest) this.bird(0.06 + 0.06 * env.forest);
+      if (env.night < 0.4 && env.sea < 0.8 && Math.random() < 0.4 + 0.5 * env.forest) this.bird((0.06 + 0.06 * env.forest) * AMBIENT);
     }
     this.music?.update();
     if (t > this.nextCricket) {
       this.nextCricket = t + 0.35 + Math.random() * 0.9;
-      if (env.night > 0.5 && env.sea < 0.85) this.cricket(0.025 * env.night);
+      if (env.night > 0.5 && env.sea < 0.85) this.cricket(0.025 * env.night * AMBIENT);
     }
   }
 
@@ -289,15 +293,82 @@ export class GameAudio {
     blast(0, 1.5, 110);
     blast(1.75, 2.4, 98);
   }
-  /** A blade biting: a meaty thud with a little crack (`kill`: heavier). */
+  /** A blade biting: a meaty thud with a crack and a short ring (`kill`: heavier, with a low boom). */
   hit(kill = false) {
-    this.tone(kill ? 110 : 150, 50, 0.002, kill ? 0.22 : 0.12, 0.42, "sine");
-    this.burst("lowpass", 900, 0.8, 0.001, 0.08, 0.32);
-    this.burst("bandpass", 2600, 2, 0.001, 0.03, 0.14);
+    this.tone(kill ? 120 : 165, 48, 0.002, kill ? 0.3 : 0.15, 0.5, "sine");
+    this.burst("lowpass", 1100, 0.8, 0.001, 0.1, 0.4);
+    this.burst("bandpass", 3200, 2.2, 0.001, 0.04, 0.2);
+    if (kill) {
+      this.tone(70, 32, 0.003, 0.55, 0.45, "sine");
+      this.burst("lowpass", 380, 0.7, 0.004, 0.45, 0.3);
+    }
   }
-  /** A sword cutting the air (`vol` by distance). */
+  /** Your weapon connecting: a sword's bright steel "shing", a spear's hard wooden-shafted "thock". */
+  blade(kind: "sword" | "spear", counter = false) {
+    if (kind === "sword") {
+      this.tone(2350, 2250, 0.002, 0.28, 0.06, "triangle");
+      this.tone(3520, 3400, 0.002, 0.2, 0.035, "sine");
+      this.burst("highpass", 5200, 0.7, 0.002, 0.12, 0.12);
+    } else {
+      this.tone(420, 180, 0.002, 0.09, 0.3, "triangle");
+      this.burst("bandpass", 1300, 3, 0.001, 0.05, 0.25);
+    }
+    if (counter) {
+      this.tone(1760, 1760, 0.003, 0.25, 0.08, "triangle", 0.03);
+      this.tone(2640, 2640, 0.003, 0.35, 0.06, "triangle", 0.09);
+    }
+  }
+  /** You slid clear of a blow: a fast air-rush and a bright little ping. */
+  dodge() {
+    this.burst("bandpass", 900, 0.9, 0.01, 0.22, 0.28, 1.4);
+    this.tone(1560, 2340, 0.004, 0.16, 0.07, "sine", 0.04);
+  }
+  /** You took a hit: a dull body blow. */
+  ouch() {
+    this.tone(110, 55, 0.003, 0.2, 0.45, "sine");
+    this.burst("lowpass", 700, 0.7, 0.002, 0.14, 0.35);
+  }
+  /** A boss's roar before a charge: a growling low swell. */
+  roar(vol = 1) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    const t = ctx.currentTime;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.32 * vol, t + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 520;
+    lp.Q.value = 4;
+    lp.connect(g).connect(this.master);
+    for (const f of [72, 75.5, 108]) {
+      const o = ctx.createOscillator();
+      o.type = "sawtooth";
+      o.frequency.setValueAtTime(f, t);
+      o.frequency.exponentialRampToValueAtTime(f * 0.7, t + 0.9);
+      o.connect(lp);
+      o.start(t);
+      o.stop(t + 0.95);
+    }
+    this.burst("bandpass", 380, 1.2, 0.08, 0.6, 0.18 * vol, 0.5);
+  }
+  /** Something huge hitting the ground (a leap's landing, a sword slammed down): a boom and a rumble. */
+  slam(vol = 1, wet = false) {
+    this.tone(85, 30, 0.003, 0.7, 0.6 * vol, "sine");
+    this.burst("lowpass", wet ? 700 : 500, 0.7, 0.003, 0.8, 0.5 * vol);
+    if (wet) this.burst("bandpass", 1400, 0.6, 0.02, 0.9, 0.22 * vol);
+    else this.burst("bandpass", 2200, 1, 0.001, 0.12, 0.2 * vol);
+  }
+  /** A ghost sinking into mist (or rising out of it, `rise`): a breathy swell. */
+  vanish(vol = 1, rise = false) {
+    this.tone(rise ? 300 : 900, rise ? 900 : 260, 0.08, 0.45, 0.07 * vol, "sine");
+    this.burst("bandpass", rise ? 2400 : 1200, 0.8, 0.12, 0.45, 0.2 * vol, 0.6);
+  }
+  /** A blade cutting the air (`vol` by distance). */
   swoosh(vol = 1) {
     this.burst("bandpass", 1500, 1.4, 0.05, 0.14, 0.16 * vol, 0.7);
+    this.burst("highpass", 3000, 0.6, 0.03, 0.1, 0.05 * vol);
   }
   /** A pirate raising his sword: a short metallic ring, so you hear the blow coming. */
   windup(vol = 1) {

@@ -17,7 +17,7 @@ import { bossSpot, guardSpotsOf, toWorld } from "../world/castleLayout";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { CharacterView } from "../player/CharacterView";
 import { addGlow, assignRing, MAX_ATTACKERS, RECOVER_SECS, STRIKE_SECS, swordClipTime, WEDGE, type Glow } from "./PirateTactics";
-import { damageNumber } from "./CombatFx";
+import { damageNumber, type CombatFx, type LaneFx, type RingFx } from "./CombatFx";
 
 type Kind = "boar" | "buffalo" | "shark" | "egret" | "pirate" | "skeleton" | "warlord";
 const NAMES: Record<Kind, string> = { boar: "wild boar", buffalo: "buffalo", shark: "shark", egret: "egret", pirate: "pirate", skeleton: "drowned crewman", warlord: "warlord" };
@@ -88,6 +88,43 @@ interface Animal {
   /** carried at night (raiders) */
   lantern: THREE.Object3D | null;  /** going round an obstacle: which way (+1 / -1, 0 = not) */
   detour: number;
+  // --- the castle lords' signature moves (see "bosses" below) ---
+  /** which lord: Hắc Long the pirate warlord, or the Drowned General */
+  boss?: "hl" | "dg";
+  /** the special move under way (SP_*; 0 = none), seconds into it, how many more times it goes (enraged: twice) */
+  sp: number;
+  spT: number;
+  spN: number;
+  /** seconds until the next special is allowed */
+  spCd: number;
+  /** what of this move has already struck (or missed) the local player (bit per blow) */
+  spHits: number;
+  /** where the move started (a charge's lane, a leap's take-off) and where a leap comes down */
+  spFrom: THREE.Vector3;
+  spTo: THREE.Vector3;
+  /** height off the ground (mid-leap) and sunk into the mist (mid-blink) */
+  lift: number;
+  hidden: boolean;
+  /** below half health: faster, and his moves come twice */
+  enraged: boolean;
+  /** the local player has been warned about him */
+  introduced: boolean;
+  lane: LaneFx | null;
+  rings: BossRing[];
+}
+
+/** A shockwave rolling out from a lord's blow: a wall of fire or water you can only slide through. */
+interface BossRing {
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  speed: number;
+  max: number;
+  dmg: number;
+  color: number;
+  hit: boolean;
+  fx: RingFx | null;
 }
 
 const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: number; dmg: number; drops: () => [ItemId, number][] }> = {
@@ -97,7 +134,7 @@ const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: num
   egret: { hp: 9999, speed: 0.45, chase: 0, reach: 0, dmg: 0, drops: () => [] },
   pirate: { hp: 110, speed: 1.6, chase: 4.6, reach: 1.75, dmg: 14, drops: () => coins(10, 25) },
   skeleton: { hp: 80, speed: 1.4, chase: 3.9, reach: 1.7, dmg: 11, drops: () => [...coins(4, 10), ...(Math.random() < 0.3 ? ([["shark_tooth", 1]] as [ItemId, number][]) : [])] },
-  // a boss castle's lord (see game/Castles.ts): huge, slow to wind up, hits like a falling beam
+  // a boss castle's lord (see game/Castles.ts and the bosses section below): huge, hits like a falling beam
   warlord: { hp: 900, speed: 1.3, chase: 4.1, reach: 2.6, dmg: 26, drops: () => [...coins(120, 200), ["pearl", 2], ["iron_ingot", 2]] },
 };
 
@@ -179,8 +216,10 @@ export interface WildlifeEvents {
   sendHit: (id: number, dmg: number) => void;
   /** (host) animal `id` died to player `by`; drops are given to `by` */
   killed: (id: number, by: string, items: [ItemId, number][], what: string) => void;
-  /** combat sounds at `pos`: a pirate winds up / swings, or your blow lands on flesh (killing blow: "kill") */
-  sfx?: (what: "windup" | "swing" | "hit" | "kill", pos: THREE.Vector3) => void;
+  /** combat sounds at `pos`: a pirate winds up / swings, your blow lands on flesh (killing blow: "kill"), a lord's moves */
+  sfx?: (what: CombatSound, pos: THREE.Vector3) => void;
+  /** a line for the player (a lord sighted, enraged): a toast, or `big` across the screen */
+  announce?: (text: string, big?: boolean) => void;
 }
 
 /** The raid as the animals see it (see RaidDirector). */
@@ -205,12 +244,34 @@ export interface WildPlayer {
 }
 
 const ANIM_IDLE = 0, ANIM_MOVE = 1, ANIM_RUN = 2, ANIM_WINDUP = 3, ANIM_STRIKE = 4, ANIM_STAGGER = 5;
+/** A lord's special move in the snapshot: ANIM_SP + move * 2 + (repeats left & 1), so a repeat reads as a new start. */
+const ANIM_SP = 10;
+
+// ---------------------------------------------------------------- the castle lords' signature moves
+// Both lords have attacks that can't be outrun or walked out of in time: the way through is the slide (C), whose
+// first moment nothing can touch you. Every move is telegraphed (a roar, a glowing lane, a raised blade, a ghostly
+// rise), and each ends in a recovery where he stands open. Below half health they come faster and twice.
+// Each client plays the move out from the host's start signal and judges only whether it catches its own player,
+// so what you see is what hits you.
+const SP_CHARGE = 1, SP_SLAM = 2, SP_WAVE = 3, SP_BLINK = 4;
+/** Hắc Long's charge: aims (tracking you), locks, roars down a glowing lane, then stands blown. */
+const CH_AIM = 0.5, CH_WIND = 0.75, CH_DASH = 0.72, CH_END = 2.15, CH_SPEED = 15, CH_HALF = 1.9, CH_DMG = 28;
+/** Hắc Long's leap: crouches, flies at you, lands with a blow and a ring of fire (two, enraged). */
+const SL_JUMP = 0.5, SL_LAND = 1.2, SL_RING2 = 0.6, SL_END = 3.0, SL_HIT_R = 2.8, SL_DMG = 30, SL_HEIGHT = 3.4;
+const FIRE_RING = { speed: 9, max: 16, dmg: 22, color: 0xff5a1a };
+/** The Drowned General's tide: his blade slams down and waves roll out, one after another (two; three enraged). */
+const WV_FIRST = 0.95, WV_GAP = 0.95, WV_TAIL = 1.3;
+const WAVE_RING = { speed: 8, max: 15, dmg: 20, color: 0x2fe0c0 };
+/** The Drowned General's blink: sinks into mist, rises behind you, a quick cut (the cue to slide). */
+const BL_HIDE = 0.4, BL_SHOW = 1.1, BL_STRIKE = 1.55, BL_END = 2.3, BL_REACH = 3.2, BL_DMG = 30;
+export type CombatSound = "windup" | "swing" | "hit" | "kill" | "roar" | "slam" | "wave" | "vanish" | "appear";
+const BOSS_NAME = { hl: "Hắc Long", dg: "The Drowned General" } as const;
 /** Headings to try (radians off the way it wants to go) when something's in the way. */
 const DETOUR = [0.6, 1.2, 1.75, 2.4];
 const isCrew = (k: Kind) => k === "pirate" || k === "skeleton" || k === "warlord";
 /** Wind-up length (s) by who's swinging: long enough to see coming and step back from. */
 function windupOf(a: { kind: Kind; raider?: boolean; boarder?: boolean }) {
-  return a.kind === "skeleton" ? 0.85 : a.raider ? 0.75 : a.boarder ? 0.7 : 0.65;
+  return a.kind === "warlord" ? 0.8 : a.kind === "skeleton" ? 0.85 : a.raider ? 0.75 : a.boarder ? 0.7 : 0.65;
 }
 const RIM_PIRATE = new THREE.Color(1.0, 0.45, 0.18), RIM_DROWNED = new THREE.Color(0.35, 1.0, 0.62), RIM_WINDUP = new THREE.Color(1.0, 0.16, 0.05);
 
@@ -243,7 +304,7 @@ const WARLORD_LOOKS: CrewLook[] = [
   { base: "fisher_m", dye: "#2f4a3e", hair: "#a8c4b0", skin: "#7fa58c", glow: "#1f8a50", sword: true },
 ];
 /** Wildlife's pirate clip names -> the villager clips (Universal Animation Library). */
-const CREW_CLIPS: Record<string, string> = { Idle: "idle", Walk: "walk", Run: "run", Sword: "chop", Death: "death", HitReact: "hit" };
+const CREW_CLIPS: Record<string, string> = { Idle: "idle", Walk: "walk", Run: "run", Sprint: "sprint", Sword: "chop", Death: "death", HitReact: "hit" };
 
 const crewGltf = new Map<string, Promise<{ scene: THREE.Object3D; animations: THREE.AnimationClip[] }>>();
 async function villagerCrew(look: CrewLook): Promise<Template> {
@@ -306,6 +367,8 @@ export class Wildlife {
   /** host: this client simulates the animals and broadcasts them; puppet: it shows the host's snapshots */
   host = true;
   private tmp = new THREE.Vector3();
+  /** sparks, mist, shockwaves (set by the game) */
+  fx: CombatFx | null = null;
   /** Walkable surfaces that aren't terrain (a crippled ship's deck): height there, or null. */
   groundAt: (x: number, z: number) => number | null = () => null;
 
@@ -381,6 +444,7 @@ export class Wildlife {
       // pirates get their own materials with a rim light (to tell them from villagers, and flash when struck)
       glow: isCrew(kind) ? addGlow(obj) : null,
       slot: 0, wade: null, rideY: null, lantern: null, detour: 0,
+      sp: 0, spT: 0, spN: 0, spCd: 0, spHits: 0, spFrom: new THREE.Vector3(), spTo: new THREE.Vector3(), lift: 0, hidden: false, enraged: false, introduced: false, lane: null, rings: [],
     };
     this.play(a, kind === "shark" ? "Swim" : "Idle");
     this.list.push(a);
@@ -497,6 +561,11 @@ export class Wildlife {
       });
       const b = toWorld(c, bossSpot(c).x, bossSpot(c).z);
       this.spawn("warlord", b.x, b.z, 360000 + ci * 2 + (c.id === "sh" ? 1 : 0));
+      const lord = this.list[this.list.length - 1];
+      if (lord?.kind === "warlord") {
+        lord.boss = c.id === "sh" ? "dg" : "hl";
+        lord.role = 0; // (a lord leads from the front)
+      }
     });
   }
 
@@ -568,15 +637,16 @@ export class Wildlife {
    * Strike from `from` toward `dir` (horizontal unit vector) as player `by`. The host applies damage directly;
    * others send the hit to the host (and show a stagger right away). Returns true if something was hit.
    */
-  attack(from: THREE.Vector3, dir: THREE.Vector3, range: number, dmg: number, by: string): boolean {
-    // one blow lands on one foe: the nearest one in front of you
+  attack(from: THREE.Vector3, dir: THREE.Vector3, range: number, dmg: number, by: string, arc = 0.45, crit = false): { pos: THREE.Vector3; kill: boolean; scale: number } | null {
+    // one blow lands on one foe: the nearest one in front of you (within `arc`: the cosine of how far off line)
     let best: Animal | null = null, bd = Infinity, bx = 0, bz = 0;
     for (const a of this.list) {
-      if (a.dead || a.kind === "buffalo" || a.kind === "egret" || (a.raider && a.raidId === -1) || (a.boarder && a.deck === -1) || a.rideY !== null) continue;
+      if (a.dead || a.hidden || a.kind === "buffalo" || a.kind === "egret" || (a.raider && a.raidId === -1) || (a.boarder && a.deck === -1) || a.rideY !== null) continue;
       const dx = a.pos.x - from.x, dz = a.pos.z - from.z;
       const d = Math.hypot(dx, dz);
-      if (d > range + (a.kind === "shark" ? 1.2 : 0.6) || Math.abs(a.pos.y - from.y) > 3) continue;
-      if (d > 0.3 && (dx * dir.x + dz * dir.z) / d < 0.45) continue;
+      const big = a.kind === "warlord" ? 0.6 : 0; // (a lord is half as big again: easier to reach)
+      if (d > range + (a.kind === "shark" ? 1.2 : 0.6) + big || Math.abs(a.pos.y - a.lift - from.y) > 3) continue;
+      if (d > 0.3 && (dx * dir.x + dz * dir.z) / d < arc) continue;
       if (d < bd) {
         bd = d;
         best = a;
@@ -584,29 +654,30 @@ export class Wildlife {
         bz = dz;
       }
     }
-    if (!best) return false;
-    // knocked back, a flash, and a beat's freeze (hit-stop) so the blow reads
-    const n = 1 / Math.max(bd, 0.01);
-    best.kbx = bx * n * 5;
-    best.kbz = bz * n * 5;
+    if (!best) return null;
+    // knocked back, a flash, and a beat's freeze (hit-stop) so the blow reads (a lord barely budges, and not at
+    // all mid-move)
+    const n = 1 / Math.max(bd, 0.01), kb = best.kind === "warlord" ? (best.sp ? 0 : 1.2) : 5;
+    best.kbx = bx * n * kb;
+    best.kbz = bz * n * kb;
     best.flash = 0.13;
-    best.freeze = 0.075;
+    if (!best.sp) best.freeze = crit ? 0.13 : 0.075;
     const kill = best.hp - dmg <= 0;
-    damageNumber(this.scene, best.pos, dmg, kill ? "kill" : "hit");
+    damageNumber(this.scene, best.pos, dmg, kill ? "kill" : crit ? "crit" : "hit");
     this.ev.sfx?.(kill ? "kill" : "hit", best.pos);
     if (this.host) this.applyHit(best.id, dmg, by);
     else {
       this.ev.sendHit(best.id, dmg);
       if (isCrew(best.kind)) this.staggerLocal(best);
     }
-    return true;
+    return { pos: best.pos, kill, scale: best.kind === "warlord" ? 1.45 : best.kind === "shark" ? 0.3 : best.kind === "boar" ? 0.45 : 1 };
   }
 
   /** A pirate reels from a blow (unless it's still steadying itself from the last one): its wind-up is broken. */
   private staggerLocal(a: Animal) {
-    if (a.poise > 0) return;
+    if (a.poise > 0 || a.sp) return; // (a lord can't be knocked out of a special)
     a.stagger = 0.42;
-    a.poise = 1.7;
+    a.poise = a.boss ? 3.5 : 1.7;
     if (a.atk === 1) a.atk = 0;
     if (this.host) {
       a.token = false;
@@ -650,6 +721,7 @@ export class Wildlife {
       a.dead = 0.001;
       a.atk = 0;
       a.token = false;
+      if (a.boss) this.endSpecial(a, true);
       this.play(a, "Death", 1, 0.12);
       this.ev.killed(id, by, STATS[a.kind].drops(), NAMES[a.kind]);
     } else if (isCrew(a.kind)) {
@@ -664,7 +736,7 @@ export class Wildlife {
     return this.list
       .filter((a) => players.some((p) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) < 200))
       .slice(0, 64)
-      .map((a) => [a.id, f(a.pos.x), f(a.pos.z), f(a.yaw), a.kind === "egret" ? (a.fly > 0.3 ? ANIM_RUN : a.target ? ANIM_MOVE : ANIM_IDLE) : a.atk === 1 ? ANIM_WINDUP : a.atk === 2 ? ANIM_STRIKE : a.stagger > 0 ? ANIM_STAGGER : a.current === "Idle" || a.current === "Death" ? ANIM_IDLE : a.current === "Run" || (a.actions.get(a.current)?.timeScale ?? 1) > 1.3 ? ANIM_RUN : ANIM_MOVE, Math.max(0, Math.round(a.hp))]);
+      .map((a) => [a.id, f(a.pos.x), f(a.pos.z), f(a.yaw), a.kind === "egret" ? (a.fly > 0.3 ? ANIM_RUN : a.target ? ANIM_MOVE : ANIM_IDLE) : a.sp ? ANIM_SP + a.sp * 2 + (a.spN & 1) : a.atk === 1 ? ANIM_WINDUP : a.atk === 2 ? ANIM_STRIKE : a.stagger > 0 ? ANIM_STAGGER : a.current === "Idle" || a.current === "Death" ? ANIM_IDLE : a.current === "Run" || (a.actions.get(a.current)?.timeScale ?? 1) > 1.3 ? ANIM_RUN : ANIM_MOVE, Math.max(0, Math.round(a.hp))]);
   }
 
   /** (puppet) apply the host's snapshot. */
@@ -675,7 +747,8 @@ export class Wildlife {
       // a swing starting or landing (the crew play it out themselves, see update)
       const was = a.net?.anim;
       if (isCrew(a.kind) && anim !== was) {
-        if (anim === ANIM_WINDUP) {
+        if (anim >= ANIM_SP && a.boss) this.beginSpecial(a, (anim - ANIM_SP) >> 1);
+        else if (anim === ANIM_WINDUP) {
           a.atk = 1;
           a.atkT = 0;
           this.ev.sfx?.("windup", a.pos);
@@ -688,6 +761,7 @@ export class Wildlife {
       a.net = { x, z, yaw, anim, hp };
       if (hp <= 0 && !a.dead) {
         a.dead = 0.001;
+        if (a.boss) this.endSpecial(a, true);
         this.play(a, "Death");
       } else if (hp > 0 && a.dead) {
         a.dead = 0;
@@ -743,11 +817,12 @@ export class Wildlife {
       }
       const near = Math.hypot(a.pos.x - me.x, a.pos.z - me.z) < 180;
       const active = this.host ? players.some((p) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) < 180) : near;
-      a.obj.visible = near && !(a.dead > 4);
+      a.obj.visible = near && !(a.dead > 4) && !a.hidden;
       if (a.lantern) a.lantern.visible = night > 0.35;
       if (!active) continue;
       const s = STATS[a.kind];
       this.updateGlow(a, dt, night);
+      if (a.boss) this.bossWatch(a, me);
       if (a.dead) {
         a.dead += dt;
         if (a.kind !== "buffalo" && !a.actions.has("Death")) a.obj.rotation.z = Math.min(Math.PI / 2, a.dead * 4); // tip over
@@ -773,10 +848,15 @@ export class Wildlife {
       }
       if (!this.host) {
         // follow the host's snapshots smoothly
+        if (a.boss) this.bossLocal(a, dt, players[0]);
         if (a.net) {
           const k = 1 - Math.exp(-dt * 8);
-          a.pos.x += (a.net.x - a.pos.x) * k;
-          a.pos.z += (a.net.z - a.pos.z) * k;
+          // (mid-charge a lord runs his own lane here; mid-blink he reappears where the host put him)
+          if (!(a.sp === SP_CHARGE && a.spT >= CH_WIND && a.spT < CH_WIND + CH_DASH)) {
+            a.pos.x += (a.net.x - a.pos.x) * k;
+            a.pos.z += (a.net.z - a.pos.z) * k;
+          }
+          if (a.hidden) a.pos.set(a.net.x, a.pos.y, a.net.z);
           let dy = a.net.yaw - a.yaw;
           dy = Math.atan2(Math.sin(dy), Math.cos(dy));
           a.yaw += dy * k;
@@ -793,7 +873,8 @@ export class Wildlife {
               if ((a.atk === 2 && a.atkT > STRIKE_SECS + RECOVER_SECS) || (a.atk === 1 && a.atkT > windupOf(a) + 0.6)) a.atk = 0;
             }
             a.stagger = a.net.anim === ANIM_STAGGER ? 0.1 : Math.max(0, a.stagger - dt);
-            this.animateCrew(a, run ? 4 : move ? 1.6 : 0);
+            if (a.sp) this.animateBoss(a);
+            else this.animateCrew(a, run ? 4 : move ? 1.6 : 0);
           } else this.play(a, move ? "WalkSlow" : "Idle");
         }
         if (a.freeze > 0) a.freeze -= dt;
@@ -987,6 +1068,10 @@ export class Wildlife {
     a.cooldown -= dt;
     a.angry = Math.max(0, a.angry - dt);
     a.poise -= dt;
+    if (a.boss) {
+      a.spCd -= dt;
+      this.bossLocal(a, dt, players[0]);
+    }
     if (a.freeze > 0) {
       // hit-stop: hold the pose for a beat
       a.freeze -= dt;
@@ -1017,10 +1102,12 @@ export class Wildlife {
     if (a.prey !== (prey?.id ?? null)) {
       a.token = false;
       a.engagedT = 0;
+      if (a.boss && !a.prey) a.spCd = Math.max(a.spCd, 1.6); // (a moment to size you up first)
     }
     a.prey = prey?.id ?? null;
     let speed = 0;
     if (a.stagger > 0) a.stagger -= dt;
+    else if (a.sp) this.bossHost(a, dt, prey, pd);
     else if (a.atk) this.swing(a, dt, prey, pd, players);
     else if (!prey) {
       a.token = false;
@@ -1029,7 +1116,8 @@ export class Wildlife {
       a.engagedT += dt;
       const dx = prey.pos.x - a.pos.x, dz = prey.pos.z - a.pos.z;
       const face = Math.atan2(dx, dz);
-      if (a.token) {
+      if (a.boss && a.spCd <= 0 && pd < 15 && Math.abs(prey.pos.y - a.pos.y) < 2.5) this.startSpecial(a, pd);
+      else if (a.token) {
         // close in from its own side of the ring (so attackers come at you from different directions)
         a.tokenT += dt;
         if (pd > s.reach * 0.85) {
@@ -1060,7 +1148,8 @@ export class Wildlife {
         } else this.turnTo(a, face, dt, 6);
       }
     }
-    this.animateCrew(a, speed);
+    if (a.sp) this.animateBoss(a);
+    else this.animateCrew(a, speed);
     a.mixer.update(dt);
     this.place(a, t);
   }
@@ -1098,6 +1187,323 @@ export class Wildlife {
       a.token = false;
       a.tokenT = 0;
       a.cooldown = 1 + a.rnd() * 0.9;
+    }
+  }
+
+  // ------------------------------------------------------------------ bosses: the castle lords' special moves
+
+  /** (host) Pick a signature move for the lord to open with now, `pd` metres from his prey. */
+  private startSpecial(a: Animal, pd: number) {
+    let sp: number;
+    if (a.boss === "hl") sp = pd > 5.5 && a.rnd() < 0.6 ? SP_CHARGE : SP_SLAM;
+    else sp = pd > 5.5 && a.rnd() < 0.6 ? SP_BLINK : SP_WAVE;
+    a.spN = a.enraged && (sp === SP_CHARGE || sp === SP_BLINK) ? 2 : 1;
+    a.atk = 0;
+    a.token = false;
+    this.beginSpecial(a, sp);
+  }
+
+  /** A special starts (host: just picked; others: the host's snapshot says so): reset it and sound it. */
+  private beginSpecial(a: Animal, sp: number) {
+    this.endSpecial(a);
+    a.sp = sp;
+    a.spT = 0;
+    a.spHits = 0;
+    a.spFrom.copy(a.pos);
+    a.spTo.copy(a.pos);
+    if (sp === SP_CHARGE || sp === SP_SLAM) this.ev.sfx?.("roar", a.pos);
+    else if (sp === SP_WAVE) this.ev.sfx?.("windup", a.pos);
+    else this.ev.sfx?.("vanish", a.pos);
+    if (sp === SP_CHARGE) this.fx?.mist(a.pos, 0xff4010, 10, 0.8, 0.6);
+  }
+
+  /** Stop the move (and with `all`, the shockwaves still rolling out too: he's dead). */
+  private endSpecial(a: Animal, all = false) {
+    a.sp = 0;
+    a.lift = 0;
+    a.hidden = false;
+    a.lane?.dispose();
+    a.lane = null;
+    if (all) {
+      for (const r of a.rings) r.fx?.dispose();
+      a.rings.length = 0;
+    }
+  }
+
+  /** How long the current special lasts. */
+  private spEnd(a: Animal) {
+    if (a.sp === SP_CHARGE) return CH_END;
+    if (a.sp === SP_SLAM) return SL_END + (a.enraged ? SL_RING2 : 0);
+    if (a.sp === SP_WAVE) return WV_FIRST + WV_GAP * (this.waveCount(a) - 1) + WV_TAIL;
+    return BL_END;
+  }
+  private waveCount(a: Animal) {
+    return a.enraged ? 3 : 2;
+  }
+
+  /** Has the move just passed time `at` this frame? */
+  private crossed(a: Animal, dt: number, at: number) {
+    return a.spT >= at && a.spT - dt < at;
+  }
+
+  /**
+   * (every client) Play the special out: its telegraphs, its sounds, its shockwaves, and whether it catches the
+   * local player `me` (who's hurt through the usual path, where a slide's dodge saves them).
+   */
+  private bossLocal(a: Animal, dt: number, me: WildPlayer | undefined) {
+    this.updateRings(a, dt, me);
+    if (!a.sp || a.dead) return;
+    a.spT += dt;
+    const t = a.spT;
+    const fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
+    const meD = me && me.exposed && Math.abs(me.pos.y - a.pos.y) < 2.4 ? Math.hypot(me.pos.x - a.pos.x, me.pos.z - a.pos.z) : Infinity;
+    const strike = (bit: number, dmg: number) => {
+      if (a.spHits & bit) return;
+      a.spHits |= bit;
+      this.ev.hurt(dmg, a.pos.clone(), NAMES[a.kind]);
+    };
+    if (a.sp === SP_CHARGE) {
+      const len = CH_SPEED * CH_DASH + 1.5;
+      if (t < CH_WIND) {
+        // the lane glows in as he aims, then brightens and pulses once he's locked on
+        if (!a.lane) a.lane = this.fx?.lane(0xff3010) ?? null;
+        const lock = t > CH_AIM;
+        a.lane?.set(a.pos.x, a.pos.y, a.pos.z, a.yaw, len, CH_HALF * 2, lock ? 0.75 + 0.25 * Math.sin(t * 40) : (t / CH_AIM) * 0.45);
+        if (lock) a.spFrom.copy(a.pos);
+      } else if (t < CH_WIND + CH_DASH) {
+        if (this.crossed(a, dt, CH_WIND)) this.ev.sfx?.("swing", a.pos);
+        a.lane?.set(a.spFrom.x, a.spFrom.y, a.spFrom.z, a.yaw, len, CH_HALF * 2, 0.5 * (1 - (t - CH_WIND) / CH_DASH));
+        // down the lane (both host and others run it, so it lands where it's drawn)
+        if (!(a.spHits & 8)) {
+          const nx = a.pos.x + fx * CH_SPEED * dt, nz = a.pos.z + fz * CH_SPEED * dt;
+          if (this.canStand(a, nx, nz)) {
+            a.pos.x = nx;
+            a.pos.z = nz;
+          } else a.spHits |= 8; // (ran into a wall: stops dead)
+        }
+        if (Math.random() < 0.7) this.fx?.sparks(new THREE.Vector3(a.pos.x, a.pos.y + 0.1, a.pos.z), 0xff8a3a, 2, 3);
+        if (meD < CH_HALF) strike(1, CH_DMG);
+      } else if (a.lane) {
+        a.lane.dispose();
+        a.lane = null;
+      }
+    } else if (a.sp === SP_SLAM) {
+      if (this.crossed(a, dt, SL_JUMP)) this.ev.sfx?.("swing", a.pos);
+      if (t >= SL_JUMP && t < SL_LAND) {
+        const f = (t - SL_JUMP) / (SL_LAND - SL_JUMP);
+        a.lift = 4 * SL_HEIGHT * f * (1 - f);
+      } else a.lift = 0;
+      if (this.crossed(a, dt, SL_LAND)) {
+        if (!this.host && a.net) a.pos.set(a.net.x, a.pos.y, a.net.z);
+        this.ev.sfx?.("slam", a.pos);
+        this.fx?.sparks(new THREE.Vector3(a.pos.x, a.pos.y + 0.2, a.pos.z), 0xff7a2a, 40, 9);
+        this.fx?.mist(a.pos, 0x803010, 18, 2.2, 0.8);
+        this.addRing(a, FIRE_RING, SL_HIT_R);
+        if (meD < SL_HIT_R) strike(1, SL_DMG);
+      }
+      if (a.enraged && this.crossed(a, dt, SL_LAND + SL_RING2)) {
+        this.ev.sfx?.("slam", a.pos);
+        this.addRing(a, FIRE_RING);
+      }
+    } else if (a.sp === SP_WAVE) {
+      for (let k = 0; k < this.waveCount(a); k++) {
+        const at = WV_FIRST + WV_GAP * k;
+        if (this.crossed(a, dt, at)) {
+          this.ev.sfx?.("wave", a.pos);
+          this.fx?.mist(a.pos, 0x2fe0c0, 16, 1.6, 2.2);
+          this.addRing(a, WAVE_RING, 2.2);
+          if (meD < 2.2) strike(1 << (k + 1), WAVE_RING.dmg);
+        }
+        // the blade rising again for the next one
+        if (k > 0 && this.crossed(a, dt, at - 0.4)) this.ev.sfx?.("windup", a.pos);
+      }
+    } else if (a.sp === SP_BLINK) {
+      if (this.crossed(a, dt, BL_HIDE)) {
+        this.fx?.mist(a.pos, 0x3fe0a0, 34, 1.2, 1.8);
+        a.hidden = true;
+      }
+      if (this.crossed(a, dt, BL_SHOW)) {
+        if (!this.host && a.net) a.pos.set(a.net.x, a.pos.y, a.net.z);
+        a.hidden = false;
+        this.fx?.mist(a.pos, 0x3fe0a0, 34, 1.2, 1.8);
+        this.ev.sfx?.("appear", a.pos);
+        this.ev.sfx?.("windup", a.pos);
+      }
+      if (this.crossed(a, dt, BL_STRIKE)) {
+        this.ev.sfx?.("swing", a.pos);
+        if (me && meD < BL_REACH) {
+          const dx = me.pos.x - a.pos.x, dz = me.pos.z - a.pos.z;
+          if (meD < 0.3 || (dx * fx + dz * fz) / meD > -0.1) strike(1, BL_DMG);
+        }
+      }
+    }
+    if (t >= this.spEnd(a)) {
+      if (this.host && a.spN > 1) {
+        // enraged: straight into it again
+        a.spN--;
+        this.beginSpecial(a, a.sp);
+      } else {
+        this.endSpecial(a);
+        if (this.host) a.spCd = a.enraged ? 2.2 + a.rnd() * 1.2 : 3.6 + a.rnd() * 1.6;
+      }
+    }
+  }
+
+  /** (host) The lord's own movement through a special: turning to aim, the leap's flight, the blink's jump. */
+  private bossHost(a: Animal, dt: number, prey: WildPlayer | null, pd: number) {
+    const t = a.spT;
+    const face = prey ? Math.atan2(prey.pos.x - a.pos.x, prey.pos.z - a.pos.z) : a.yaw;
+    if (a.sp === SP_CHARGE) {
+      if (t < CH_AIM) this.turnTo(a, face, dt, a.enraged ? 9 : 6);
+    } else if (a.sp === SP_SLAM) {
+      if (t < SL_JUMP) {
+        this.turnTo(a, face, dt, 6);
+        // where he'll come down: on you, as you stand at take-off (no further than he can leap)
+        a.spFrom.copy(a.pos);
+        if (prey) {
+          const k = Math.min(1, 9 / Math.max(pd, 0.01));
+          const tx = a.pos.x + (prey.pos.x - a.pos.x) * k, tz = a.pos.z + (prey.pos.z - a.pos.z) * k;
+          if (this.canStand(a, tx, tz)) a.spTo.set(tx, 0, tz);
+          else a.spTo.copy(a.pos);
+        }
+      } else if (t < SL_LAND) {
+        const f = (t - SL_JUMP) / (SL_LAND - SL_JUMP);
+        a.pos.x = a.spFrom.x + (a.spTo.x - a.spFrom.x) * f;
+        a.pos.z = a.spFrom.z + (a.spTo.z - a.spFrom.z) * f;
+      } else if (t - dt < SL_LAND) {
+        a.pos.x = a.spTo.x;
+        a.pos.z = a.spTo.z;
+      }
+    } else if (a.sp === SP_WAVE) {
+      if (t < WV_FIRST) this.turnTo(a, face, dt, 3);
+    } else if (a.sp === SP_BLINK) {
+      if (a.hidden && !(a.spHits & 16) && prey) {
+        a.spHits |= 16; // (once)
+        // rise on the far side of you (or beside you, if that's a wall), facing you
+        const dx = prey.pos.x - a.pos.x, dz = prey.pos.z - a.pos.z;
+        const d = Math.max(0.01, Math.hypot(dx, dz));
+        const spots: [number, number][] = [
+          [dx / d, dz / d],
+          [-dz / d, dx / d],
+          [dz / d, -dx / d],
+        ];
+        for (const [ux, uz] of spots) {
+          const x = prey.pos.x + ux * 2.4, z = prey.pos.z + uz * 2.4;
+          if (this.canStand(a, x, z)) {
+            a.pos.x = x;
+            a.pos.z = z;
+            break;
+          }
+        }
+        a.yaw = Math.atan2(prey.pos.x - a.pos.x, prey.pos.z - a.pos.z);
+      } else if (!a.hidden && t > BL_SHOW && t < BL_STRIKE) this.turnTo(a, face, dt, 2.5);
+    }
+  }
+
+  /**
+   * A shockwave rolls out from where the lord stands, starting `from` metres out (whoever's inside that took the
+   * blow itself, and isn't hit twice).
+   */
+  private addRing(a: Animal, k: { speed: number; max: number; dmg: number; color: number }, from = 0) {
+    const speed = a.enraged ? k.speed * 1.12 : k.speed;
+    a.rings.push({ x: a.pos.x, y: a.pos.y, z: a.pos.z, age: from / speed, speed, max: k.max, dmg: k.dmg, color: k.color, hit: false, fx: this.fx?.ring(k.color) ?? null });
+  }
+
+  /** The shockwaves grow; one that sweeps over the local player (whatever they're doing but sliding) hurts. */
+  private updateRings(a: Animal, dt: number, me: WildPlayer | undefined) {
+    if (!a.rings.length) return;
+    let w = 0;
+    for (const r of a.rings) {
+      const r0 = r.age * r.speed;
+      r.age += dt;
+      const r1 = r.age * r.speed;
+      if (r1 > r.max) {
+        r.fx?.dispose();
+        continue;
+      }
+      a.rings[w++] = r;
+      const fade = 1 - r1 / r.max;
+      r.fx?.set(r.x, r.y, r.z, r1, 0.9 * Math.sqrt(fade));
+      this.fx?.spray(r.x, r.y, r.z, r1, r.color, 3);
+      if (!r.hit && me && me.exposed && Math.abs(me.pos.y - r.y) < 2.3) {
+        const d = Math.hypot(me.pos.x - r.x, me.pos.z - r.z);
+        if (d > r0 - 0.3 && d <= r1 + 0.3) {
+          r.hit = true;
+          this.ev.hurt(r.dmg, new THREE.Vector3(r.x, r.y, r.z), NAMES.warlord);
+        }
+      }
+    }
+    a.rings.length = w;
+  }
+
+  /** The lord's pose through a special (his sword clip posed by hand, as for a pirate's swing). */
+  private animateBoss(a: Animal) {
+    const t = a.spT;
+    const pose = (clip: number) => {
+      this.play(a, "Sword", 0, 0.08);
+      const act = a.actions.get("Sword");
+      if (act) act.time = clip;
+    };
+    if (a.sp === SP_CHARGE) {
+      if (t < CH_WIND) pose(swordClipTime(1, t, CH_WIND));
+      else if (t < CH_WIND + CH_DASH) this.play(a, "Sprint", 1.7, 0.06);
+      else pose(swordClipTime(2, t - CH_WIND - CH_DASH, 0));
+    } else if (a.sp === SP_SLAM) {
+      if (t < SL_LAND) pose(swordClipTime(1, t, SL_LAND * 0.8));
+      else pose(swordClipTime(2, t - SL_LAND, 0));
+    } else if (a.sp === SP_WAVE) {
+      if (t < WV_FIRST) return pose(swordClipTime(1, t, WV_FIRST));
+      const k = Math.min(this.waveCount(a) - 1, Math.floor((t - WV_FIRST) / WV_GAP));
+      const local = t - (WV_FIRST + WV_GAP * k);
+      const more = k < this.waveCount(a) - 1;
+      if (local < 0.35 || !more) pose(swordClipTime(2, local, 0));
+      else pose(swordClipTime(1, local - 0.35, WV_GAP - 0.35));
+    } else if (a.sp === SP_BLINK) {
+      if (t < BL_SHOW) this.play(a, "HitReact", 0.6, 0.1);
+      else if (t < BL_STRIKE) pose(swordClipTime(1, t - BL_SHOW, BL_STRIKE - BL_SHOW));
+      else pose(swordClipTime(2, t - BL_STRIKE, 0));
+    }
+  }
+
+  /** How hard the lord's rim flares red through a special's wind-up (0..1). */
+  private spGlow(a: Animal) {
+    const t = a.spT;
+    const ramp = (t0: number, t1: number) => (t >= t0 && t < t1 ? (t - t0) / (t1 - t0) : 0);
+    if (a.sp === SP_CHARGE) return t < CH_WIND + CH_DASH ? Math.min(1, t / CH_WIND) : 0;
+    if (a.sp === SP_SLAM) return t < SL_LAND ? Math.min(1, t / SL_LAND) : 0;
+    if (a.sp === SP_WAVE) {
+      let w = ramp(0, WV_FIRST);
+      for (let k = 1; k < this.waveCount(a); k++) w = Math.max(w, ramp(WV_FIRST + WV_GAP * k - 0.45, WV_FIRST + WV_GAP * k));
+      return w;
+    }
+    return ramp(BL_SHOW, BL_STRIKE);
+  }
+
+  /** (every client) Warn the local player when they first come near a lord, and when he's enraged. */
+  private bossWatch(a: Animal, me: THREE.Vector3) {
+    const b = a.boss!;
+    if (a.dead || a.hp >= STATS.warlord.hp) {
+      a.enraged = false;
+      if (a.dead) a.introduced = false;
+    }
+    if (a.dead) return;
+    const d = Math.hypot(a.pos.x - me.x, a.pos.z - me.z);
+    if (!a.introduced && d < 26) {
+      a.introduced = true;
+      this.ev.announce?.(`☠ ${BOSS_NAME[b]}`, true);
+      this.ev.announce?.(
+        b === "hl"
+          ? "Hắc Long's charges and rings of fire can't be outrun. Slide (C) through them at the last moment, then hit back while he catches his breath."
+          : "The Drowned General sinks into the mist and rises behind you, and his tide rolls out in rings. Slide (C) through them, then strike.",
+      );
+    }
+    if (!a.enraged && a.hp < STATS.warlord.hp / 2) {
+      a.enraged = true;
+      if (d < 45) {
+        this.ev.announce?.(b === "hl" ? "Hắc Long is enraged!" : "The Drowned General is enraged!", true);
+        this.fx?.mist(a.pos, b === "hl" ? 0xff3010 : 0x2fe0c0, 30, 1.4, 2);
+        this.ev.sfx?.("roar", a.pos);
+      }
     }
   }
 
@@ -1264,10 +1670,11 @@ export class Wildlife {
     if (a.flash > 0) a.flash -= dt;
     const g = a.glow;
     if (!g) return;
-    const drowned = a.kind === "skeleton";
+    const drowned = a.kind === "skeleton" || a.boss === "dg";
     const k = drowned ? 0.3 + 0.35 * night : 0.18 + 0.3 * night;
     let w = 0;
-    if (!a.dead && a.atk === 1) w = Math.min(1, a.atkT / windupOf(a));
+    if (!a.dead && a.sp) w = this.spGlow(a);
+    else if (!a.dead && a.atk === 1) w = Math.min(1, a.atkT / windupOf(a));
     else if (!a.dead && a.atk === 2 && a.atkT < STRIKE_SECS) w = 1;
     g.rim.value.copy(drowned ? RIM_DROWNED : RIM_PIRATE).multiplyScalar(k).lerp(this.tmpC.copy(RIM_WINDUP).multiplyScalar(2.4), w * w);
     const f = Math.max(0, a.flash) / 0.13;
@@ -1351,6 +1758,7 @@ export class Wildlife {
     const y = deck ?? (a.kind === "shark" ? waveHeight(a.pos.x, a.pos.z, t) - 0.75 : Math.max(this.terrain.heightAt(a.pos.x, a.pos.z), a.kind === "egret" ? -0.05 : -99) + a.fly);
     a.pos.y = y;
     a.obj.position.copy(a.pos);
+    a.obj.position.y += a.lift;
     a.obj.rotation.y = a.yaw;
   }
 

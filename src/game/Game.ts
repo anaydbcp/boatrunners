@@ -44,7 +44,8 @@ import { MarketPanel, QuestBoardPanel } from "../ui/GuildPanels";
 import type { Resource } from "../world/Nature";
 import { GameAudio, type Surface } from "./Audio";
 import { Npcs } from "./Npcs";
-import { Wildlife, type WildRaid } from "./Wildlife";
+import { Wildlife, type CombatSound, type WildRaid } from "./Wildlife";
+import { CombatFx } from "./CombatFx";
 import { impostorLight } from "../world/Impostors";
 import { Structures } from "../world/Structures";
 import { SETTLEMENTS, TOWN_SQUARE, townJettyEnd } from "../world/town";
@@ -64,6 +65,15 @@ import { HarvestFx } from "./HarvestFx";
 const RAISABLE = new Set<ItemId>(["map", "compass", "binoculars"]);
 /** held things that take hand-picked stuff (fiber, berries, pebbles) when you swing them at it (axe/pickaxe too) */
 const TOOL_PICKERS = new Set<ItemId>(["sword", "spear", "sickle"]);
+/**
+ * The two weapons: the sword hits hard (and fast) but you have to be close; the spear keeps you well out of reach
+ * but each thrust does a little over half the damage, and only along a narrow line (`arc`: how far off straight
+ * ahead it still connects, as the cosine of the angle).
+ */
+const WEAPONS = {
+  sword: { range: 2.3, dmg: 44, cd: 0.5, arc: 0.35 },
+  spear: { range: 4.2, dmg: 24, cd: 0.62, arc: 0.8 },
+};
 import { Journal, JournalPanel } from "./Journal";
 import { Rain, seedFor, weatherAt, weatherHere, type WeatherState } from "../world/Weather";
 import type { StationSpot } from "../world/Dressing";
@@ -194,6 +204,11 @@ export class Game {
   private hp = 100;
   private vm: ViewModel | null = null;
   private fx: HarvestFx | null = null;
+  /** sparks, mist and the bosses' shockwaves */
+  private cfx: CombatFx | null = null;
+  /** after a dodge: until when your next blow is a counter (harder), and when the last "DODGED!" popped */
+  private counterUntil = 0;
+  private lastDodgePop = 0;
   private mapTimer = 0;
   private exploreTimer = 0;
   /** well fed until (performance.now ms): heal faster */
@@ -366,6 +381,7 @@ export class Game {
       if (this.cam) this.cam.pitch -= move === "chop" ? 0.018 : 0.01;
     };
     this.fx = new HarvestFx(this.ctx.scene, this.assets);
+    this.cfx = new CombatFx(this.ctx.scene);
     CharacterView.itemLoader = (id) => itemModel(this.assets, id as ItemId);
     void renderIcons(this.assets).then(() => {
       this.hotbar?.render();
@@ -406,12 +422,17 @@ export class Game {
       hurt: (dmg, from, what) => this.hurt(dmg, from, what),
       hurtOther: (to, dmg, from) => this.session?.net.send({ t: "hurt", to, dmg, x: from.x, z: from.z }),
       sfx: (what, pos) => this.combatSfx(what, pos),
+      announce: (text, big) => {
+        if (big) this.hud?.combatPop(text, "boss");
+        else this.hud?.toast(text);
+      },
       sendHit: (id, dmg) => this.session?.net.send({ t: "hit", id, dmg }),
       killed: (id, by, items, what) => {
         this.session?.net.send({ t: "wkill", id, by });
         if (by === this.myId) this.loot(items, what);
       },
     });
+    this.wildlife.fx = this.cfx;
     this.wildlife.pushOut = (p) => {
       pushOutOfHouses(this.dressing.houses, p);
       pushOutOfHouses(this.houseFootprints(), p);
@@ -1822,6 +1843,7 @@ export class Game {
       if (this.gathering && performance.now() > this.gathering.until) this.finishGather();
       this.updateRegrow(dt);
       this.fx?.update(dt);
+      this.cfx?.update(dt);
       // axe / pickaxe: hold left click to keep swinging at the tree or rock in front of you
       if ((held === "axe" || held === "pickaxe") && this.useHeld() && this.swinging <= 0 && performance.now() >= this.hitCd) {
         const res = this.nearestGatherable();
@@ -2395,15 +2417,32 @@ export class Game {
   private hurt(dmg: number, from: THREE.Vector3, what?: string) {
     const p = this.player;
     if (!p || !this.session || this.deathScreen?.active) return;
-    if (p.dodging) return; // (slid clear of it)
+    if (p.dodging) return this.dodged(dmg); // (slid clear of it)
     this.hp -= dmg;
     this.lastHurt = performance.now();
     this.hud?.hurtFlash();
-    this.audio.hit();
+    this.audio.ouch();
+    this.cam?.kick(Math.min(0.7, 0.2 + dmg / 45));
     const push = new THREE.Vector3(p.pos.x - from.x, 0, p.pos.z - from.z).setLength(1.1);
     if (p.mode === "walk" && this.naval?.deckAt(p.pos.x, p.pos.z) == null) p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
     if (this.hp <= 0) return this.die(what);
     this.hud?.setHealth(this.hp, 100);
+  }
+
+  /**
+   * A blow (or a boss's shockwave) passed through you mid-slide: say so, and your next strike in the next moment
+   * is a counter (see updateCombat). Little stings (a whirlpool's pull) don't count.
+   */
+  private dodged(dmg: number) {
+    if (dmg < 4) return;
+    const now = performance.now();
+    this.counterUntil = now + 1600;
+    if (now - this.lastDodgePop < 300) return;
+    this.lastDodgePop = now;
+    this.hud?.combatPop("DODGED!");
+    this.audio.dodge();
+    const p = this.player!;
+    this.cfx?.mist(p.pos.clone().add(new THREE.Vector3(0, 0.2, 0)), 0x8fdcff, 10, 0.6, 0.8);
   }
 
   /** Where you fell (you stay there while the death screen is up), and the death screen itself. */
@@ -2439,13 +2478,20 @@ export class Game {
   }
 
   /** Combat sounds out in the world, by how close they are. */
-  private combatSfx(what: "windup" | "swing" | "hit" | "kill", pos: THREE.Vector3) {
+  private combatSfx(what: CombatSound, pos: THREE.Vector3) {
     const p = this.player;
     if (!p) return;
-    const vol = 1 - Math.hypot(pos.x - p.pos.x, pos.z - p.pos.z) / 30;
+    const d = Math.hypot(pos.x - p.pos.x, pos.z - p.pos.z);
+    const big = what === "roar" || what === "slam" || what === "wave";
+    const vol = 1 - d / (big ? 70 : 30);
     if (vol <= 0) return;
     if (what === "windup") this.audio.windup(vol);
     else if (what === "swing") this.audio.swoosh(vol);
+    else if (what === "roar") this.audio.roar(vol);
+    else if (what === "slam" || what === "wave") {
+      this.audio.slam(vol, what === "wave");
+      this.cam?.kick(Math.max(0, 0.55 - d / 40));
+    } else if (what === "vanish" || what === "appear") this.audio.vanish(vol, what === "appear");
     else this.audio.hit(what === "kill");
   }
 
@@ -2499,29 +2545,45 @@ export class Game {
       this.hp = Math.min(100, this.hp + (fed ? 12 : 6) * dt);
       this.hud?.setHealth(this.hp, 100);
     }
-    const weapon = held === "spear" ? { range: 3.0, dmg: 30, cd: 0.8 } : held === "sword" ? { range: 2.5, dmg: 40, cd: 0.55 } : null;
+    // the sword hits much harder; the spear reaches much further (but you have to aim it: a narrow thrust)
+    const weapon = held === "spear" ? WEAPONS.spear : held === "sword" ? WEAPONS.sword : null;
     if (!weapon || this.swingCd > 0 || !this.useHeld()) return; // (hold left click to keep swinging)
     this.swingCd = weapon.cd;
     this.startSwing();
     this.audio.swoosh(0.7);
     const p = this.player!;
     const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
+    const kind = held as "sword" | "spear";
     // the blade connects at the middle of the swing
     window.setTimeout(() => {
       if (this.deathScreen?.active) return;
+      // a blow struck right after a dodge is a counter
+      const counter = performance.now() < this.counterUntil;
+      const dmg = Math.round(weapon.dmg * (counter ? 1.75 : 1));
       const at = p.pos.clone().addScaledVector(dir, 1.6).add(new THREE.Vector3(0, 1.2, 0));
-      if (this.perils?.melee(p.pos, dir, weapon.range, weapon.dmg)) {
-        this.audio.hit();
-        this.fx?.burst(at, 0xb02020, 6, 2);
-      } else if (this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId)) this.fx?.burst(at, 0xb02020, 6, 2); // (its sound and number come from Wildlife)
-      else {
-        // villagers can be cut down too (they flee, and so does anyone who saw it)
-        const v = this.npcs?.strike(p.pos, dir, weapon.range, weapon.dmg);
-        if (v) {
-          this.audio.hit(v.killed);
-          this.fx?.burst(at, 0xb02020, 6, 2);
-          if (v.killed) this.hud?.toast(`${v.name} falls. The villagers scatter in terror.`);
+      const landed = (where: THREE.Vector3, flesh: boolean, kill = false) => {
+        this.audio.blade(kind, counter);
+        this.fx?.burst(where, 0x8a1010, flesh ? 7 : 3, 2);
+        this.cfx?.sparks(where, counter ? 0x9ee8ff : 0xffc46a, counter || kill ? 26 : 14, counter ? 9 : 7, dir);
+        this.cam?.kick(kill ? 0.42 : counter ? 0.38 : 0.2);
+        if (counter) {
+          this.counterUntil = 0;
+          this.hud?.combatPop("COUNTER!", "counter");
         }
+      };
+      if (this.perils?.melee(p.pos, dir, weapon.range, dmg)) {
+        this.audio.hit();
+        landed(at, false);
+        return;
+      }
+      const hit = this.wildlife?.attack(p.pos, dir, weapon.range, dmg, this.myId, weapon.arc, counter);
+      if (hit) return landed(hit.pos.clone().setY(hit.pos.y + 1.15 * hit.scale), true, hit.kill); // (its sound and number come from Wildlife)
+      // villagers can be cut down too (they flee, and so does anyone who saw it)
+      const v = this.npcs?.strike(p.pos, dir, weapon.range, dmg);
+      if (v) {
+        this.audio.hit(v.killed);
+        landed(at, true, v.killed);
+        if (v.killed) this.hud?.toast(`${v.name} falls. The villagers scatter in terror.`);
       }
     }, this.swingDur * 500);
   }

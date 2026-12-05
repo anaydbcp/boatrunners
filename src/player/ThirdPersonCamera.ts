@@ -27,6 +27,20 @@ export class ThirdPersonCamera {
    * or null if clear. Supplied by the game so the camera stays decoupled from physics.
    */
   occlusion: ((from: THREE.Vector3, dir: THREE.Vector3, maxDist: number) => number | null) | null = null;
+  /** 0..1 shake (a blow landing, a boss's slam); it dies away by itself. Add with `kick`. */
+  private trauma = 0;
+  kick(amount: number) {
+    this.trauma = Math.min(1, this.trauma + amount);
+  }
+  /** A brief jitter of the view's aim, by the square of the trauma (small knocks barely register, big ones jolt). */
+  private applyShake(dt: number) {
+    if (this.trauma <= 0) return;
+    const s = this.trauma * this.trauma * 0.045;
+    this.camera.rotateX((Math.random() - 0.5) * s);
+    this.camera.rotateY((Math.random() - 0.5) * s);
+    this.camera.rotateZ((Math.random() - 0.5) * s * 0.6);
+    this.trauma = Math.max(0, this.trauma - dt * 2.8);
+  }
   /** The sea surface (third person keeps the camera above it, e.g. while swimming). */
   waterAt: ((x: number, z: number) => number) | null = null;
 
@@ -72,6 +86,7 @@ export class ThirdPersonCamera {
       pos.addScaledVector(new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)), Math.sin(this.bob) * amp * 0.25);
       this.camera.position.copy(pos);
       this.camera.lookAt(pos.clone().add(look));
+      this.applyShake(dt);
       this.curDist = 0;
       return;
     }
@@ -104,6 +119,7 @@ export class ThirdPersonCamera {
     if (pos.y < gh) pos.y = gh;
     this.camera.position.copy(pos);
     this.camera.lookAt(this.smoothedTarget);
+    this.applyShake(dt);
   }
 
   /** Heading the player should treat as "forward" (yaw of the view direction). */

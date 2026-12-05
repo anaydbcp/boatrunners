@@ -102,6 +102,34 @@ const MOVES: Record<string, { keys: Key[]; impact?: number }> = {
     ],
   },
 };
+/**
+ * Each swing in a flurry comes from a different angle: the whole move is turned about the line of sight (`roll`,
+ * radians) and mirrored (`m`), and a thrust aims a little off centre (`x`, `y`). A pause starts the cycle over.
+ */
+type Variant = { m: number; roll: number; x: number; y: number };
+const VARIANTS: Record<string, Variant[]> = {
+  // a diagonal cut, its backhand, a flat sweep, a steep rising cut, a near-overhead chop
+  slash: [
+    { m: 1, roll: 0, x: 0, y: 0 },
+    { m: -1, roll: 0, x: 0, y: 0 },
+    { m: 1, roll: -0.75, x: 0, y: 0 },
+    { m: -1, roll: 0.95, x: 0, y: 0 },
+    { m: 1, roll: 0.55, x: 0, y: 0.01 },
+  ],
+  // straight in, high and to the left, low and to the right, then a twisting jab
+  thrust: [
+    { m: 1, roll: 0, x: 0, y: 0 },
+    { m: 1, roll: 0.3, x: -0.05, y: 0.04 },
+    { m: 1, roll: -0.25, x: 0.045, y: -0.03 },
+    { m: 1, roll: 0.6, x: -0.015, y: 0.015 },
+  ],
+  chop: [
+    { m: 1, roll: 0, x: 0, y: 0 },
+    { m: 1, roll: -0.2, x: 0.01, y: 0 },
+    { m: 1, roll: 0.18, x: -0.01, y: 0 },
+  ],
+};
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
 function moveFor(id: ItemId | null, hand: boolean): string {
   if (hand || !id) return "grab";
   if (id === "sword") return "slash";
@@ -256,7 +284,10 @@ export class ViewModel {
   private equipT = 1;
   /** the held model's own scale (the item builders size kit props by scaling them) */
   private baseScale = 1;
-  private alt = false;
+  /** which swing of the flurry this is, the angle it's cut at, and when the last swing was still going */
+  private combo = 0;
+  private variant: Variant = { m: 1, roll: 0, x: 0, y: 0 };
+  private lastSwingEnd = -9;
   private shake = 0;
   /** called the moment a blow lands (for a camera kick) */
   onImpact: (move: string) => void = () => {};
@@ -280,14 +311,27 @@ export class ViewModel {
     this.right.position.lerpVectors(down.pos, up.pos, k).add(new THREE.Vector3(bobX, -bobY, 0));
     const q = new THREE.Quaternion().setFromEuler(down.rot).slerp(new THREE.Quaternion().setFromEuler(up.rot), k);
     if (swing > 0) {
-      // a new swing: pick the move (the sword alternates sides)
-      if (swing < this.lastSwing) this.alt = !this.alt;
       const name = moveFor(id, hand);
       const mv = MOVES[name];
+      // a new swing: the next angle in the flurry (or the first again after a pause), with a touch of jitter
+      if (this.lastSwing === 0 || swing < this.lastSwing) {
+        const vs = VARIANTS[name];
+        this.combo = t - this.lastSwingEnd < 0.6 ? this.combo + 1 : 0;
+        const v = vs ? vs[this.combo % vs.length] : { m: 1, roll: 0, x: 0, y: 0 };
+        this.variant = { ...v, roll: v.roll + (vs ? (Math.random() - 0.5) * 0.18 : 0) };
+      }
+      const v = this.variant;
       const [, x, y, z, rx, ry, rz] = sample(mv.keys, swing);
-      const m = name === "slash" && this.alt ? -1 : 1;
-      q.premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry * m, rz * m)));
-      this.right.position.add(new THREE.Vector3(x * m, y, z));
+      const m = v.m;
+      // the move's own turn, carried round the line of sight by the variant's roll (so the cut's plane tilts)
+      const roll = new THREE.Quaternion().setFromAxisAngle(Z_AXIS, v.roll);
+      const off = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry * m, rz * m));
+      off.premultiply(roll).multiply(roll.clone().invert());
+      q.premultiply(off);
+      const env = Math.sin(Math.PI * swing);
+      const ox = x * m, cr = Math.cos(v.roll), sr = Math.sin(v.roll);
+      this.right.position.add(new THREE.Vector3(ox * cr - y * sr + v.x * env, ox * sr + y * cr + v.y * env, z));
+      this.lastSwingEnd = t;
       // the blow lands: a jolt through the arm (and the camera, via onImpact)
       if (mv.impact !== undefined && this.lastSwing < mv.impact && swing >= mv.impact) {
         this.shake = 1;

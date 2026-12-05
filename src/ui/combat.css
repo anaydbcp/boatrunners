@@ -5,6 +5,24 @@
   text-shadow: 0 2px 0 rgba(60, 20, 10, 0.9), 0 0 8px rgba(0, 0, 0, 0.6); animation: dmgpop 0.9s ease-out forwards; }
 .dmg-num.kill { color: #ffd25e; font-size: 26px; }
 .dmg-num.hurt { color: #ff8a7a; }
+.dmg-num.crit { color: #9ee8ff; font-size: 30px; text-shadow: 0 2px 0 rgba(10, 30, 60, 0.9), 0 0 14px rgba(80, 200, 255, 0.8); }
+
+/* "DODGED!" / "COUNTER!" just under the crosshair: pops in, holds a beat, drifts up and fades */
+.combat-pop { position: absolute; left: 50%; top: calc(50% + 34px); transform: translate(-50%, 0); pointer-events: none; white-space: nowrap;
+  font: 900 26px var(--display, Georgia, serif); letter-spacing: 0.06em; color: #e9fbff;
+  text-shadow: 0 2px 0 rgba(10, 40, 70, 0.9), 0 0 16px rgba(90, 210, 255, 0.85); animation: cpop 0.85s ease-out forwards; }
+.combat-pop.counter { color: #ffe39a; text-shadow: 0 2px 0 rgba(70, 30, 0, 0.9), 0 0 16px rgba(255, 180, 60, 0.85); top: calc(50% + 66px); font-size: 22px; }
+.combat-pop.boss { color: #ffd0c0; text-shadow: 0 2px 0 rgba(70, 10, 0, 0.9), 0 0 18px rgba(255, 70, 30, 0.85); top: 30%; font-size: 30px; animation-duration: 2.4s; }
+@keyframes cpop {
+  0% { opacity: 0; transform: translate(-50%, 8px) scale(0.6); }
+  14% { opacity: 1; transform: translate(-50%, 0) scale(1.18); }
+  28% { transform: translate(-50%, 0) scale(1); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -18px) scale(0.98); }
+}
+/* a cool blue edge flash for a dodge (the hurt flash is red) */
+.dodge-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(circle, transparent 55%, rgba(90, 200, 255, 0.35)); }
+.dodge-flash.on { animation: hurt 0.45s ease-out; }
 @keyframes dmgpop {
   0% { opacity: 0; transform: translate(0, 6px) scale(0.6); }
   12% { opacity: 1; transform: translate(calc(var(--dx) * 0.3), -8px) scale(1.25); }
