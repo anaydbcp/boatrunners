@@ -44,7 +44,7 @@ export class Hotbar {
     this.el.querySelectorAll<HTMLElement>(".slot").forEach((el) => {
       const i = Number(el.dataset.slot);
       el.addEventListener("click", () => {
-        inv.select(i);
+        inv.select(inv.selected === i ? -1 : i);
         this.flashName();
       });
       el.addEventListener("dragstart", (e) => {
@@ -74,7 +74,7 @@ export class Hotbar {
   /** Show the selected item's name for a moment. */
   flashName() {
     const id = this.inv.held;
-    this.label.textContent = id ? ITEMS[id].name : "";
+    this.label.textContent = id ? ITEMS[id].name : this.inv.selected < 0 ? "Empty hands" : "";
     this.label.classList.add("show");
     clearTimeout(this.labelTimer);
     this.labelTimer = window.setTimeout(() => this.label.classList.remove("show"), 1400);

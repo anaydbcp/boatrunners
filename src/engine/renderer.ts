@@ -9,6 +9,7 @@ export interface RenderContext {
 
 export function createRenderer(container: HTMLElement): RenderContext {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.localClippingEnabled = true; // (felled trees' stumps are their own trunks, cut off by a clipping plane)
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;

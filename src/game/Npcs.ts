@@ -10,6 +10,7 @@ import { CharacterView } from "../player/CharacterView";
 import type { Dressing } from "../world/Dressing";
 import type { Terrain } from "../world/Terrain";
 import { mulberry32 } from "../world/noise";
+import { harmed, strikeVillagers, updateHarm, type HarmState } from "./NpcHarm";
 
 const NAMES = ["Bà Lan", "Ông Tư", "Chị Hoa", "Anh Minh", "Cô Thảo", "Chú Bảy", "Bé Na", "Anh Tuấn", "Chị Mai", "Ông Sáu", "Cô Hằng", "Anh Phúc"];
 const SETTLERS = ["Cô Ngọc", "Anh Hải", "Chị Thu", "Ông Đức", "Bà Hương", "Anh Khoa", "Chị Linh", "Chú Nam"];
@@ -49,6 +50,12 @@ interface Npc {
   away: boolean; // indoors for the night
   /** stands at their post (the shipwrights): never wanders, never goes home */
   fixed?: boolean;
+  /** what they talk about (castle folk); default: the island's LINES */
+  lines?: string[];
+  /** a market seller behind a stall: calls out and gestures over the wares, turns back to the counter after */
+  seller?: { yaw: number; gest: number };
+  /** hurt or frightened (see NpcHarm) */
+  harm?: HarmState;
 }
 
 export class Npcs {
@@ -140,6 +147,38 @@ export class Npcs {
     this.list.push({ name, village: 0, home: pos.clone(), pos: pos.clone(), yaw, target: null, via: [], stuckAt: pos.clone(), stuckT: 0, wait: 0, talk: false, view, label, rnd, away: false, fixed: true });
   }
 
+  /** A seller who keeps to a market stall (or a stable): faces the counter, beckons and haggles with passers-by. */
+  async addSeller(name: string, pos: THREE.Vector3, yaw: number, look: LookId, style: LookStyle) {
+    await this.addFixed(name, pos, yaw, look, style);
+    const n = this.list.find((x) => x.fixed && x.name === name && x.home.equals(pos));
+    if (n) n.seller = { yaw, gest: n.rnd() };
+  }
+
+  /** Castle folk: strolls between `spots` (keep them on open ground in sight of each other), says one of `lines`. */
+  async addWanderer(name: string, spots: THREE.Vector3[], lines: string[], seed: number) {
+    const rnd = mulberry32(seed);
+    const look = LOOKS[Math.floor(rnd() * LOOKS.length)];
+    const asset = await this.loadLook(look);
+    const view = new CharacterView(asset, [Math.floor(rnd() * 7), Math.floor(rnd() * 7), Math.floor(rnd() * 5)]);
+    const el = document.createElement("div");
+    el.className = "nameplate npc";
+    el.textContent = name;
+    const label = new CSS2DObject(el);
+    label.position.set(0, 2.15, 0);
+    view.root.add(label);
+    this.scene.add(view.root);
+    const start = spots[0].clone();
+    this.list.push({ name, village: 0, ownSpots: spots, lines, home: start.clone(), pos: start, yaw: rnd() * 6, target: null, via: [], stuckAt: start.clone(), stuckT: 0, wait: rnd() * 3, talk: false, view, label, rnd, away: false });
+  }
+
+  /** Raised walkable floors that aren't terrain (castle terraces): height there, or null. */
+  groundAt: (x: number, z: number) => number | null = () => null;
+
+  /** A weapon blow from `from` toward `dir`: hits the nearest villager in front (see NpcHarm). */
+  strike(from: THREE.Vector3, dir: THREE.Vector3, range: number, dmg: number) {
+    return strikeVillagers(this.list, this.scene, from, dir, range, dmg);
+  }
+
   removeResident(homeId: string) {
     const i = this.list.findIndex((n) => n.homeId === homeId);
     if (i < 0) return;
@@ -153,7 +192,7 @@ export class Npcs {
   nearest(p: THREE.Vector3, maxD = 2.6): Npc | null {
     let best: Npc | null = null, bd = maxD;
     for (const n of this.list) {
-      if (n.away || n.fixed) continue;
+      if (n.away || n.fixed || harmed(n)) continue;
       const d = Math.hypot(n.pos.x - p.x, n.pos.z - p.z);
       if (d < bd) {
         bd = d;
@@ -169,7 +208,8 @@ export class Npcs {
     n.via = [];
     n.wait = 4;
     n.yaw = Math.atan2(-(p.x - n.pos.x), -(p.z - n.pos.z));
-    return `${n.name}: “${LINES[Math.floor(n.rnd() * LINES.length)]}”`;
+    const lines = n.lines ?? LINES;
+    return `${n.name}: “${lines[Math.floor(n.rnd() * lines.length)]}”`;
   }
 
   update(dt: number, player: THREE.Vector3, night: number, labels = true) {
@@ -178,17 +218,31 @@ export class Npcs {
       n.view.root.visible = !far && !n.away;
       // a name only shows up close, when you could talk to them (CSS2DRenderer owns style.display)
       n.label.visible = labels && !n.away && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 3.2;
+      if (n.harm && updateHarm(n, dt, far, (x, z) => this.terrain.heightAt(x, z), (p) => this.collide(p))) continue;
       if (far) continue;
       if (n.fixed) {
         // turn to face you when you come up to the yard
         const near = Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 9;
-        const want = near ? Math.atan2(-(player.x - n.pos.x), -(player.z - n.pos.z)) : n.home.y === n.pos.y ? n.yaw : n.yaw;
+        const want = near && (!n.seller || Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 5) ? Math.atan2(-(player.x - n.pos.x), -(player.z - n.pos.z)) : n.yaw;
         let dy = Math.atan2(Math.sin(want - n.yaw), Math.cos(want - n.yaw));
         n.yaw += dy * Math.min(1, dt * 3);
         n.label.visible = labels && Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 6;
         n.view.root.position.copy(n.pos);
         n.view.root.rotation.y = n.yaw;
-        n.view.setAnim(near ? "talk" : "idle");
+        let fixedAnim: "idle" | "talk" | "wave" = near ? "talk" : "idle";
+        if (n.seller) {
+          // sellers turn back to their counter, and every few seconds show off the goods or call out to the street
+          const close = Math.hypot(n.pos.x - player.x, n.pos.z - player.z) < 5;
+          if (!close) n.yaw += Math.atan2(Math.sin(n.seller.yaw - n.yaw), Math.cos(n.seller.yaw - n.yaw)) * Math.min(1, dt * 2);
+          n.wait -= dt;
+          if (n.wait <= 0) {
+            n.wait = 2.5 + n.rnd() * 4;
+            n.seller.gest = n.rnd();
+          }
+          const g = n.seller.gest;
+          fixedAnim = close ? (g < 0.3 ? "wave" : "talk") : near ? (g < 0.5 ? "wave" : "talk") : g < 0.4 ? "talk" : g < 0.55 ? "wave" : "idle";
+        }
+        n.view.setAnim(fixedAnim);
         n.view.update(dt);
         continue;
       }
@@ -249,7 +303,7 @@ export class Npcs {
           this.route(n, dest);
         }
       }
-      n.pos.y = this.terrain.heightAt(n.pos.x, n.pos.z);
+      n.pos.y = this.groundAt(n.pos.x, n.pos.z) ?? this.terrain.heightAt(n.pos.x, n.pos.z);
       n.view.root.position.copy(n.pos);
       n.view.root.rotation.y = n.yaw;
       n.view.setAnim(anim, anim === "walk" ? speed : undefined);

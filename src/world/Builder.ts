@@ -120,6 +120,38 @@ export interface HouseSpec {
   upper?: WallKind;
   chimney?: boolean;
   seed: number;
+  /** walk-in: the front door stands open (swung inward) so you can go inside */
+  open?: boolean;
+  /** ground-floor boards this far up (a walk-in house on a gentle slope floors over the high side) */
+  floorY?: number;
+}
+
+/** Where a house's front door is (local x of the door's wall tile; the door is on the +z wall). */
+export function houseDoorX(w: number) {
+  return -w + 1 + Math.floor(w / 2) * 2;
+}
+
+/**
+ * Colliders for a walk-in house in its local frame (door on +z, floor at y = 0): a floor, four wall slabs with a gap
+ * at the front door, the upper floor as a ceiling and a cap under the roof. Boxes as [cx, cy, cz, hx, hy, hz].
+ */
+export function houseShell(spec: { w: number; d: number; floors: number; floorY?: number }): [number, number, number, number, number, number][] {
+  const W = spec.w * 2, D = spec.d * 2, top = spec.floors * 3;
+  const t = 0.15, c = 0.055; // walls: exterior face on the footprint edge, interior plaster 0.2 m in
+  const hy = top / 2;
+  const door = houseDoorX(spec.w), gap = 0.62, lintel = 2.45;
+  const out: [number, number, number, number, number, number][] = [
+    [0, (spec.floorY ?? 0) - 0.15, 0, W / 2, 0.15, D / 2], // floor
+    [0, hy, -D / 2 + c, W / 2, hy, t], // back
+    [W / 2 - c, hy, 0, t, hy, D / 2], // right
+    [-W / 2 + c, hy, 0, t, hy, D / 2], // left
+    [(door - gap - W / 2) / 2, hy, D / 2 - c, (door - gap + W / 2) / 2, hy, t], // front, left of the door
+    [(door + gap + W / 2) / 2, hy, D / 2 - c, (W / 2 - door - gap) / 2, hy, t], // front, right of the door
+    [door, (lintel + top) / 2, D / 2 - c, gap, (top - lintel) / 2, t], // over the door
+    [0, top + 0.1, 0, W / 2, 0.1, D / 2], // under the roof
+  ];
+  if (spec.floors > 1) out.push([0, 3.05, 0, W / 2, 0.05, D / 2]); // the upper floor (no stairs up yet)
+  return out.filter((b) => b[3] > 0.01);
 }
 
 const ROOFS = new Set(["4x4", "4x6", "4x8", "6x4", "6x6", "6x8", "6x10", "6x12", "6x14", "8x8", "8x10", "8x12", "8x14"]);
@@ -139,7 +171,7 @@ export async function composeHouse(batch: StaticBatch, spec: HouseSpec, world: T
     const kind = f === 0 ? spec.wall : spec.upper ?? spec.wall;
     // floor
     for (let i = 0; i < spec.w; i++)
-      for (let j = 0; j < spec.d; j++) await add(f === 0 ? "Floor_WoodLight" : "Floor_WoodDark", -W / 2 + T / 2 + i * T, y, -D / 2 + T / 2 + j * T, 0);
+      for (let j = 0; j < spec.d; j++) await add(f === 0 ? "Floor_WoodLight" : "Floor_WoodDark", -W / 2 + T / 2 + i * T, f === 0 ? spec.floorY ?? 0 : y, -D / 2 + T / 2 + j * T, 0);
     // walls: [side outward yaw, tile count, position fn]
     const sides: { out: number; n: number; at: (k: number) => [number, number] }[] = [
       { out: 0, n: spec.w, at: (k) => [-W / 2 + T / 2 + k * T, D / 2] }, // front (+z)
@@ -169,7 +201,8 @@ export async function composeHouse(batch: StaticBatch, spec: HouseSpec, world: T
         if (piece.includes("Door")) {
           // door leaf hinges at its origin: wall-local (-0.55, 0, -0.10)
           const o = new THREE.Vector3(-0.55, 0, -0.1).applyAxisAngle(new THREE.Vector3(0, 1, 0), s.out);
-          await add(piece.includes("Round") ? "Door_1_Round" : "Door_1_Flat", x + o.x, y, z + o.z, s.out + conv.wallYaw);
+          // walk-in houses leave the door swung open, into the room
+          await add(piece.includes("Round") ? "Door_1_Round" : "Door_1_Flat", x + o.x, y, z + o.z, s.out + conv.wallYaw + (spec.open ? 1.7 : 0));
         }
       }
     }

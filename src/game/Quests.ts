@@ -5,6 +5,7 @@ import { dailyQuests, QUEST_POOL, type QuestDef } from "../../shared/quests";
 import { prefGet, prefSet } from "../net/identity";
 import { PLACES } from "../world/island";
 import { TOWN } from "../world/mainland";
+import { TOWN_SQUARE } from "../world/town";
 import type { Inventory } from "./Inventory";
 
 interface Active {
@@ -13,30 +14,44 @@ interface Active {
   visited?: boolean;
 }
 
+/**
+ * Where the tracker's marker points: a place, or (with `station`) the nearest station of that kind to `near` (or to
+ * you, without it). See TownLife, which draws it.
+ */
+export interface Waypoint {
+  label: string;
+  x?: number;
+  z?: number;
+  station?: "market" | "quests" | "crafting" | "cooking" | "ferry";
+  near?: { x: number; z: number };
+}
+
 interface TutorialStep {
   text: string;
   done: (q: Quests) => boolean;
+  /** where to go for this step (a marker shows the way) */
+  at?: Waypoint;
 }
 
 /** First-steps checklist for new players (skippable from the pause menu). */
 const FIRST_STEPS: TutorialStep[] = [
-  { text: "Walk to An Vĩnh's village square (WASD, mouse to look)", done: (q) => q.nearVillage },
+  { text: "Walk to An Vĩnh's village square (WASD, mouse to look)", done: (q) => q.nearVillage, at: { label: "An Vĩnh square", ...PLACES.village } },
   { text: "Snap dry branches off a dead tree and pick up pebbles (E): 2 wood and 2 stone", done: (q) => (q.inv.count("wood") >= 2 && q.inv.count("stone") >= 2) || q.inv.count("axe") > 0 },
   { text: "Gather 4 fiber from bushes, ferns and tall grass", done: (q) => q.inv.count("fiber") >= 4 },
   { text: "Open your bag (Tab)", done: (q) => q.flags.has("bag") },
-  { text: "Make an axe at the crafting table in the square (E), then hold it to chop trees", done: (q) => q.inv.count("axe") > 0 },
-  { text: "Read the guild's quest board in the square (E)", done: (q) => q.flags.has("board") },
-  { text: "Row out in your boat: E at the dock, W/S to row, A/D to steer", done: (q) => q.flags.has("boat") },
+  { text: "Make an axe at the crafting table in the square (E), then hold it and left click trees to chop them", done: (q) => q.inv.count("axe") > 0, at: { label: "Crafting table", station: "crafting", near: PLACES.village } },
+  { text: "Read the guild's quest board in the square (E)", done: (q) => q.flags.has("board"), at: { label: "Quest board", station: "quests", near: PLACES.village } },
+  { text: "Row out in your boat: E at the dock, W/S to row, A/D to steer", done: (q) => q.flags.has("boat"), at: { label: "Your boat at the dock", ...PLACES.harbour } },
 ];
 
 /** Chapter 2: across the strait to the mainland, and the rice economy. */
 const TO_THE_MAINLAND: TutorialStep[] = [
-  { text: "Cross the strait to the mainland: take the ferry at the end of An Vĩnh's dock (🪙 15), or row west", done: (q) => q.pos.x < -950 },
-  { text: "Find Quảng Ngãi, the market town up the Trà Khúc river (hold a map and right click to read it)", done: (q) => Math.hypot(q.pos.x - TOWN.x, q.pos.z - TOWN.z) < 100 },
-  { text: "Get a sickle: buy one at the Quảng Ngãi market, or smith one", done: (q) => q.inv.count("sickle") > 0 },
-  { text: "Harvest 3 rice in the paddies: hold the sickle and press E", done: (q) => q.inv.count("rice") >= 3 || q.inv.count("com") > 0 },
-  { text: "Cook cơm at the hearth in Quảng Ngãi's square", done: (q) => q.inv.count("com") > 0 || q.flags.has("cooked") },
-  { text: "Sell something at a market: cơm fetches far more back home in An Vĩnh", done: (q) => q.flags.has("sold") },
+  { text: "Cross the strait to the mainland: take the ferry at the end of An Vĩnh's dock (🪙 15), or row west", done: (q) => q.pos.x < -950, at: { label: "Ferry", station: "ferry", near: PLACES.harbour } },
+  { text: "Find Quảng Ngãi, the market town up the Trà Khúc river (hold a map and left click to read it)", done: (q) => Math.hypot(q.pos.x - TOWN.x, q.pos.z - TOWN.z) < 100, at: { label: "Quảng Ngãi", x: TOWN.x, z: TOWN.z } },
+  { text: "Get a sickle: buy one at the Quảng Ngãi market, or smith one", done: (q) => q.inv.count("sickle") > 0, at: { label: "Market", station: "market", near: TOWN_SQUARE } },
+  { text: "Harvest 3 rice in the paddies: hold the sickle and left click", done: (q) => q.inv.count("rice") >= 3 || q.inv.count("com") > 0 },
+  { text: "Cook cơm at the hearth in Quảng Ngãi's square", done: (q) => q.inv.count("com") > 0 || q.flags.has("cooked"), at: { label: "Hearth", station: "cooking", near: TOWN_SQUARE } },
+  { text: "Sell something at a market: cơm fetches far more back home in An Vĩnh", done: (q) => q.flags.has("sold"), at: { label: "Market", station: "market" } },
   { text: "Open your journal (J) to see what you've discovered", done: (q) => q.flags.has("journal") },
 ];
 
@@ -113,6 +128,22 @@ export class Quests {
   get offers(): QuestDef[] {
     return dailyQuests(this.worldId, this.day);
   }
+  /** The tracker is unfolded (H folds it, and its marker with it). */
+  get trackerOpen() {
+    return !this.trackerClosed;
+  }
+
+  /** Where to go next: the current tutorial step's spot, else an unvisited survey, else the board to report back. */
+  waypoint(): Waypoint | null {
+    if (this.tutorial >= 0 && this.tutorial < TUTORIAL.length) return TUTORIAL[this.tutorial].at ?? null;
+    for (const a of this.active) {
+      const q = this.def(a.id);
+      if (q.kind === "visit" && !a.visited) return { label: q.place!.name, x: q.place!.x, z: q.place!.z };
+    }
+    if (this.active.some((a) => this.progress(a).ready)) return { label: "Quest board · report back", station: "quests" };
+    return null;
+  }
+
   get rank() {
     return rankFor(this.inv.count("renown"));
   }

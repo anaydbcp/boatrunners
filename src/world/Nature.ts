@@ -9,9 +9,10 @@
 //    feet and thinning with distance; every blade is tinted toward the ground colour underneath so the carpet
 //    melts into the terrain where it ends.
 import { MainlandNature } from "./MainlandNature";
-import { builtUp, PALACES } from "./mainland";
+import { builtUp, CASTLES } from "./mainland";
+import { castleGround } from "./castleLayout";
 /** Inside a palace wall (the paved compound). */
-const PALACE_PAVED = (x: number, z: number) => PALACES.some((p) => { const dx = x - p.x, dz = z - p.z, c = Math.cos(p.yaw), s = Math.sin(p.yaw); return Math.abs(dx * c - dz * s) < p.w / 2 && Math.abs(dx * s + dz * c) < p.d / 2 + 4; });
+const PALACE_PAVED = (x: number, z: number) => CASTLES.some((p) => { const dx = x - p.x, dz = z - p.z, c = Math.cos(p.yaw), s = Math.sin(p.yaw); return Math.abs(dx * c - dz * s) < p.w / 2 + 30 && Math.abs(dx * s + dz * c) < p.d / 2 + 30; });
 import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
@@ -274,7 +275,7 @@ class GrassCarpet {
       let x = x0, z = z0;
       if (MainlandNature.inMainland(x, z) && builtUp(x, z)) {
         // paved palace courtyards and village squares: only a little grass at the edges of town
-        if (PALACE_PAVED(x, z)) continue;
+        if (PALACE_PAVED(x, z) || castleGround(x, z) === 2) continue;
       }
       const b = T.biomeAt(x, z);
       let dens = 0;
@@ -317,6 +318,14 @@ class GrassCarpet {
     this.chunks.set(key, c);
     if (this.chunks.size > 500) this.chunks.delete(this.chunks.keys().next().value!); // drop the oldest
     return c;
+  }
+
+  /** Regrow the grass around (x, z) (a building went up there: its footprint is now blocked). */
+  forget(x: number, z: number, r: number) {
+    const CH = GrassCarpet.CH;
+    for (let cj = Math.floor((z - r) / CH); cj <= Math.floor((z + r) / CH); cj++)
+      for (let ci = Math.floor((x - r) / CH); ci <= Math.floor((x + r) / CH); ci++) this.chunks.delete(`${ci},${cj}`);
+    this.lastKey = "";
   }
 
   update(p: THREE.Vector3) {
@@ -404,8 +413,8 @@ export class Nature {
   }
 
   /** Closest gatherable within `maxD` of `p`, preferring things in front of you (`dir`, horizontal). */
-  nearestResource(p: THREE.Vector3, maxD: number, dir?: THREE.Vector3): Resource | null {
-    const found = this.mainland && MainlandNature.inMainland(p.x, p.z) ? this.mainland.nearestResource(p, maxD, dir) : this.nearestIslandResource(p, maxD, dir);
+  nearestResource(p: THREE.Vector3, maxD: number, dir?: THREE.Vector3, skip?: (r: Resource) => boolean): Resource | null {
+    const found = this.mainland && MainlandNature.inMainland(p.x, p.z) ? this.mainland.nearestResource(p, maxD, dir, skip) : this.nearestIslandResource(p, maxD, dir, skip);
     return found ?? this.fieldCrop(p);
   }
 
@@ -417,7 +426,7 @@ export class Nature {
     return { kind, x: (gx + 0.5) * 3, y: p.y, z: (gz + 0.5) * 3, id: 3e8 + (gx + 5000) * 10000 + (gz + 5000) };
   }
 
-  private nearestIslandResource(p: THREE.Vector3, maxD: number, dir?: THREE.Vector3): Resource | null {
+  private nearestIslandResource(p: THREE.Vector3, maxD: number, dir?: THREE.Vector3, skip?: (r: Resource) => boolean): Resource | null {
     const C = Nature.RC;
     let best: Resource | null = null, bs = Infinity;
     for (let cz = Math.floor((p.z - maxD) / C); cz <= Math.floor((p.z + maxD) / C); cz++)
@@ -427,7 +436,7 @@ export class Nature {
           const d = Math.hypot(dx, dz);
           // trees and boulders are wide: measure to their edge
           const reach = r.kind === "rock" || r.kind === "ironrock" ? 1.4 : r.kind === "bamboo" ? 1.2 : r.kind === "tree" || r.kind === "deadtree" || r.kind === "palm" ? 0.5 : 0;
-          if (d - reach > maxD || Math.abs(r.y - p.y) > 3) continue;
+          if (d - reach > maxD || Math.abs(r.y - p.y) > 3 || skip?.(r)) continue;
           const facing = dir && d > 0.01 ? (dx * dir.x + dz * dir.z) / d : 1;
           const score = d - reach - facing * 0.8;
           if (score < bs) {
@@ -457,6 +466,11 @@ export class Nature {
     this.group.name = "nature";
     scene.add(this.group);
     this.grass = new GrassCarpet(scene, terrain, assets, blocked);
+  }
+
+  /** A footprint was blocked after the grass grew: lay that patch out again. */
+  forgetGrass(x: number, z: number, r: number) {
+    this.grass.forget(x, z, r);
   }
 
   /** Quality: grass density multiplier and how far mid/small detail is drawn (0.5 .. 1). */
@@ -552,7 +566,8 @@ export class Nature {
         else if (/Fern|Grass_.*Tall|Plant_1_Big/.test(path)) this.addResource("plant", x, z, tok);
       }
       // loose pebbles: stone you can pick up by hand (for your first pickaxe)
-      if (cls === "small" && /Pebble/.test(path) && T.heightAt(x, z) > 0.2 && rnd() < 0.6) this.addResource("pebbles", x, z, tok);
+      // (every loose pebble can be picked up: ones you couldn't take read as "picked clean" while still lying there)
+      if (cls === "small" && /Pebble/.test(path) && T.heightAt(x, z) > 0.2 && (rnd(), true)) this.addResource("pebbles", x, z, tok);
       return tok;
     };
     const ok = (x: number, z: number, r = 0.8) => T.heightAt(x, z) > 0.35 && roadDist(x, z) > 2.6 && free(x, z, r);

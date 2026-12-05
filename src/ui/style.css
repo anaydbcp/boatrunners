@@ -94,8 +94,10 @@ h3 { font-size: 14px; letter-spacing: 0.02em; margin-top: 14px; }
 .member.on .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
 .chat-line { font-size: 14px; margin-top: 3px; transition: opacity 1.5s; }
 .chat-line.system { color: var(--accent-2); }
-.chat-line.fade { opacity: 0; }
-.hud.chatting .chat-line.fade { opacity: 1; }
+/* (not "fade": that's the full-screen black transition overlay, which made old lines black boxes while chatting) */
+.chat-line.old { opacity: 0; }
+.hud.chatting .chat-line.old { opacity: 1; }
+.hud.chatting .chat-log { text-shadow: 0 1px 3px rgba(0, 0, 0, .8); }
 .chat-input { display: none; width: 100%; margin-top: 6px; pointer-events: auto; }
 .hud.chatting .chat-input { display: block; }
 .toasts { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); display: grid; gap: 6px; justify-items: center; }
@@ -325,7 +327,9 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
 .hotbar .slot { width: 54px; height: 54px; border-radius: 10px; background: linear-gradient(180deg, rgba(60, 41, 25, .85), rgba(30, 20, 12, .85)); border: 1px solid rgba(222, 180, 110, .35); box-shadow: inset 0 0 0 2px rgba(15, 9, 4, .5); }
 .hotbar .slot.sel { border-color: var(--accent-2); box-shadow: inset 0 0 0 2px rgba(15, 9, 4, .5), 0 0 0 2px rgba(238, 189, 82, .45), 0 0 14px rgba(238, 189, 82, .35); transform: translateY(-3px); }
 .hotbar .slot { transition: transform .12s; }
-.hotbar .slot .icon .ico { width: 42px; height: 42px; }
+.hotbar .slot .icon .ico { width: 48px; height: 48px; filter: drop-shadow(0 0 1px rgba(255, 244, 214, .95)) drop-shadow(0 0 3px rgba(255, 228, 170, .45)) drop-shadow(0 2px 2px rgba(0, 0, 0, .55)); }
+/* a lit hollow behind each item so dark tools stand out */
+.hotbar .slot:has(.icon) { background: radial-gradient(circle at 50% 45%, rgba(150, 116, 72, .9), rgba(52, 36, 21, .9) 72%); }
 .hotbar-label { bottom: 84px; font-family: var(--display); font-size: 18px; }
 .hotbar.editing { pointer-events: auto; }
 .hotbar.editing .slot { cursor: grab; }
@@ -357,6 +361,10 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
 .vitals .health-fill { height: 100%; width: 100%; background: linear-gradient(180deg, #f2735a, #c8321f 60%, #9c2414); transition: width .25s; }
 .vitals .health-shine { position: absolute; inset: 1px 6px auto; height: 5px; border-radius: 99px; background: rgba(255, 255, 255, .25); pointer-events: none; }
 .vitals .hp-num { font-weight: 800; font-size: 14px; min-width: 2.4em; font-variant-numeric: tabular-nums; }
+.vitals .stamina { grid-column: 2; height: 6px; border-radius: 99px; overflow: hidden; background: rgba(20, 12, 6, .6); border: 1px solid rgba(201, 162, 90, .7); transition: opacity .6s; }
+.vitals .stamina-fill { height: 100%; width: 100%; background: linear-gradient(180deg, #ffe08a, #e0a93a); }
+.vitals.rested .stamina { opacity: 0; }
+.vitals.winded .stamina-fill { background: linear-gradient(180deg, #c9b9a0, #8e7f6a); }
 .vitals .fed-tag { grid-column: 2 / span 2; font-size: 12px; font-weight: 600; color: #ffd27a; display: none; }
 .vitals.fed .fed-tag { display: block; }
 .vitals.low .heart { animation: beat .7s infinite; }

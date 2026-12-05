@@ -129,11 +129,7 @@ export class MainMenu {
           named
             ? `<div class="panel worlds-panel">
           <button class="big" data-act="global" ${this.busy ? "disabled" : ""}>▶ Play</button>
-          <div class="muted small">${
-            this.serverDown
-              ? "Can't reach the world server right now. You can still explore the solo world."
-              : "One big world: everyone who plays is out there with you — the islands, the strait and the whole mainland."
-          }</div>
+          ${this.serverDown ? `<div class="muted small">Can't reach the world server right now. You can still explore the solo world.</div>` : ""}
           <div class="row">
             <button class="ghost small" data-act="offline">🏝 Solo world (offline)</button>
             <button class="ghost small" data-act="settings">⚙ Settings</button>
@@ -142,7 +138,7 @@ export class MainMenu {
             : ""
         }
         ${named ? this.accountHtml() : ""}
-        <div class="credits muted small">Art: Quaternius (CC0) · Lý Sơn, Quảng Ngãi · WASD to move, E to use, Tab for your bag</div>
+        <div class="credits muted small">WASD to move, left click to use what you hold, E to interact, Tab for your bag</div>
       </div>`;
     const name = this.el.querySelector<HTMLInputElement>("#m-name")!;
     const commitName = () => {

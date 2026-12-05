@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { RAPIER as R, type Physics } from "../engine/physics";
-import { BIOME, buildIsland, DOMAIN, isleAt, roadDist, sampleField, sampleHeight, type IslandData } from "./island";
+import { BIOME, buildIsland, DOMAIN, isleAt, PLACES, roadDist, sampleField, sampleHeight, type IslandData } from "./island";
 import { MainlandTerrain } from "./MainlandTerrain";
 import { makeNoise, smoothstep } from "./noise";
 import type { Water } from "./Water";
@@ -167,6 +167,12 @@ diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.2, 0.6, vTerrWorld.y));`,
           const w = 1 - smoothstep(1.2, 2.9, rd + wob);
           // packed, darker dirt down the middle where people walk; lighter, grassy verge at the edges
           c.lerp(dirt, w * 0.92).lerp(dirtWorn, w * (1 - smoothstep(0, 1.1, rd)) * 0.35);
+        }
+        // An Vĩnh's square: packed earth under the flagstones, fading out raggedly into the grass (no hard rim)
+        const sq = Math.hypot(x - PLACES.village.x, z - PLACES.village.z);
+        if (sq < 13) {
+          const w = 1 - smoothstep(6.5, 10.5, sq + fbm(x * 0.22 + 40, z * 0.22 - 7, 2) * 2.2);
+          c.lerp(dirt, w * 0.85).lerp(dirtWorn, w * (1 - smoothstep(2, 7, sq)) * 0.3);
         }
       }
       out[k * 3] = c.r;

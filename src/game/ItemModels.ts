@@ -65,7 +65,11 @@ function compassModel() {
   for (const [t, px, py] of lbl) x.fillText(t, px, py);
   const face = mesh(new THREE.CircleGeometry(0.042, 32), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(c), roughness: 0.6 }), 0, 0.0095, 0, -Math.PI / 2);
   (face.material as THREE.MeshStandardMaterial).map!.colorSpace = THREE.SRGBColorSpace;
-  g.add(face);
+  // a ship's compass: the card (letters and all) floats and turns with the needle, so N on it always points north
+  const card = new THREE.Group();
+  card.name = "card";
+  card.add(face);
+  g.add(card);
   // the needle: red tip to north (rotated each frame by its owner)
   const needle = new THREE.Group();
   needle.name = "needle";
@@ -221,10 +225,14 @@ export function renderIcons(assets: Assets): Promise<void> {
     r.setPixelRatio(1);
     r.outputColorSpace = THREE.SRGBColorSpace;
     const scene = new THREE.Scene();
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x705a40, 2.2));
-    const key = new THREE.DirectionalLight(0xfff2dd, 2.4);
+    // bright, with a rim from behind: dark wood and iron must still read against the dark hotbar slots
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7458, 3.0));
+    const key = new THREE.DirectionalLight(0xfff2dd, 3.0);
     key.position.set(1, 2, 2.5);
     scene.add(key);
+    const rim = new THREE.DirectionalLight(0xfff4d8, 2.2);
+    rim.position.set(-1.5, 1, -2);
+    scene.add(rim);
     const cam = new THREE.PerspectiveCamera(30, 1, 0.01, 50);
     for (const id of Object.keys(ITEMS) as ItemId[]) {
       try {
@@ -243,6 +251,18 @@ export function renderIcons(assets: Assets): Promise<void> {
         cam.near = rad * 0.1;
         cam.far = rad * 10;
         cam.updateProjectionMatrix();
+        // fill the icon: long thin things (a spear, a rod) would otherwise be a sliver in a mostly empty square
+        const corner = new THREE.Vector3();
+        let ext = 0;
+        for (let i = 0; i < 8; i++) {
+          corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).project(cam);
+          ext = Math.max(ext, Math.abs(corner.x), Math.abs(corner.y));
+        }
+        if (ext > 0.05) {
+          const d = cam.position.z - c.z;
+          cam.position.z = c.z + d * (ext / 0.9);
+          cam.updateProjectionMatrix();
+        }
         r.render(scene, cam);
         icons.set(id, r.domElement.toDataURL("image/png"));
         scene.remove(holder);

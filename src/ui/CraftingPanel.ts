@@ -73,7 +73,7 @@ export class CraftingPanel {
           </div>`;
         })
         .join("")}</div>
-      <div class="muted small">You carry: ${have.length ? have.map((id) => `${iconHtml(id)} ${this.inv.count(id)}`).join(" · ") : "no materials yet. Press E at trees, rocks, bushes and tall plants to gather."}</div>
+      <div class="muted small">You carry: ${have.length ? have.map((id) => `${iconHtml(id)} ${this.inv.count(id)}`).join(" · ") : "no materials yet. Press E at bushes, tall plants, dry trees and pebbles to gather; left click trees and rocks with an axe or pickaxe."}</div>
       <div class="row"><button data-act="close">Done <span class="key-hint">Esc</span></button></div>
     </div>`;
     this.el.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>

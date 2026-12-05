@@ -1,12 +1,12 @@
 // Doing stupid things with friends: physics chaos and harmless pranks.
 //
-// - Climb into a deck gun and fire yourself across the sea (Q at a gun station). You tumble head over heels
+// - Climb into a deck gun and fire yourself across the sea (right click while crewing a gun). You tumble head over heels
 //   (others see it too) and come down with a splash, or a thump and a moment to get your breath back.
 // - Small open boats capsize: rammed hard, sucked into a whirlpool's eye, or rolled by a typhoon sea. Whoever was
 //   in her goes flying; anyone can heave her upright again (E beside her).
 // - Ram another player's boat and she's shoved aside (a small one goes over).
-// - Shove a friend (Q): off the dock, off a cliff, into the sea.
-// - Cut the mooring line of someone else's boat (Q beside her): she drifts off on the current for a while.
+// - Shove a friend (left click with empty hands): off the dock, off a cliff, into the sea.
+// - Slip the mooring line of someone else's boat (left click with empty hands beside her): she drifts off for a while.
 // - Borrow a friend's boat: they're told who has it.
 //
 // Every prank is told to the player on the receiving end ("ev"), whose own client does the physics (each player
@@ -64,14 +64,6 @@ export class Antics {
     return this.drifting.has(id);
   }
 
-  /** A deck gun I'm standing at (on a ship's deck), if any. */
-  private gunAt(): { boat: Boat; gun: [number, number, number] } | null {
-    const d = this.h.deck();
-    if (!d) return null;
-    for (const g of d.boat.spec.guns ?? []) if (Math.hypot(d.x - (g[0] - Math.sign(g[0]) * 1.1), d.z - g[2]) < 1.5) return { boat: d.boat, gun: g };
-    return null;
-  }
-
   /** The player on foot in front of me, close enough to shove. */
   private shoveTarget() {
     const p = this.h.player();
@@ -114,14 +106,32 @@ export class Antics {
     return null;
   }
 
-  /** What Q does here (shown with the other prompts), or null. */
-  qHint(): string | null {
-    if (this.gunAt()) return "Q — climb into the cannon and fire yourself";
+  /** What a left click with empty hands does here (shown with the other prompts), or null. */
+  handHint(): string | null {
     const t = this.shoveTarget();
-    if (t) return `Q — shove ${this.h.nameOf(t.id)}`;
+    if (t) return `Left click — shove ${this.h.nameOf(t.id)}`;
     const b = this.mooredNear();
-    if (b) return `Q — cut the mooring line of ${this.h.nameOf(b.owner)}'s ${b.spec.label} (prank)`;
+    if (b) return `Left click — slip the mooring line of ${this.h.nameOf(b.owner)}'s ${b.spec.label} (prank)`;
     return null;
+  }
+
+  /** Left click with empty hands: shove whoever's in front of you, or slip a moored boat's line. */
+  handUse() {
+    if (this.qCd > 0) return;
+    this.qCd = 0.6;
+    const t = this.shoveTarget();
+    if (t) {
+      const p = this.h.player()!;
+      const d = t.pos.clone().sub(p.pos).setY(0);
+      if (d.lengthSq() < 0.01) d.set(-Math.sin(this.h.cam()!.yaw), 0, -Math.cos(this.h.cam()!.yaw));
+      d.normalize();
+      this.h.send({ t: "ev", k: "shove", a: [Math.round(d.x * 100) / 100, Math.round(d.z * 100) / 100], to: t.id });
+      this.h.audio.rustle();
+      this.h.hud()?.pickup(`💨 You shove ${this.h.nameOf(t.id)}!`);
+      return;
+    }
+    const b = this.mooredNear();
+    if (b) return this.cutLine(b);
   }
 
   /** E beside a capsized boat. */
@@ -136,7 +146,7 @@ export class Antics {
     this.right(b);
     this.h.send({ t: "ev", k: "right", s: b.id });
     this.h.audio.splash(true);
-    this.h.hud()?.toast(`You heave the ${b.spec.label} back over. She's upright!`);
+    this.h.hud()?.toast(`You heave the ${b.spec.label} back over. It's upright!`);
     return true;
   }
 
@@ -144,9 +154,11 @@ export class Antics {
 
   update(dt: number, input: Input) {
     this.qCd -= dt;
-    if (!input.suspended && input.pressed("KeyQ") && this.qCd <= 0) {
-      this.qCd = 0.6;
-      this.doQ();
+    // crewing a deck gun, right click: climb into the barrel and fire yourself
+    const crew = this.h.naval()?.manning;
+    if (crew && !input.suspended && input.pressed("Mouse2")) {
+      this.h.naval()!.unman();
+      this.fireMyself(crew.boat, crew.gun);
     }
     this.updateDrift(dt);
     this.updateRams();
@@ -157,24 +169,6 @@ export class Antics {
       const k = this.h.storm(p.x, p.z);
       if (k > 0.55 && Math.random() < dt * 0.05 * k) this.capsizeMine(b, "A huge sea rolls your boat right over!");
     }
-  }
-
-  private doQ() {
-    const gun = this.gunAt();
-    if (gun) return this.fireMyself(gun.boat, gun.gun);
-    const t = this.shoveTarget();
-    if (t) {
-      const p = this.h.player()!;
-      const d = t.pos.clone().sub(p.pos).setY(0);
-      if (d.lengthSq() < 0.01) d.set(-Math.sin(this.h.cam()!.yaw), 0, -Math.cos(this.h.cam()!.yaw));
-      d.normalize();
-      this.h.send({ t: "ev", k: "shove", a: [Math.round(d.x * 100) / 100, Math.round(d.z * 100) / 100], to: t.id });
-      this.h.audio.rustle();
-      this.h.hud()?.pickup(`💨 You shove ${this.h.nameOf(t.id)}!`);
-      return;
-    }
-    const b = this.mooredNear();
-    if (b) return this.cutLine(b);
   }
 
   /** Into the cannon, and away. */
@@ -218,7 +212,7 @@ export class Antics {
     this.h.send({ t: "ev", k: "capsize", s: b.id });
     this.throwClear(b, p);
     this.h.audio.splash(true);
-    this.h.hud()?.toast(`🙃 ${why} Swim to her and heave her upright (E).`);
+    this.h.hud()?.toast(`🙃 ${why} Swim to it and heave it upright (E).`);
   }
 
   /** Thrown out of a boat that's going over. */
@@ -259,7 +253,7 @@ export class Antics {
         this.h.send({ t: "ev", k: "capsize", s: o.id });
       }
       for (const pid of o.passengers) this.h.send({ t: "ev", k: "rammed", a: [tips ? 1 : 0], s: o.id, to: pid });
-      this.h.hud()?.pickup(`💥 You ram ${o.owner === this.h.myId() ? "your own" : `${this.h.nameOf(o.owner)}'s`} ${o.spec.label}!${tips ? " Over she goes!" : ""}`);
+      this.h.hud()?.pickup(`💥 You ram ${o.owner === this.h.myId() ? "your own" : `${this.h.nameOf(o.owner)}'s`} ${o.spec.label}!${tips ? " Over it goes!" : ""}`);
       return;
     }
   }
@@ -274,7 +268,7 @@ export class Antics {
     this.h.send({ t: "board", id: b.id });
     this.h.send({ t: "ev", k: "cut", s: b.spec.label, to: b.owner });
     this.h.audio.chop();
-    this.h.hud()?.toast(`✂️ You cut the line and shove ${this.h.nameOf(b.owner)}'s ${b.spec.label} off. She drifts away… 😈`);
+    this.h.hud()?.toast(`✂️ You cut the line and shove ${this.h.nameOf(b.owner)}'s ${b.spec.label} off. It drifts away… 😈`);
   }
 
   private updateDrift(dt: number) {
@@ -326,7 +320,7 @@ export class Antics {
         return;
       }
       case "cut":
-        hud?.toast(`😈 ${who} cut your ${s ?? "boat"}'s mooring line! She's drifting off… (Recall her from the pause menu, or row after her.)`);
+        hud?.toast(`😈 ${who} cut your ${s ?? "boat"}'s mooring line! It's drifting off… (Recall it from the pause menu, or row after it.)`);
         return;
       case "borrow":
         hud?.toast(`🙃 ${who} has borrowed your ${s ?? "boat"}!`);

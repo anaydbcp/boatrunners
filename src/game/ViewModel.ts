@@ -1,5 +1,5 @@
 // First-person hands: your forearms and whatever you're holding, drawn in their own pass over the world (so they
-// never clip into walls). The map and compass are physical: raise them (E) and you read the parchment in your hands,
+// never clip into walls). The map and compass are physical: raise them (left click) and you read the parchment in your hands,
 // with the compass beside it, its red needle swinging to north.
 import * as THREE from "three";
 import type { Assets } from "../assets/Assets";
@@ -15,7 +15,7 @@ const HOLD: Partial<Record<ItemId, { down: Pose; up?: Pose }>> = {
   // (item +y leans forward and in toward the centre, so the blade / head stays in view)
   sword: { down: P(0.25, -0.2, -0.44, -0.8, 0, 0.42) },
   axe: { down: P(0.26, -0.2, -0.42, -0.88, 0, 0.47) },
-  pickaxe: { down: P(0.26, -0.2, -0.42, -0.88, 0, 0.47) },
+  pickaxe: { down: P(0.3, -0.25, -0.44, -0.4, 0, 0.22) }, // carried nearly upright, out to the side: its head doesn't fill the view
   hammer: { down: P(0.25, -0.19, -0.42, -0.85, 0, 0.42) },
   sickle: { down: P(0.23, -0.19, -0.42, -0.5, 0.4, -0.2) },
   spear: { down: P(0.26, -0.22, -0.4, -1.2, 0, -0.05) },
@@ -27,6 +27,11 @@ const HOLD: Partial<Record<ItemId, { down: Pose; up?: Pose }>> = {
   compass: { down: P(0.2, -0.19, -0.42, 0.25, 0, 0), up: P(0.02, -0.11, -0.3, 0.95, 0, 0) },
   basket_boat: { down: P(0.24, -0.22, -0.5, 0.3, 0.4, 0) },
 };
+/**
+ * Turn about the handle so the business end faces away from you, the way you'd hold it: the kit's blades and heads
+ * stick out along their model's x (edge-on to the view, i.e. held sideways).
+ */
+const TWIST: Partial<Record<ItemId, number>> = { sword: Math.PI / 2, axe: -Math.PI / 2, pickaxe: Math.PI / 2 };
 /**
  * Keyframed first-person moves: [t, x, y, z, rx, ry, rz] offsets added to the hand's pose (camera space, metres /
  * radians). Each segment eases in and out, so the short segments (the strikes) read as fast, heavy blows.
@@ -232,7 +237,10 @@ export class ViewModel {
     this.heldId = id;
     this.raised = false;
     this.raiseT = 0;
-    if (obj) this.right.add(obj);
+    if (obj) {
+      obj.rotation.y += TWIST[id!] ?? 0;
+      this.right.add(obj);
+    }
   }
 
   get held() {
@@ -339,8 +347,10 @@ export class ViewModel {
     for (const o of [this.rightItem, this.leftItem]) {
       const n = o?.getObjectByName("needle");
       if (!n) continue;
-      // the compass may be tilted toward you: the needle turns in the compass's own plane
+      // the compass may be tilted toward you: the needle and the card turn in the compass's own plane
       n.rotation.y = this.needle;
+      const card = o?.getObjectByName("card");
+      if (card) card.rotation.y = this.needle;
     }
     void compassUp;
   }

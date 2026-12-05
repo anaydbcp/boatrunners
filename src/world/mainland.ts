@@ -65,23 +65,72 @@ export const VILLAGES = [
   { id: "st", name: "Sơn Tịnh", sub: "Làng · rice-farming village", x: -2050, z: -1420, r: 58, kind: "farming" as const },
   { id: "cs", name: "Thành Châu Sa", sub: "Thành · the old citadel, a trading hub", x: -2150, z: -700, r: 78, kind: "palace" as const },
   { id: "bt", name: "Phủ Ba Tơ", sub: "Phủ · palace of the highlands, a trading hub", x: -3200, z: 100, r: 78, kind: "palace" as const },
+  // boss castles (see BOSS_CASTLES): listed here for their names on the map and their level terrace
+  { id: "hl", name: "Thành Hắc Long", sub: "Thành giặc · the pirate warlord's citadel — beware", x: -1480, z: -2760, r: 95, kind: "fortress" as const },
+  { id: "sh", name: "Thành Sa Huỳnh", sub: "Thành ma · the drowned citadel — beware", x: -1480, z: 2780, r: 95, kind: "fortress" as const },
 ];
 
-/** Palaces: compound centre, facing (yaw: the gate looks along +z rotated by yaw), size. */
-export const PALACES = [
-  { id: "cs", name: "Thành Châu Sa", x: -2150, z: -700, yaw: 0, w: 70, d: 56 },
-  { id: "bt", name: "Phủ Ba Tơ", x: -3200, z: 100, yaw: Math.PI / 2, w: 70, d: 56 },
+/**
+ * Castles. Village castles (PALACES: Thành Châu Sa, Phủ Ba Tơ) are friendly Huế-style citadels in gold and red
+ * lacquer, full of townsfolk, with a huge village spreading out round their moat. Boss castles (BOSS_CASTLES) are
+ * seized citadels in black stone and crimson, held by a warlord and his guards, with the burnt ruins of their
+ * village outside. Compound centre, facing (yaw: the main gate looks along +z rotated by yaw), wall-to-wall size
+ * (w across the front, d deep), how far out the ground is levelled (`flat`) and which other walls have a gate.
+ * Built by world/Palace.ts (layout in world/castleLayout.ts).
+ */
+export type CastleKind = "village" | "boss";
+export interface CastleSpec {
+  id: string;
+  name: string;
+  kind: CastleKind;
+  x: number;
+  z: number;
+  yaw: number;
+  w: number;
+  d: number;
+  flat: number;
+  backGate: boolean;
+}
+export const PALACES: CastleSpec[] = [
+  { id: "cs", name: "Thành Châu Sa", kind: "village", x: -2150, z: -700, yaw: 0, w: 200, d: 170, flat: 290, backGate: true },
+  { id: "bt", name: "Phủ Ba Tơ", kind: "village", x: -3200, z: 100, yaw: Math.PI / 2, w: 200, d: 170, flat: 290, backGate: false },
 ];
+export const BOSS_CASTLES: CastleSpec[] = [
+  { id: "hl", name: "Thành Hắc Long", kind: "boss", x: -1480, z: -2760, yaw: Math.PI / 2, w: 170, d: 150, flat: 200, backGate: false },
+  { id: "sh", name: "Thành Sa Huỳnh", kind: "boss", x: -1480, z: 2780, yaw: Math.PI / 2, w: 170, d: 150, flat: 200, backGate: false },
+];
+export const CASTLES: CastleSpec[] = [...PALACES, ...BOSS_CASTLES];
+
+/** World → a castle's local frame (x across, z towards the main gate). */
+export function castleLocal(c: CastleSpec, x: number, z: number) {
+  const dx = x - c.x, dz = z - c.z, co = Math.cos(c.yaw), s = Math.sin(c.yaw);
+  return { lx: dx * co - dz * s, lz: dx * s + dz * co };
+}
+/** Distance outside a castle's wall rectangle (negative inside). */
+function castleRectDist(c: CastleSpec, x: number, z: number) {
+  const { lx, lz } = castleLocal(c, x, z);
+  const qx = Math.abs(lx) - c.w / 2, qz = Math.abs(lz) - c.d / 2;
+  return Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0);
+}
+/** The moat round a castle (0..1 how deep, 0 on the causeways at the gates). */
+export function castleMoat(c: CastleSpec, x: number, z: number): number {
+  const r = castleRectDist(c, x, z);
+  if (r < 7 || r > 25) return 0;
+  const { lx, lz } = castleLocal(c, x, z);
+  if (Math.abs(lx) < 7 && (lz > 0 || c.backGate)) return 0; // causeways to the gates
+  return smoothstep(7, 10, r) * (1 - smoothstep(21, 24, r));
+}
+/** Inside a castle's levelled ground (its compound, moat and village). */
+export function inCastleGround(x: number, z: number, margin = 0): CastleSpec | null {
+  for (const c of CASTLES) if (Math.hypot(x - c.x, z - c.z) < c.flat + margin) return c;
+  return null;
+}
 
 /** Inside a palace compound, a town or a village square: nothing wild grows there. */
 export function builtUp(x: number, z: number, margin = 0): boolean {
-  for (const p of PALACES) {
-    const dx = x - p.x, dz = z - p.z, c = Math.cos(p.yaw), s = Math.sin(p.yaw);
-    const lx = dx * c - dz * s, lz = dx * s + dz * c;
-    if (Math.abs(lx) < p.w / 2 + 3 + margin && Math.abs(lz) < p.d / 2 + 8 + margin) return true;
-  }
+  for (const p of CASTLES) if (Math.hypot(x - p.x, z - p.z) < p.flat * (p.kind === "village" ? 0.92 : 0.8) + margin || castleRectDist(p, x, z) < 30 + margin) return true;
   if (Math.hypot(x - TOWN.x, z - TOWN.z) < TOWN.r * 0.85 + margin) return true;
-  for (const v of VILLAGES) if (v.kind !== "palace" && Math.hypot(x - v.x, z - v.z) < v.r * 0.75 + margin) return true;
+  for (const v of VILLAGES) if (v.kind !== "palace" && v.kind !== "fortress" && Math.hypot(x - v.x, z - v.z) < v.r * 0.75 + margin) return true;
   return false;
 }
 
@@ -97,12 +146,12 @@ export const ROADS: P[][] = [
   [[TOWN.x + 85, TOWN.z], [-1450, -300], [-1300, -272], [-1190, -240], [-1150, -236]],
   [[TOWN.x - 70, TOWN.z], [-1900, -365], [-2100, -455], [-2330, -445], [-2330, -280], [-2430, 0], [-2585, 300], [-2680, 395]],
   // north from the west road up to Thành Châu Sa, and on to Sơn Tịnh
-  [[-2100, -455], [-2130, -560], [-2150, -660]],
-  [[-2150, -735], [-2120, -1000], [-2080, -1250], [-2055, -1380]],
+  [[-2100, -455], [-2130, -560], [-2150, -606]],
+  [[-2150, -794], [-2120, -1000], [-2080, -1250], [-2055, -1380]],
   // east off the west road into Nghĩa Hành
   [[-2430, 0], [-2340, 60], [-2280, 110]],
   // from Núi Ngang west into the highlands to Phủ Ba Tơ
-  [[-2700, 380], [-2900, 300], [-3050, 180], [-3160, 105]],
+  [[-2700, 380], [-2900, 300], [-3050, 180], [-3062, 100], [-3106, 100]],
 ];
 /** Where road 2 crosses the Trà Khúc (a plank bridge is built there). */
 export const BRIDGE = { x: -2330, z0: -445, z1: -280, wet0: -398, wet1: -314 };
@@ -196,6 +245,13 @@ export function mainlandHeight(x: number, z: number): number {
     const rv = Math.hypot(x - v.x, z - v.z);
     if (rv < v.r * 1.5) h += (villageLevel(v) - h) * (1 - smoothstep(v.r * 0.7, v.r * 1.5, rv));
   }
+  // castles: their compound, moat and village on one wide level (the beach in front of a coastal one is kept)
+  for (const c of CASTLES) {
+    const rc = Math.hypot(x - c.x, z - c.z);
+    if (rc > c.flat + 130) continue;
+    h += (castleLevel(c) - h) * (1 - smoothstep(c.flat, c.flat + 120, rc)) * smoothstep(8, 60, d);
+    h -= 2.2 * castleMoat(c, x, z);
+  }
   // rice terraces: the hillside steps down in flat paddies with short earth risers
   const tw = terraceAt(x, z);
   if (tw > 0 && h > 1.5) {
@@ -205,7 +261,7 @@ export function mainlandHeight(x: number, z: number): number {
   }
   // roads: soften the ground along them (a gentle cut through hills)
   const rd = roadDist(x, z);
-  if (rd < 9) h += (Math.min(h, 2 + (h - 2) * 0.85) - h) * (1 - smoothstep(3, 9, rd));
+  if (rd < 9 && !inCastleGround(x, z, 40)) h += (Math.min(h, 2 + (h - 2) * 0.85) - h) * (1 - smoothstep(3, 9, rd));
   // bridge approaches: ramp the banks down to the plank deck (1.25 m) so you can walk straight on
   const bd = Math.abs(x - BRIDGE.x);
   if (bd < 9 && z > BRIDGE.z0 && z < BRIDGE.z1) {
@@ -247,6 +303,11 @@ function rawHeight(x: number, z: number) {
   return baseHeight(x, z, d, h);
 }
 const levels = new Map<string, number>();
+/** The level a castle (and its village) is built on. */
+export function castleLevel(c: CastleSpec) {
+  const v = VILLAGES.find((q) => q.id === c.id);
+  return v ? villageLevel(v) : 3;
+}
 function villageLevel(v: (typeof VILLAGES)[number]) {
   let l = levels.get(v.id);
   if (l === undefined) levels.set(v.id, (l = Math.max(2, Math.min(rawHeight(v.x, v.z), v.kind === "palace" || v.kind === "farming" ? 60 : 6))));

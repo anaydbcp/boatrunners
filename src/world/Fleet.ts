@@ -100,6 +100,8 @@ export class Fleet {
   readonly group = new THREE.Group();
   private pirates: (Ship & { route: (typeof PIRATE_ROUTES)[number]; cum: number[] })[] = [];
   private raider: Ship | null = null;
+  /** the raiders' landing boat (rows the party from the raiding ship to the beach) */
+  private lifeboat: THREE.Object3D | null = null;
   private loaded = false;
   private chestModel: THREE.Object3D | null = null;
   /** ships the naval combat is steering (by index) */
@@ -229,17 +231,50 @@ export class Fleet {
     }
     this.raider = await makeShip(SHIP("galleon"));
     this.raider.obj.visible = false;
+    // the landing boat: a big wooden rowboat (the Pirate Kit's "lifeboat" is a rubber dinghy), about 5.5 m long
+    const lb = await assets.instance("boats/rowboat").catch(() => null);
+    if (lb) {
+      const box = new THREE.Box3().setFromObject(lb);
+      const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+      const along = size.z >= size.x;
+      const k = 5.5 / Math.max(1e-4, Math.max(size.x, size.z));
+      const inner = new THREE.Group();
+      lb.position.set(-c.x, -box.min.y - size.y * 0.35, -c.z); // (sitting in the water up to a third of her side)
+      inner.add(lb);
+      inner.scale.setScalar(k);
+      if (!along) inner.rotation.y = Math.PI / 2;
+      const g = new THREE.Group();
+      g.add(inner);
+      g.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).castShadow = true) : 0));
+      g.visible = false;
+      this.group.add(g);
+      this.lifeboat = g;
+    }
     this.loaded = true;
   }
 
-  /** The raiding ship at anchor off the target (or hidden when there's no raid). */
-  setRaid(anchor: [number, number] | null, land: [number, number] | null, t: number) {
+  /**
+   * The raiding ship where the raid's choreography has her (sailing in, at anchor, sailing off; null: out of
+   * sight), and the landing boat rowing to and from the beach (null: hoisted aboard). See game/RaidDirector.
+   */
+  setRaid(ship: { x: number; z: number; yaw: number } | null, boat: { x: number; z: number; yaw: number } | null, t: number) {
     if (!this.raider) return;
-    this.raider.obj.visible = !!anchor;
-    if (!anchor || !land) return;
-    const yaw = Math.atan2(land[0] - anchor[0], land[1] - anchor[1]) + Math.PI / 2; // broadside to the shore
-    this.raider.obj.position.set(anchor[0], waveHeight(anchor[0], anchor[1], t) + this.raider.sink, anchor[1]);
-    this.raider.obj.rotation.set(Math.sin(t * 0.5) * 0.03, yaw, Math.sin(t * 0.7) * 0.04, "YXZ");
+    this.raider.obj.visible = !!ship;
+    if (ship) {
+      this.raider.obj.position.set(ship.x, waveHeight(ship.x, ship.z, t) + this.raider.sink, ship.z);
+      this.raider.obj.rotation.set(Math.sin(t * 0.5) * 0.03, ship.yaw, Math.sin(t * 0.7) * 0.04, "YXZ");
+    }
+    const lb = this.lifeboat;
+    if (!lb) return;
+    lb.visible = !!boat;
+    if (boat) {
+      lb.position.set(boat.x, this.boatY(boat.x, boat.z, t), boat.z);
+      lb.rotation.set(Math.sin(t * 1.1 + boat.x) * 0.04, boat.yaw, Math.sin(t * 0.9) * 0.05, "YXZ");
+    }
+  }
+  /** Height the landing boat rides at (on the swell; settled on the sand once grounded). */
+  boatY(x: number, z: number, t: number) {
+    return waveHeight(x, z, t) - 0.12;
   }
 
   private q = new THREE.Quaternion();

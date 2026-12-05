@@ -149,18 +149,50 @@ function layoutBridge(): Structure[] {
   return out;
 }
 
+/** A point in a stall's own frame (front = +z) in world space. */
+export function stallLocal(s: { x: number; z: number; yaw: number }, lx: number, lz: number) {
+  const c = Math.cos(s.yaw), n = Math.sin(s.yaw);
+  return { x: s.x + lx * c + lz * n, z: s.z - lx * n + lz * c };
+}
+
+/** Every market stall is a shop: its seller stands behind the counter and you trade (E) standing in front of it. */
+function stallMarkets(list: Structure[]): Settlement["stations"] {
+  return list.filter((s) => s.kind === "stall").map((s) => ({ kind: "market" as const, ...stallLocal(s, 0, 1.5), market: "quangngai" as const }));
+}
+
+/** A stall with somebody selling at it: where they stand and which way they face (character yaw, faces -z at 0). */
+export interface SellerSpot {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+}
+
+/** Sellers for every market stall on the mainland: the towns' and villages' stalls and the palace courtyards'. */
+export function sellerSpots(): SellerSpot[] {
+  const out: SellerSpot[] = [];
+  for (const st of SETTLEMENTS)
+    for (const s of st.structures())
+      if (s.kind === "stall") out.push({ id: s.id, ...stallLocal(s, -0.3, -1.05), yaw: s.yaw + Math.PI });
+  for (const p of PALACES) {
+    // Palace.ts puts a stall at courtyard (-14, 8) and a cart at (-14, 2), both facing +x
+    const stall = { ...palaceLocal(p, -14, 8), yaw: p.yaw + Math.PI / 2 };
+    const cart = { ...palaceLocal(p, -14, 2), yaw: p.yaw + Math.PI / 2 };
+    out.push({ id: `${p.id}_stall`, ...stallLocal(stall, 0, -1.05), yaw: stall.yaw + Math.PI });
+    out.push({ id: `${p.id}_cart`, ...stallLocal(cart, -0.6, -1.05), yaw: cart.yaw + Math.PI });
+  }
+  return out;
+}
+
 export const SETTLEMENTS: Settlement[] = [
   {
     id: "qn",
     x: TOWN.x,
     z: TOWN.z,
     structures: townLayout,
-    stations: [
-      { kind: "market", x: TOWN_SQUARE.x + 2, z: TOWN_SQUARE.z - 6, market: "quangngai" },
-      { kind: "quests", x: TOWN_SQUARE.x - 12, z: TOWN_SQUARE.z + 2 },
-    ],
+    stations: [...stallMarkets(townLayout()), { kind: "quests", x: TOWN_SQUARE.x - 12, z: TOWN_SQUARE.z + 2 }],
   },
-  { id: "cd", x: VILLAGES[0].x, z: VILLAGES[0].z, structures: () => layoutVillage(VILLAGES[0]), stations: [{ kind: "market", x: VILLAGES[0].x - 5, z: VILLAGES[0].z - 4, market: "quangngai" }] },
+  { id: "cd", x: VILLAGES[0].x, z: VILLAGES[0].z, structures: () => layoutVillage(VILLAGES[0]), stations: stallMarkets(layoutVillage(VILLAGES[0])) },
   { id: "nn", x: VILLAGES[1].x, z: VILLAGES[1].z, structures: () => layoutVillage(VILLAGES[1]), stations: [] },
   { id: "br", x: BRIDGE.x, z: (BRIDGE.z0 + BRIDGE.z1) / 2, structures: layoutBridge, stations: [] },
   ...VILLAGES.filter((v) => v.kind === "farming").map((v) => ({
@@ -168,10 +200,7 @@ export const SETTLEMENTS: Settlement[] = [
     x: v.x,
     z: v.z,
     structures: () => layoutFarming(v),
-    stations: [
-      { kind: "market" as const, x: v.x + 12, z: v.z + 1.5, market: "quangngai" as const },
-      { kind: "quests" as const, x: v.x - 14, z: v.z + 2 },
-    ],
+    stations: [...stallMarkets(layoutFarming(v)), { kind: "quests" as const, x: v.x - 14, z: v.z + 2 }],
   })),
   ...PALACES.map((p) => {
     const m = palaceLocal(p, -12, 8), b = palaceLocal(p, 13, 11.8);
@@ -182,6 +211,7 @@ export const SETTLEMENTS: Settlement[] = [
       structures: () => layoutPalace(p),
       stations: [
         { kind: "market" as const, x: m.x, z: m.z, market: "quangngai" as const },
+        { kind: "market" as const, ...palaceLocal(p, -12.4, 2.4), market: "quangngai" as const },
         { kind: "quests" as const, x: b.x, z: b.z },
       ],
     };

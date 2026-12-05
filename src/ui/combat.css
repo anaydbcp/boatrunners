@@ -1,0 +1,44 @@
+/* combat feedback, raid banner and the death screen (imported by game/CombatFx, ui/RaidBanner, game/DeathScreen) */
+
+/* damage numbers (CSS2DObjects: the renderer owns the wrapper's transform, so the motion is on the inner element) */
+.dmg-num { font: 800 20px var(--display, Georgia, serif); color: #fff3d6; pointer-events: none; white-space: nowrap;
+  text-shadow: 0 2px 0 rgba(60, 20, 10, 0.9), 0 0 8px rgba(0, 0, 0, 0.6); animation: dmgpop 0.9s ease-out forwards; }
+.dmg-num.kill { color: #ffd25e; font-size: 26px; }
+.dmg-num.hurt { color: #ff8a7a; }
+@keyframes dmgpop {
+  0% { opacity: 0; transform: translate(0, 6px) scale(0.6); }
+  12% { opacity: 1; transform: translate(calc(var(--dx) * 0.3), -8px) scale(1.25); }
+  30% { transform: translate(calc(var(--dx) * 0.5), -16px) scale(1); }
+  100% { opacity: 0; transform: translate(var(--dx), -46px) scale(0.9); }
+}
+
+/* "pirate sails sighted" banner + raid tracker */
+.raid-banner { position: absolute; top: 112px; left: 50%; transform: translate(-50%, -10px); opacity: 0; transition: opacity 0.6s, transform 0.6s;
+  text-align: center; pointer-events: none; padding: 10px 22px 12px; border-radius: 14px; min-width: 280px;
+  background: linear-gradient(180deg, rgba(48, 14, 10, 0.86), rgba(28, 10, 8, 0.82)); border: 1px solid rgba(255, 120, 90, 0.35);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35); }
+.raid-banner.show { opacity: 1; transform: translate(-50%, 0); }
+.raid-banner .rb-title { font: 800 clamp(18px, 2.4vw, 24px) var(--display, Georgia, serif); letter-spacing: -0.01em; }
+.raid-banner .rb-sub { margin-top: 2px; color: #ffcf8a; font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+.raid-banner.urgent .rb-sub { color: #ff9a7a; }
+.raid-banner.compact { top: 104px; padding: 5px 14px 6px; min-width: 0; }
+.raid-banner.compact .rb-title { font-size: 15px; }
+.raid-banner.compact .rb-sub { font-size: 12px; }
+.raid-banner.pulse { animation: rbpulse 1.2s ease-out; }
+@keyframes rbpulse { 0% { box-shadow: 0 0 0 0 rgba(255, 110, 80, 0.7); } 100% { box-shadow: 0 0 0 22px rgba(255, 110, 80, 0); } }
+
+/* death screen */
+.death { position: absolute; inset: 0; z-index: 35; display: flex; align-items: center; justify-content: center; pointer-events: none;
+  opacity: 0; transition: opacity 0.9s ease; background: radial-gradient(ellipse at center, rgba(40, 6, 4, 0.35) 0%, rgba(20, 2, 2, 0.88) 75%); }
+.death.show { opacity: 1; pointer-events: auto; }
+.death .death-card { text-align: center; transform: translateY(10px); transition: transform 1.2s ease; max-width: min(520px, 90vw); }
+.death.show .death-card { transform: none; }
+.death h1 { margin: 0; font: 800 clamp(38px, 6vw, 64px) var(--display, Georgia, serif); color: #f1d9c8; letter-spacing: -0.01em;
+  text-shadow: 0 4px 24px rgba(120, 10, 0, 0.6); }
+.death .death-cause { margin-top: 6px; color: #e8b9a3; font-size: 17px; }
+.death .death-lost { margin-top: 14px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.death .death-lost span { background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 160, 120, 0.25); border-radius: 999px; padding: 4px 12px; font-size: 14px; }
+.death .death-where { margin-top: 18px; color: var(--ink-dim, #cbbfae); font-size: 14px; }
+.death button { margin-top: 14px; pointer-events: auto; min-width: 200px; }
+.death button:disabled { opacity: 0.55; cursor: default; }
+.hud:has(.death.show) .click-to-play, .hud:has(.death.show) .prompt { display: none; }

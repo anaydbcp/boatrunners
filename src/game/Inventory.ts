@@ -10,6 +10,7 @@ export const HOTBAR_SLOTS = 6;
 export class Inventory {
   items: Partial<Record<ItemId, number>> = {};
   hotbar: (ItemId | null)[] = Array(HOTBAR_SLOTS).fill(null);
+  /** selected hotbar slot, or -1 for empty hands */
   selected = 0;
   /** the bag's order (drag to rearrange); items not listed go at the end */
   order: ItemId[] = [];
@@ -28,7 +29,7 @@ export class Inventory {
     } catch {
       /* default layout */
     }
-    this.selected = Math.min(HOTBAR_SLOTS - 1, Math.max(0, Number(prefGet("hotbar_sel") ?? 0) || 0));
+    this.selected = Math.min(HOTBAR_SLOTS - 1, Math.max(-1, Number(prefGet("hotbar_sel") ?? 0) || 0));
     try {
       this.order = (JSON.parse(prefGet("bag_order") ?? "[]") as unknown[]).filter(isItem);
       this.stowed = new Set((JSON.parse(prefGet("bag_stowed") ?? "[]") as unknown[]).filter(isItem));
@@ -50,6 +51,7 @@ export class Inventory {
 
   /** Put tool `id` into hotbar slot `slot` (moving it if it's already elsewhere; what was there swaps into its old slot). */
   equip(id: ItemId, slot = this.selected, select = true) {
+    if (slot < 0) slot = Math.max(0, this.hotbar.findIndex((h) => !h || this.count(h) <= 0));
     if (this.count(id) <= 0 || ITEMS[id].kind !== "tool") return;
     const was = this.hotbar.indexOf(id);
     if (was >= 0) this.hotbar[was] = this.hotbar[slot];
@@ -110,8 +112,9 @@ export class Inventory {
   /** set when a tool was added but every hotbar slot is taken */
   onHotbarFull: (id: ItemId) => void = () => {};
 
+  /** Select slot `i` (wrapping round), or -1 to put everything away (empty hands). */
   select(i: number) {
-    this.selected = ((i % HOTBAR_SLOTS) + HOTBAR_SLOTS) % HOTBAR_SLOTS;
+    this.selected = i === -1 ? -1 : ((i % HOTBAR_SLOTS) + HOTBAR_SLOTS) % HOTBAR_SLOTS;
     prefSet("hotbar_sel", String(this.selected));
     this.onChange();
   }

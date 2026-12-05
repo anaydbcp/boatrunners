@@ -12,12 +12,15 @@ import type { Terrain } from "../world/Terrain";
 import { waveHeight } from "../world/waves";
 import { coastX } from "../world/mainland";
 import { mainlandSample } from "../world/MainlandNature";
-import { PIRATE_ISLE } from "../world/mainland";
+import { BOSS_CASTLES, PIRATE_ISLE } from "../world/mainland";
+import { bossSpot, guardSpotsOf, toWorld } from "../world/castleLayout";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { CharacterView } from "../player/CharacterView";
+import { addGlow, assignRing, MAX_ATTACKERS, RECOVER_SECS, STRIKE_SECS, swordClipTime, WEDGE, type Glow } from "./PirateTactics";
+import { damageNumber } from "./CombatFx";
 
-type Kind = "boar" | "buffalo" | "shark" | "egret" | "pirate" | "skeleton";
-const NAMES: Record<Kind, string> = { boar: "wild boar", buffalo: "buffalo", shark: "shark", egret: "egret", pirate: "pirate", skeleton: "drowned crewman" };
+type Kind = "boar" | "buffalo" | "shark" | "egret" | "pirate" | "skeleton" | "warlord";
+const NAMES: Record<Kind, string> = { boar: "wild boar", buffalo: "buffalo", shark: "shark", egret: "egret", pirate: "pirate", skeleton: "drowned crewman", warlord: "warlord" };
 const coins = (a: number, b: number): [ItemId, number][] => [["coin", a + Math.floor(Math.random() * (b - a + 1))]];
 
 interface Template {
@@ -54,6 +57,37 @@ interface Animal {
   /** one of the crew fighting on a crippled pirate ship's deck (deck = which ship, -1 = not in play) */
   boarder?: boolean;
   deck?: number;
+  // --- fighting (pirates and the drowned crew; see PirateTactics) ---
+  /** attack phase: 0 none, 1 winding up, 2 striking / recovering; seconds into it */
+  atk: number;
+  atkT: number;
+  /** holds one of the few "turns" to swing at its prey */
+  token: boolean;
+  /** seconds holding a turn without swinging (gives it up if it can't reach) */
+  tokenT: number;
+  /** the player it's after (id), its angle on the ring round them, and how long it's been engaged */
+  prey: string | null;
+  ring: number;
+  ringTmp: number;
+  engagedT: number;
+  /** 0 bold, 1 flanker, 2 hangs back (the captain) */
+  role: number;
+  /** reeling from a blow; can't be staggered again until poise runs out */
+  stagger: number;
+  poise: number;
+  /** knockback velocity (m/s), hit flash and hit-stop (s) */
+  kbx: number;
+  kbz: number;
+  flash: number;
+  freeze: number;
+  glow: Glow | null;
+  /** raiders: place in the landing party, wading ashore toward this spot, riding in the boat at this height */
+  slot: number;
+  wade: THREE.Vector3 | null;
+  rideY: number | null;
+  /** carried at night (raiders) */
+  lantern: THREE.Object3D | null;  /** going round an obstacle: which way (+1 / -1, 0 = not) */
+  detour: number;
 }
 
 const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: number; dmg: number; drops: () => [ItemId, number][] }> = {
@@ -61,8 +95,10 @@ const STATS: Record<Kind, { hp: number; speed: number; chase: number; reach: num
   buffalo: { hp: 9999, speed: 0.9, chase: 0, reach: 0, dmg: 0, drops: () => [] },
   shark: { hp: 80, speed: 2.2, chase: 4.6, reach: 2.0, dmg: 20, drops: () => [["shark_tooth", 1]] },
   egret: { hp: 9999, speed: 0.45, chase: 0, reach: 0, dmg: 0, drops: () => [] },
-  pirate: { hp: 110, speed: 1.6, chase: 4.6, reach: 1.9, dmg: 14, drops: () => coins(10, 25) },
-  skeleton: { hp: 80, speed: 1.4, chase: 3.9, reach: 1.8, dmg: 11, drops: () => [...coins(4, 10), ...(Math.random() < 0.3 ? ([["shark_tooth", 1]] as [ItemId, number][]) : [])] },
+  pirate: { hp: 110, speed: 1.6, chase: 4.6, reach: 1.75, dmg: 14, drops: () => coins(10, 25) },
+  skeleton: { hp: 80, speed: 1.4, chase: 3.9, reach: 1.7, dmg: 11, drops: () => [...coins(4, 10), ...(Math.random() < 0.3 ? ([["shark_tooth", 1]] as [ItemId, number][]) : [])] },
+  // a boss castle's lord (see game/Castles.ts): huge, slow to wind up, hits like a falling beam
+  warlord: { hp: 900, speed: 1.3, chase: 4.1, reach: 2.6, dmg: 26, drops: () => [...coins(120, 200), ["pearl", 2], ["iron_ingot", 2]] },
 };
 
 /** A little white egret (cò trắng), built from primitives: body, S-necked head, yellow bill, black legs, wings. */
@@ -135,14 +171,28 @@ function consolidateGroups(geo: THREE.BufferGeometry) {
 }
 
 export interface WildlifeEvents {
-  /** an animal hit the local player */
-  hurt: (dmg: number, from: THREE.Vector3) => void;
+  /** an animal hit the local player (`what` hit you, e.g. "pirate") */
+  hurt: (dmg: number, from: THREE.Vector3, what?: string) => void;
   /** (host) an animal hit another player */
   hurtOther: (to: string, dmg: number, from: THREE.Vector3) => void;
   /** (puppet) you struck animal `id`: tell the host */
   sendHit: (id: number, dmg: number) => void;
   /** (host) animal `id` died to player `by`; drops are given to `by` */
   killed: (id: number, by: string, items: [ItemId, number][], what: string) => void;
+  /** combat sounds at `pos`: a pirate winds up / swings, or your blow lands on flesh (killing blow: "kill") */
+  sfx?: (what: "windup" | "swing" | "hit" | "kill", pos: THREE.Vector3) => void;
+}
+
+/** The raid as the animals see it (see RaidDirector). */
+export interface WildRaid {
+  id: number;
+  /** the town they're after, and where they step out onto dry land */
+  land: [number, number];
+  dry: [number, number];
+  /** the landing boat (y: its waterline) while it's in the water */
+  boat: { x: number; z: number; yaw: number; y: number } | null;
+  /** the boat has grounded: everyone out */
+  ashore: boolean;
 }
 
 /** A player the animals can see. */
@@ -154,7 +204,15 @@ export interface WildPlayer {
   exposed: boolean;
 }
 
-const ANIM_IDLE = 0, ANIM_MOVE = 1, ANIM_RUN = 2;
+const ANIM_IDLE = 0, ANIM_MOVE = 1, ANIM_RUN = 2, ANIM_WINDUP = 3, ANIM_STRIKE = 4, ANIM_STAGGER = 5;
+/** Headings to try (radians off the way it wants to go) when something's in the way. */
+const DETOUR = [0.6, 1.2, 1.75, 2.4];
+const isCrew = (k: Kind) => k === "pirate" || k === "skeleton" || k === "warlord";
+/** Wind-up length (s) by who's swinging: long enough to see coming and step back from. */
+function windupOf(a: { kind: Kind; raider?: boolean; boarder?: boolean }) {
+  return a.kind === "skeleton" ? 0.85 : a.raider ? 0.75 : a.boarder ? 0.7 : 0.65;
+}
+const RIM_PIRATE = new THREE.Color(1.0, 0.45, 0.18), RIM_DROWNED = new THREE.Color(0.35, 1.0, 0.62), RIM_WINDUP = new THREE.Color(1.0, 0.16, 0.05);
 
 /** A pirate look on one of the villager characters (public/assets/q/character): outfit dye, hair and skin colours. */
 interface CrewLook {
@@ -178,6 +236,11 @@ const PIRATE_LOOKS: CrewLook[] = [
 const DROWNED_LOOKS: CrewLook[] = [
   { base: "fisher_m", dye: "#5d6b63", hair: "#6f7f72", skin: "#93ad9a", glow: "#2f6b4a", sword: true },
   { base: "villager_m", dye: "#4e5a55", hair: "#5d6d61", skin: "#8aa592", glow: "#2f6b4a", sword: true },
+];
+/** The boss castles' lords (seed parity picks: even = Hắc Long the pirate warlord, odd = the drowned general). */
+const WARLORD_LOOKS: CrewLook[] = [
+  { base: "ranger_m", dye: "#8c1010", hair: "#0a0806", skin: "#b07a52", glow: "#5a1a00", sword: true },
+  { base: "fisher_m", dye: "#2f4a3e", hair: "#a8c4b0", skin: "#7fa58c", glow: "#1f8a50", sword: true },
 ];
 /** Wildlife's pirate clip names -> the villager clips (Universal Animation Library). */
 const CREW_CLIPS: Record<string, string> = { Idle: "idle", Walk: "walk", Run: "run", Sword: "chop", Death: "death", HitReact: "hit" };
@@ -290,6 +353,11 @@ export class Wildlife {
       this.templates.set("pirate", pirates[0]);
       this.variants.set("skeleton", drowned);
       this.templates.set("skeleton", drowned[0]);
+      // the boss castles' lords: a crimson-and-gold pirate warlord and a drowned general, half as big again
+      const lords = await Promise.all(WARLORD_LOOKS.map((l) => villagerCrew(l)));
+      for (const t of lords) t.obj.scale.multiplyScalar(1.45);
+      this.variants.set("warlord", lords);
+      this.templates.set("warlord", lords[0]);
     } catch (e) {
       console.warn("[wildlife] pirate crew failed", e);
     }
@@ -307,7 +375,13 @@ export class Wildlife {
     const mixer = new THREE.AnimationMixer(obj);
     const actions = new Map([...t.clips].map(([n, c]) => [n, mixer.clipAction(c)]));
     const rnd = mulberry32(seed);
-    const a: Animal = { id: this.list.length, net: null, kind, obj: root, mixer, actions, current: "", home: new THREE.Vector3(x, 0, z), pos: new THREE.Vector3(x, 0, z), yaw: rnd() * 6.28, hp: STATS[kind].hp, target: null, wait: rnd() * 3, cooldown: 0, angry: 0, dead: 0, rnd, fly: 0, attackT: 0 };
+    const a: Animal = {
+      id: this.list.length, net: null, kind, obj: root, mixer, actions, current: "", home: new THREE.Vector3(x, 0, z), pos: new THREE.Vector3(x, 0, z), yaw: rnd() * 6.28, hp: STATS[kind].hp, target: null, wait: rnd() * 3, cooldown: 0, angry: 0, dead: 0, rnd, fly: 0, attackT: 0,
+      atk: 0, atkT: 0, token: false, tokenT: 0, prey: null, ring: 0, ringTmp: 0, engagedT: 0, role: seed % 3 === 0 ? 2 : seed % 3 === 1 ? 1 : 0, stagger: 0, poise: 0, kbx: 0, kbz: 0, flash: 0, freeze: 0,
+      // pirates get their own materials with a rim light (to tell them from villagers, and flash when struck)
+      glow: isCrew(kind) ? addGlow(obj) : null,
+      slot: 0, wade: null, rideY: null, lantern: null, detour: 0,
+    };
     this.play(a, kind === "shark" ? "Swim" : "Idle");
     this.list.push(a);
   }
@@ -316,8 +390,8 @@ export class Wildlife {
   private spawnAll() {
     const T = this.terrain;
     const rnd = mulberry32(777);
-    const want: Record<Kind, number> = { boar: 18, buffalo: 9, shark: 7, egret: 0, pirate: 0, skeleton: 0 };
-    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0 };
+    const want: Record<Kind, number> = { boar: 18, buffalo: 9, shark: 7, egret: 0, pirate: 0, skeleton: 0, warlord: 0 };
+    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0, warlord: 0 };
     for (let tries = 0; tries < 20000; tries++) {
       const x = -480 + rnd() * 960, z = -480 + rnd() * 960;
       const h = T.heightAt(x, z), b = T.biomeAt(x, z);
@@ -337,8 +411,8 @@ export class Wildlife {
   /** The mainland: buffalo in the paddies, boars in the forests, egrets along the rivers and lagoons. */
   private spawnMainland() {
     const rnd = mulberry32(4242);
-    const want: Record<Kind, number> = { boar: 16, buffalo: 16, shark: 0, egret: 22, pirate: 0, skeleton: 0 };
-    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0 };
+    const want: Record<Kind, number> = { boar: 16, buffalo: 16, shark: 0, egret: 22, pirate: 0, skeleton: 0, warlord: 0 };
+    const got: Record<Kind, number> = { boar: 0, buffalo: 0, shark: 0, egret: 0, pirate: 0, skeleton: 0, warlord: 0 };
     const start = this.list.length;
     for (let tries = 0; tries < 6000; tries++) {
       const x = -3000 + rnd() * 1950, z = -2200 + rnd() * 4400;
@@ -361,6 +435,7 @@ export class Wildlife {
     }
     console.info(`[wildlife] mainland: ${got.boar} boars, ${got.buffalo} buffalo, ${got.egret} egrets`);
     this.spawnGarrison();
+    this.spawnCastles();
   }
 
   /** The pirate garrison on Đảo Hải Tặc: a crew in the fortress yard and on the gate, skeletons on the beach. */
@@ -380,14 +455,52 @@ export class Wildlife {
       a.deck = -1;
       a.obj.visible = false;
     }
-    // the raiding party (kept out of sight until a raid)
+    // the raiding party (kept out of sight until a raid): the captain hangs back, two flank, the rest go straight in
     for (let i = 0; i < 5; i++) {
       this.spawn("pirate", f.x, f.z - 40, 320000 + i);
       const a = this.list[this.list.length - 1];
       a.raider = true;
       a.raidId = -1;
       a.obj.visible = false;
+      a.slot = i;
+      a.role = i === 0 ? 2 : i % 2 ? 1 : 0;
+      // a lantern in the off hand, lit at night (the same lantern players carry)
+      const hand = a.obj.getObjectByName("hand_l");
+      if (hand && CharacterView.itemLoader)
+        void CharacterView.itemLoader("lantern").then((m) => {
+          a.obj.updateMatrixWorld(true);
+          const sc = hand.getWorldScale(new THREE.Vector3()).x || 1;
+          const holder = new THREE.Group();
+          holder.add(m);
+          holder.scale.setScalar(1 / sc);
+          holder.rotation.set(Math.PI / 2, 0, 0);
+          holder.position.set(0, 0.06 / sc, 0);
+          holder.visible = false;
+          hand.add(holder);
+          a.lantern = holder;
+        });
     }
+  }
+
+  /**
+   * The boss castles' garrisons (world/castleLayout.ts): guards about the courts and the gate, and the warlord
+   * before his hall. Spawned in a fixed order with the rest, so ids match on every client.
+   */
+  private spawnCastles() {
+    BOSS_CASTLES.forEach((c, ci) => {
+      const crew: Kind = c.id === "sh" ? "skeleton" : "pirate";
+      guardSpotsOf(c).forEach((g, i) => {
+        const w = toWorld(c, g.x, g.z);
+        this.spawn(crew, w.x, w.z, 350000 + ci * 100 + i);
+      });
+      const b = toWorld(c, bossSpot(c).x, bossSpot(c).z);
+      this.spawn("warlord", b.x, b.z, 360000 + ci * 2 + (c.id === "sh" ? 1 : 0));
+    });
+  }
+
+  /** The castle lords, for their health bars: where they are and how they're doing. */
+  warlords(): { pos: THREE.Vector3; hp: number; max: number; dead: boolean }[] {
+    return this.list.filter((a) => a.kind === "warlord").map((a) => ({ pos: a.pos, hp: a.hp, max: STATS.warlord.hp, dead: a.dead > 0 }));
   }
 
   /** The crew models (for the pirate ships' decks). */
@@ -431,16 +544,16 @@ export class Wildlife {
 
   /** Is anyone of the garrison still standing near `p`? */
   guarded(p: THREE.Vector3, r: number) {
-    return this.list.some((a) => (a.kind === "pirate" || a.kind === "skeleton") && !a.dead && Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < r);
+    return this.list.some((a) => isCrew(a.kind) && !a.dead && !(a.raider && a.raidId === -1) && !(a.boarder && a.deck === -1) && Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < r);
   }
 
-  private play(a: Animal, name: string, timeScale = 1) {
+  private play(a: Animal, name: string, timeScale = 1, fade = 0.25) {
     const act = a.actions.get(name) ?? a.actions.get("Idle") ?? a.actions.get("Swim");
     if (!act) return;
     act.timeScale = timeScale;
     if (a.current === name) return;
     const prev = a.actions.get(a.current);
-    act.reset().fadeIn(0.25).play();
+    act.reset().fadeIn(fade).play();
     if (name === "Death") {
       act.setLoop(THREE.LoopOnce, 1);
       act.clampWhenFinished = true;
@@ -457,7 +570,7 @@ export class Wildlife {
     // one blow lands on one foe: the nearest one in front of you
     let best: Animal | null = null, bd = Infinity, bx = 0, bz = 0;
     for (const a of this.list) {
-      if (a.dead || a.kind === "buffalo" || a.kind === "egret" || (a.raider && a.raidId === -1) || (a.boarder && a.deck === -1)) continue;
+      if (a.dead || a.kind === "buffalo" || a.kind === "egret" || (a.raider && a.raidId === -1) || (a.boarder && a.deck === -1) || a.rideY !== null) continue;
       const dx = a.pos.x - from.x, dz = a.pos.z - from.z;
       const d = Math.hypot(dx, dz);
       if (d > range + (a.kind === "shark" ? 1.2 : 0.6) || Math.abs(a.pos.y - from.y) > 3) continue;
@@ -470,12 +583,47 @@ export class Wildlife {
       }
     }
     if (!best) return false;
-    // stagger back
-    best.pos.x += (bx / Math.max(bd, 0.01)) * 0.6;
-    best.pos.z += (bz / Math.max(bd, 0.01)) * 0.6;
+    // knocked back, a flash, and a beat's freeze (hit-stop) so the blow reads
+    const n = 1 / Math.max(bd, 0.01);
+    best.kbx = bx * n * 5;
+    best.kbz = bz * n * 5;
+    best.flash = 0.13;
+    best.freeze = 0.075;
+    const kill = best.hp - dmg <= 0;
+    damageNumber(this.scene, best.pos, dmg, kill ? "kill" : "hit");
+    this.ev.sfx?.(kill ? "kill" : "hit", best.pos);
     if (this.host) this.applyHit(best.id, dmg, by);
-    else this.ev.sendHit(best.id, dmg);
+    else {
+      this.ev.sendHit(best.id, dmg);
+      if (isCrew(best.kind)) this.staggerLocal(best);
+    }
     return true;
+  }
+
+  /** A pirate reels from a blow (unless it's still steadying itself from the last one): its wind-up is broken. */
+  private staggerLocal(a: Animal) {
+    if (a.poise > 0) return;
+    a.stagger = 0.42;
+    a.poise = 1.7;
+    if (a.atk === 1) a.atk = 0;
+    if (this.host) {
+      a.token = false;
+      a.cooldown = Math.max(a.cooldown, 0.7);
+    }
+  }
+
+  /** What (living, hostile) is right by `p`, by name (who just hit you, when the host tells you you've been hit). */
+  whatNear(p: THREE.Vector3): string | undefined {
+    let best: Animal | null = null, bd = 5;
+    for (const a of this.list) {
+      if (a.dead || STATS[a.kind].dmg <= 0 || (a.raider && a.raidId === -1) || (a.boarder && a.deck === -1)) continue;
+      const d = Math.hypot(a.pos.x - p.x, a.pos.z - p.z);
+      if (d < bd) {
+        bd = d;
+        best = a;
+      }
+    }
+    return best ? NAMES[best.kind] : undefined;
   }
 
   /** Kinds of (living) animals within `r` m of `p` (for the journal). */
@@ -498,8 +646,13 @@ export class Wildlife {
     a.angry = 25;
     if (a.hp <= 0) {
       a.dead = 0.001;
-      this.play(a, "Death");
+      a.atk = 0;
+      a.token = false;
+      this.play(a, "Death", 1, 0.12);
       this.ev.killed(id, by, STATS[a.kind].drops(), NAMES[a.kind]);
+    } else if (isCrew(a.kind)) {
+      this.staggerLocal(a);
+      a.flash = Math.max(a.flash, 0.1);
     }
   }
 
@@ -509,7 +662,7 @@ export class Wildlife {
     return this.list
       .filter((a) => players.some((p) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) < 200))
       .slice(0, 64)
-      .map((a) => [a.id, f(a.pos.x), f(a.pos.z), f(a.yaw), a.kind === "egret" ? (a.fly > 0.3 ? ANIM_RUN : a.target ? ANIM_MOVE : ANIM_IDLE) : a.current === "Idle" || a.current === "Death" ? ANIM_IDLE : (a.actions.get(a.current)?.timeScale ?? 1) > 1.3 ? ANIM_RUN : ANIM_MOVE, Math.max(0, Math.round(a.hp))]);
+      .map((a) => [a.id, f(a.pos.x), f(a.pos.z), f(a.yaw), a.kind === "egret" ? (a.fly > 0.3 ? ANIM_RUN : a.target ? ANIM_MOVE : ANIM_IDLE) : a.atk === 1 ? ANIM_WINDUP : a.atk === 2 ? ANIM_STRIKE : a.stagger > 0 ? ANIM_STAGGER : a.current === "Idle" || a.current === "Death" ? ANIM_IDLE : a.current === "Run" || (a.actions.get(a.current)?.timeScale ?? 1) > 1.3 ? ANIM_RUN : ANIM_MOVE, Math.max(0, Math.round(a.hp))]);
   }
 
   /** (puppet) apply the host's snapshot. */
@@ -517,6 +670,19 @@ export class Wildlife {
     for (const [id, x, z, yaw, anim, hp] of rows) {
       const a = this.list[id];
       if (!a) continue;
+      // a swing starting or landing (the crew play it out themselves, see update)
+      const was = a.net?.anim;
+      if (isCrew(a.kind) && anim !== was) {
+        if (anim === ANIM_WINDUP) {
+          a.atk = 1;
+          a.atkT = 0;
+          this.ev.sfx?.("windup", a.pos);
+        } else if (anim === ANIM_STRIKE && a.atk !== 2) {
+          a.atk = 2;
+          a.atkT = 0;
+          this.ev.sfx?.("swing", a.pos);
+        }
+      }
       a.net = { x, z, yaw, anim, hp };
       if (hp <= 0 && !a.dead) {
         a.dead = 0.001;
@@ -530,30 +696,42 @@ export class Wildlife {
     }
   }
 
+  /** pirates fighting this frame (for keeping them apart), and who's after whom */
+  private activeCrew: Animal[] = [];
+  private fightGroups = new Map<string, Animal[]>();
+  private ringTimer = 0;
+  /** the raiding party's leader (first one standing ashore), and whether they've reached the town */
+  private leader: Animal | null = null;
+  private raidArrived = false;
+  private tmpC = new THREE.Color();
+  /** Keeps a pirate out of buildings (set by the game: the village's house footprints). */
+  pushOut: ((p: THREE.Vector3) => void) | null = null;
+
   /**
    * @param players everyone the animals can see (local player first)
    * @param me where the local player is (what's drawn)
+   * @param raid the raid going on (see RaidDirector): the landing boat while it rows in, where the party lands
    */
-  update(dt: number, players: WildPlayer[], me: THREE.Vector3, night: number, t: number, raid: { id: number; land: [number, number] } | null = null) {
+  update(dt: number, players: WildPlayer[], me: THREE.Vector3, night: number, t: number, raid: WildRaid | null = null) {
+    if (this.host) this.planFights(dt, players);
+    this.activeCrew.length = 0;
+    this.leader = null;
+    if (raid)
+      for (const a of this.list)
+        if (a.raider && a.raidId === raid.id && !a.dead && a.rideY === null && !a.wade) {
+          this.leader = a;
+          break;
+        }
     for (const a of this.list) {
       if (a.raider) {
         if (!raid) {
           a.obj.visible = false;
           a.raidId = -1;
+          a.rideY = null;
           continue;
         }
-        if (a.raidId !== raid.id) {
-          // ashore! fan out from the landing spot, spoiling for a fight
-          a.raidId = raid.id;
-          const k = this.list.indexOf(a) % 5;
-          a.pos.set(raid.land[0] + (k - 2) * 2.2, 0, raid.land[1] + (k % 2) * 2);
-          a.home.copy(a.pos);
-          a.hp = STATS[a.kind].hp;
-          a.dead = 0;
-          a.obj.rotation.z = 0;
-          a.angry = 400;
-          this.play(a, "Idle");
-        }
+        if (a.raidId !== raid.id) this.joinRaid(a, raid);
+        this.rideRaid(a, raid);
       }
       if (a.boarder && a.deck === -1) {
         a.obj.visible = false;
@@ -562,12 +740,14 @@ export class Wildlife {
       const near = Math.hypot(a.pos.x - me.x, a.pos.z - me.z) < 180;
       const active = this.host ? players.some((p) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) < 180) : near;
       a.obj.visible = near && !(a.dead > 4);
+      if (a.lantern) a.lantern.visible = night > 0.35;
       if (!active) continue;
       const s = STATS[a.kind];
+      this.updateGlow(a, dt, night);
       if (a.dead) {
         a.dead += dt;
         if (a.kind !== "buffalo" && !a.actions.has("Death")) a.obj.rotation.z = Math.min(Math.PI / 2, a.dead * 4); // tip over
-        if (this.host && a.dead > 120 && !a.boarder) {
+        if (this.host && a.dead > 120 && !a.boarder && !a.raider) {
           // a new one wanders in
           a.dead = 0;
           a.hp = s.hp;
@@ -576,6 +756,13 @@ export class Wildlife {
           a.angry = 0;
           this.play(a, a.kind === "shark" ? "Swim" : "Idle");
         }
+        a.mixer.update(dt);
+        this.place(a, t);
+        continue;
+      }
+      if (a.rideY !== null) {
+        // standing in the landing boat as it rows in
+        this.play(a, "Idle");
         a.mixer.update(dt);
         this.place(a, t);
         continue;
@@ -595,15 +782,28 @@ export class Wildlife {
             this.poseEgret(a, move, t);
           } else if (a.kind === "shark") this.play(a, "Swim", run ? 1.8 : 1);
           else if (a.kind === "boar") this.play(a, move ? "Jump" : "Idle", run ? 1.6 : 1.1);
-          else if (a.kind === "pirate" || a.kind === "skeleton") this.play(a, run ? "Run" : move ? "Walk" : "Idle");
-          else this.play(a, move ? "WalkSlow" : "Idle");
+          else if (isCrew(a.kind)) {
+            // the host says when a swing starts and lands (applySnapshot); play it out here
+            if (a.atk) {
+              a.atkT += dt;
+              if ((a.atk === 2 && a.atkT > STRIKE_SECS + RECOVER_SECS) || (a.atk === 1 && a.atkT > windupOf(a) + 0.6)) a.atk = 0;
+            }
+            a.stagger = a.net.anim === ANIM_STAGGER ? 0.1 : Math.max(0, a.stagger - dt);
+            this.animateCrew(a, run ? 4 : move ? 1.6 : 0);
+          } else this.play(a, move ? "WalkSlow" : "Idle");
         }
-        a.mixer.update(dt);
+        if (a.freeze > 0) a.freeze -= dt;
+        else a.mixer.update(dt);
         this.place(a, t);
         continue;
       }
       if (a.kind === "egret") {
         this.updateEgret(a, dt, players, t);
+        continue;
+      }
+      if (isCrew(a.kind)) {
+        this.activeCrew.push(a);
+        this.updateFighter(a, dt, players, t, raid);
         continue;
       }
       a.cooldown -= dt;
@@ -613,11 +813,7 @@ export class Wildlife {
       for (const p of players) {
         if (!p.exposed || s.chase <= 0) continue;
         const d = Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z);
-        const wants =
-          a.kind === "boar" ? d < (night > 0.5 ? 13 : 8) || (a.angry > 0 && d < 30)
-          : a.kind === "pirate" ? d < 24 || (a.angry > 0 && d < 45)
-          : a.kind === "skeleton" ? d < (night > 0.5 ? 30 : 16) || (a.angry > 0 && d < 40)
-          : p.swimming && d < 26;
+        const wants = a.kind === "boar" ? d < (night > 0.5 ? 13 : 8) || (a.angry > 0 && d < 30) : p.swimming && d < 26;
         if (wants && d < pd) {
           pd = d;
           prey = p;
@@ -637,11 +833,10 @@ export class Wildlife {
         a.target = this.tmp.set(prey.pos.x, 0, prey.pos.z).clone();
         speed = s.chase;
         if (pd < s.reach && a.cooldown <= 0) {
-          a.cooldown = a.kind === "shark" ? 1.6 : a.raider || a.boarder ? 1.8 : 1.2;
+          a.cooldown = a.kind === "shark" ? 1.6 : 1.2;
           a.attackT = 0.7;
-          const dmg = Math.round(s.dmg * (a.raider ? 0.6 : a.boarder ? 0.5 : 1)); // a raiding party / a deck crew is many, so each hits softer
-          if (prey === players[0]) this.ev.hurt(dmg, a.pos.clone());
-          else this.ev.hurtOther(prey.id, dmg, a.pos.clone());
+          if (prey === players[0]) this.ev.hurt(s.dmg, a.pos.clone(), NAMES[a.kind]);
+          else this.ev.hurtOther(prey.id, s.dmg, a.pos.clone());
         }
         if (pd < s.reach * 0.8) speed = 0;
       } else if (a.angry === 0 && a.hp < s.hp && a.kind === "boar" && td < 15 && threat) {
@@ -656,8 +851,6 @@ export class Wildlife {
           a.target = new THREE.Vector3(a.home.x + Math.cos(ang) * r * a.rnd(), 0, a.home.z + Math.sin(ang) * r * a.rnd());
         }
       } else speed = s.speed;
-      // a deck hand who's somehow off his deck climbs back aboard
-      if (a.boarder && this.groundAt(a.pos.x, a.pos.z) === null) a.pos.copy(a.home);
       if (a.target && speed > 0) {
         const dx = a.target.x - a.pos.x, dz = a.target.z - a.pos.z;
         const d = Math.hypot(dx, dz);
@@ -668,8 +861,7 @@ export class Wildlife {
           const nx = a.pos.x + (dx / d) * Math.min(d, speed * dt), nz = a.pos.z + (dz / d) * Math.min(d, speed * dt);
           // land animals stay on land, sharks stay in deep-ish water
           const hn = this.terrain.heightAt(nx, nz);
-          const deck = a.kind === "pirate" || a.kind === "skeleton" ? this.groundAt(nx, nz) : null;
-          const ok = a.kind === "shark" ? hn < -2.5 : a.boarder ? deck !== null : hn > 0.3 || deck !== null;
+          const ok = a.kind === "shark" ? hn < -2.5 : hn > 0.3;
           if (ok) {
             a.pos.x = nx;
             a.pos.z = nz;
@@ -683,11 +875,397 @@ export class Wildlife {
       a.attackT = Math.max(0, a.attackT - dt);
       if (a.kind === "shark") this.play(a, "Swim", speed > 3 ? 1.8 : 1);
       else if (a.kind === "boar") this.play(a, speed > 0 ? "Jump" : "Idle", speed > 3 ? 1.6 : 1.1); // a bounding gallop
-      else if (a.kind === "pirate" || a.kind === "skeleton") this.play(a, a.attackT > 0 ? "Sword" : speed > 3 ? "Run" : speed > 0 ? "Walk" : "Idle");
       else this.play(a, speed > 0 ? "WalkSlow" : "Idle");
       a.mixer.update(dt);
       this.place(a, t);
     }
+    if (this.host) this.separate(players);
+  }
+
+  // ------------------------------------------------------------------ pirates: raids and fighting
+
+  /** A new raid: the party is fresh, and either about to row in or (joining late) already ashore. */
+  private joinRaid(a: Animal, raid: WildRaid) {
+    a.raidId = raid.id;
+    a.hp = STATS[a.kind].hp;
+    a.dead = 0;
+    a.obj.rotation.z = 0;
+    a.angry = 0;
+    a.atk = 0;
+    a.token = false;
+    a.prey = null;
+    a.stagger = 0;
+    a.kbx = a.kbz = 0;
+    a.wade = null;
+    a.rideY = null;
+    a.target = null;
+    this.raidArrived = false;
+    this.play(a, "Idle");
+    // where they'll spread out to plunder once they reach the town (up the beach from where they land)
+    const [x, z] = this.wedgeAt(raid.dry, raid.land, a.slot);
+    a.home.set(x, 0, z);
+    if (raid.ashore) a.pos.set(x, 0, z);
+  }
+
+  /** A spot in the wedge (place `k`) led from just inland of `at`, heading toward `to` (all of it on dry land). */
+  private wedgeAt(at: [number, number], to: [number, number], k: number): [number, number] {
+    const h = Math.atan2(to[0] - at[0], to[1] - at[1]);
+    const o = WEDGE[k % WEDGE.length];
+    const lead = 5; // (the wedge trails behind its point: start it far enough up the beach)
+    return [at[0] + Math.cos(h) * o[0] + Math.sin(h) * (o[1] + lead), at[1] - Math.sin(h) * o[0] + Math.cos(h) * (o[1] + lead)];
+  }
+
+  /** In the landing boat while it rows in (two by two along the hull); out and wading ashore when it grounds. */
+  private rideRaid(a: Animal, raid: WildRaid) {
+    const b = raid.boat;
+    if (!raid.ashore && b) {
+      const along = 1.5 - Math.floor(a.slot / 2) * 1.2, side = a.slot === 4 ? 0 : a.slot % 2 ? 0.42 : -0.42;
+      a.pos.set(b.x + Math.sin(b.yaw) * along + Math.cos(b.yaw) * side, 0, b.z + Math.cos(b.yaw) * along - Math.sin(b.yaw) * side);
+      a.yaw = b.yaw;
+      a.rideY = b.y + 0.22;
+      return;
+    }
+    if (a.rideY !== null) {
+      a.rideY = null;
+      if (this.host && !a.dead) {
+        const [x, z] = this.wedgeAt(raid.dry, raid.land, a.slot);
+        a.wade = new THREE.Vector3(x, 0, z);
+      }
+    }
+  }
+
+  /** (host) Who's after whom: spread each pack round its prey, and hand out the turns to swing. */
+  private planFights(dt: number, players: WildPlayer[]) {
+    for (const g of this.fightGroups.values()) g.length = 0;
+    for (const a of this.list) {
+      if (!isCrew(a.kind) || a.dead || !a.prey || a.rideY !== null) continue;
+      let g = this.fightGroups.get(a.prey);
+      if (!g) this.fightGroups.set(a.prey, (g = []));
+      g.push(a);
+    }
+    this.ringTimer -= dt;
+    const reRing = this.ringTimer <= 0;
+    if (reRing) this.ringTimer = 0.35;
+    for (const [id, g] of this.fightGroups) {
+      if (!g.length) continue;
+      let p: WildPlayer | null = null;
+      for (const q of players) if (q.id === id) p = q;
+      if (!p) continue;
+      if (reRing) assignRing(g, p.pos.x, p.pos.z);
+      let held = 0;
+      for (const a of g) if (a.token) held++;
+      const max = Math.min(MAX_ATTACKERS, g.length);
+      while (held < max) {
+        // the turn goes to whoever's closest and ready (the captain waits unless the pack is thin)
+        let best: Animal | null = null, bd = Infinity;
+        for (const a of g) {
+          if (a.token || a.cooldown > 0 || a.stagger > 0 || a.wade) continue;
+          if (a.role === 2 && g.length > 2 && a.engagedT < 12) continue;
+          const d = Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z);
+          if (d < bd) {
+            bd = d;
+            best = a;
+          }
+        }
+        if (!best) break;
+        best.token = true;
+        best.tokenT = 0;
+        // a second attacker comes in a beat behind the first, so the blows don't land together
+        if (held > 0) best.cooldown = 0.45 + best.rnd() * 0.5;
+        held++;
+      }
+    }
+  }
+
+  /** (host) One pirate's turn: wade ashore, march, circle its prey waiting for a turn, or wind up and swing. */
+  private updateFighter(a: Animal, dt: number, players: WildPlayer[], t: number, raid: WildRaid | null) {
+    const s = STATS[a.kind];
+    a.cooldown -= dt;
+    a.angry = Math.max(0, a.angry - dt);
+    a.poise -= dt;
+    if (a.freeze > 0) {
+      // hit-stop: hold the pose for a beat
+      a.freeze -= dt;
+      this.place(a, t);
+      return;
+    }
+    this.knockback(a, dt);
+    if (a.wade) {
+      // splashing ashore from the boat
+      if (this.stepToward(a, a.wade.x, a.wade.z, 3.4, dt, null, true) === 1) a.wade = null;
+      this.animateCrew(a, 3.4);
+      a.mixer.update(dt);
+      this.place(a, t);
+      return;
+    }
+    // the closest player this one would go after
+    let prey: WildPlayer | null = null, pd = Infinity;
+    for (const p of players) {
+      if (!p.exposed) continue;
+      const d = Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z);
+      if (Math.abs(p.pos.y - a.pos.y) > 9) continue; // (up a cliff, or high on a ship's deck)
+      const wants = a.kind === "pirate" ? d < (a.raider ? 30 : 24) || (a.angry > 0 && d < 45) : d < (this.lastNight > 0.5 ? 30 : 16) || (a.angry > 0 && d < 40);
+      if (wants && d < pd) {
+        pd = d;
+        prey = p;
+      }
+    }
+    if (a.prey !== (prey?.id ?? null)) {
+      a.token = false;
+      a.engagedT = 0;
+    }
+    a.prey = prey?.id ?? null;
+    let speed = 0;
+    if (a.stagger > 0) a.stagger -= dt;
+    else if (a.atk) this.swing(a, dt, prey, pd, players);
+    else if (!prey) {
+      a.token = false;
+      speed = this.roam(a, dt, raid);
+    } else {
+      a.engagedT += dt;
+      const dx = prey.pos.x - a.pos.x, dz = prey.pos.z - a.pos.z;
+      const face = Math.atan2(dx, dz);
+      if (a.token) {
+        // close in from its own side of the ring (so attackers come at you from different directions)
+        a.tokenT += dt;
+        if (pd > s.reach * 0.85) {
+          const k = pd > 5 ? 0 : s.reach * 0.8;
+          speed = s.chase;
+          if (this.stepToward(a, prey.pos.x + Math.sin(a.ring) * k, prey.pos.z + Math.cos(a.ring) * k, speed, dt, pd < 4 ? face : null) === 2) speed = 0;
+        } else this.turnTo(a, face, dt, 8);
+        if (pd < s.reach + 0.15 && Math.cos(face - a.yaw) > 0.8 && a.cooldown <= 0) {
+          a.atk = 1;
+          a.atkT = 0;
+          a.tokenT = 0;
+          this.ev.sfx?.("windup", a.pos);
+        } else if (a.tokenT > 5) {
+          // can't get at them: let someone else try
+          a.token = false;
+          a.cooldown = 1;
+        }
+      } else {
+        // waiting for a turn: a spot on the ring round the prey, facing them, blade ready
+        const R = a.role === 2 && a.engagedT < 12 ? 6.5 : 3.7 + (a.id % 3) * 0.35;
+        const gx = prey.pos.x + Math.sin(a.ring) * R, gz = prey.pos.z + Math.cos(a.ring) * R;
+        const gd = Math.hypot(gx - a.pos.x, gz - a.pos.z);
+        if (gd > 0.4) {
+          // backing off is slow (you can corner one), getting round you is quick
+          const away = (gx - a.pos.x) * dx + (gz - a.pos.z) * dz < 0;
+          speed = away ? 1.3 : gd > 4 ? s.chase : 2;
+          if (this.stepToward(a, gx, gz, speed, dt, face) === 2) speed = 0;
+        } else this.turnTo(a, face, dt, 6);
+      }
+    }
+    this.animateCrew(a, speed);
+    a.mixer.update(dt);
+    this.place(a, t);
+  }
+  private lastNight = 0;
+
+  /** The swing itself: wind-up (tracking the prey only slowly), the blow (lands only if they're still there), recovery. */
+  private swing(a: Animal, dt: number, prey: WildPlayer | null, pd: number, players: WildPlayer[]) {
+    const s = STATS[a.kind];
+    const W = windupOf(a);
+    a.atkT += dt;
+    if (a.atk === 1) {
+      if (prey) {
+        this.turnTo(a, Math.atan2(prey.pos.x - a.pos.x, prey.pos.z - a.pos.z), dt, 2.2);
+        if (pd > s.reach * 0.7) this.stepToward(a, a.pos.x + Math.sin(a.yaw), a.pos.z + Math.cos(a.yaw), 0.7, dt, a.yaw);
+      }
+      if (a.atkT < W) return;
+      a.atk = 2;
+      a.atkT = 0;
+      // a short lunge with the blow
+      const fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
+      this.stepToward(a, a.pos.x + fx * 0.35, a.pos.z + fz * 0.35, 20, 1, a.yaw);
+      this.ev.sfx?.("swing", a.pos);
+      const dmg = Math.round(s.dmg * (a.raider ? 0.75 : a.boarder ? 0.7 : 1));
+      for (const p of players) {
+        if (!p.exposed || Math.abs(p.pos.y - a.pos.y) > 2.2) continue;
+        const dx = p.pos.x - a.pos.x, dz = p.pos.z - a.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > s.reach + 0.3 || (d > 0.25 && (dx * fx + dz * fz) / d < 0.55)) continue;
+        if (p === players[0]) this.ev.hurt(dmg, a.pos.clone(), NAMES[a.kind]);
+        else this.ev.hurtOther(p.id, dmg, a.pos.clone());
+        break; // one blow, one body
+      }
+    } else if (a.atkT >= STRIKE_SECS + RECOVER_SECS) {
+      a.atk = 0;
+      a.token = false;
+      a.tokenT = 0;
+      a.cooldown = 1 + a.rnd() * 0.9;
+    }
+  }
+
+  /** No one to fight: the landing party marches on the town in a wedge, then plunders; others go about their posts. */
+  private roam(a: Animal, dt: number, raid: WildRaid | null): number {
+    const L = this.leader;
+    if (a.raider && raid && L && !this.raidArrived) {
+      if (a === L) {
+        if (Math.hypot(raid.land[0] - a.pos.x, raid.land[1] - a.pos.z) < 6) {
+          this.raidArrived = true;
+          return 0;
+        }
+        return this.stepToward(a, raid.land[0], raid.land[1], 2.4, dt, null) === 2 ? ((this.raidArrived = true), 0) : 2.4;
+      }
+      const o = WEDGE[a.slot % WEDGE.length], h = L.yaw;
+      const gx = L.pos.x + Math.cos(h) * o[0] + Math.sin(h) * o[1], gz = L.pos.z - Math.sin(h) * o[0] + Math.cos(h) * o[1];
+      const gd = Math.hypot(gx - a.pos.x, gz - a.pos.z);
+      if (gd < 0.4) {
+        this.turnTo(a, h, dt, 4);
+        return 0;
+      }
+      const sp = gd > 2 ? 3.6 : 2.4;
+      return this.stepToward(a, gx, gz, sp, dt, gd < 1.5 ? h : null) === 2 ? 0 : sp;
+    }
+    // wander about home (raiders: the town they're plundering)
+    if (!a.target) {
+      a.wait -= dt;
+      if (a.wait <= 0) {
+        const far = Math.hypot(a.home.x - a.pos.x, a.home.z - a.pos.z) > 16;
+        const ang = a.rnd() * 6.28, r = far ? 0 : 10 * a.rnd();
+        a.target = new THREE.Vector3(a.home.x + Math.cos(ang) * r, 0, a.home.z + Math.sin(ang) * r);
+      }
+      return 0;
+    }
+    const sp = STATS[a.kind].speed;
+    const r = this.stepToward(a, a.target.x, a.target.z, sp, dt, null);
+    if (r) {
+      a.target = null;
+      a.wait = 2 + a.rnd() * 6;
+      return 0;
+    }
+    return sp;
+  }
+
+  /** Can this one stand at (x, z)? (on land, or a deck; deck hands only on their deck) */
+  private canStand(a: Animal, x: number, z: number) {
+    const deck = this.groundAt(x, z);
+    if (a.boarder) return deck !== null;
+    return deck !== null || this.terrain.heightAt(x, z) > 0.3;
+  }
+
+  /**
+   * Walk toward (gx, gz) at `speed`, sliding along whatever's in the way (water's edge, a house), turning to `face`
+   * (or the way it's going). 0 = on the way, 1 = arrived, 2 = blocked.
+   */
+  private stepToward(a: Animal, gx: number, gz: number, speed: number, dt: number, face: number | null, wading = false): 0 | 1 | 2 {
+    const dx = gx - a.pos.x, dz = gz - a.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.35) {
+      if (face !== null) this.turnTo(a, face, dt, 6);
+      return 1;
+    }
+    const st = Math.min(d, speed * dt);
+    const nx = a.pos.x + (dx / d) * st, nz = a.pos.z + (dz / d) * st;
+    let moved = true, heading = Math.atan2(dx, dz);
+    // (one that's somehow ended up in the shallows can always walk out)
+    if (wading || this.canStand(a, nx, nz) || (!a.boarder && !this.canStand(a, a.pos.x, a.pos.z))) {
+      a.pos.x = nx;
+      a.pos.z = nz;
+      a.detour = 0;
+    } else {
+      // something's in the way (water, a wall): feel round it, keeping to the side we last went round by
+      moved = false;
+      const side = a.detour || (a.rnd() < 0.5 ? 1 : -1);
+      for (const k of DETOUR) {
+        const h = heading + side * k;
+        const tx = a.pos.x + Math.sin(h) * st, tz = a.pos.z + Math.cos(h) * st;
+        if (this.canStand(a, tx, tz)) {
+          a.pos.x = tx;
+          a.pos.z = tz;
+          a.detour = side;
+          heading = h;
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) a.detour = -side;
+    }
+    if (moved && !a.boarder) this.pushOut?.(a.pos);
+    this.turnTo(a, face ?? heading, dt, 6);
+    return moved ? 0 : 2;
+  }
+
+  private turnTo(a: Animal, want: number, dt: number, rate: number) {
+    let dy = want - a.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    a.yaw += dy * Math.min(1, dt * rate);
+  }
+
+  /** Thrown back by a blow (eases off quickly; never into the sea or through a wall). */
+  private knockback(a: Animal, dt: number) {
+    if (Math.abs(a.kbx) + Math.abs(a.kbz) < 0.05) return;
+    const nx = a.pos.x + a.kbx * dt, nz = a.pos.z + a.kbz * dt;
+    if (this.canStand(a, nx, nz)) {
+      a.pos.x = nx;
+      a.pos.z = nz;
+      if (!a.boarder) this.pushOut?.(a.pos);
+    }
+    const k = Math.exp(-dt * 9);
+    a.kbx *= k;
+    a.kbz *= k;
+  }
+
+  /** The crew's animation: the sword swing posed by hand (so the wind-up holds), reeling, or getting about. */
+  private animateCrew(a: Animal, speed: number) {
+    if (a.atk) {
+      this.play(a, "Sword", 0, 0.08);
+      const act = a.actions.get("Sword");
+      if (act) act.time = swordClipTime(a.atk, a.atkT, windupOf(a));
+    } else if (a.stagger > 0) this.play(a, "HitReact", 1.2, 0.06);
+    else this.play(a, speed > 3 ? "Run" : speed > 0.2 ? "Walk" : "Idle");
+  }
+
+  /** (host) Pirates don't stand inside each other, or inside you. */
+  private separate(players: WildPlayer[]) {
+    const c = this.activeCrew;
+    for (let i = 0; i < c.length; i++) {
+      const a = c[i];
+      if (a.dead || a.rideY !== null) continue;
+      for (let j = i + 1; j < c.length; j++) {
+        const b = c[j];
+        if (b.dead || b.rideY !== null) continue;
+        const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > 0.9 * 0.9 || d2 < 1e-6) continue;
+        const d = Math.sqrt(d2), push = (0.9 - d) / 2 / d;
+        if (this.canStand(a, a.pos.x - dx * push, a.pos.z - dz * push)) {
+          a.pos.x -= dx * push;
+          a.pos.z -= dz * push;
+        }
+        if (this.canStand(b, b.pos.x + dx * push, b.pos.z + dz * push)) {
+          b.pos.x += dx * push;
+          b.pos.z += dz * push;
+        }
+      }
+      for (const p of players) {
+        const dx = a.pos.x - p.pos.x, dz = a.pos.z - p.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > 0.75 * 0.75 || d2 < 1e-6 || Math.abs(p.pos.y - a.pos.y) > 1.5) continue;
+        const d = Math.sqrt(d2), push = (0.75 - d) / d;
+        if (this.canStand(a, a.pos.x + dx * push, a.pos.z + dz * push)) {
+          a.pos.x += dx * push;
+          a.pos.z += dz * push;
+        }
+      }
+    }
+  }
+
+  /** The rim light (brighter at night, flaring red through a wind-up) and the white flash of a blow. */
+  private updateGlow(a: Animal, dt: number, night: number) {
+    this.lastNight = night;
+    if (a.flash > 0) a.flash -= dt;
+    const g = a.glow;
+    if (!g) return;
+    const drowned = a.kind === "skeleton";
+    const k = drowned ? 0.3 + 0.35 * night : 0.18 + 0.3 * night;
+    let w = 0;
+    if (!a.dead && a.atk === 1) w = Math.min(1, a.atkT / windupOf(a));
+    else if (!a.dead && a.atk === 2 && a.atkT < STRIKE_SECS) w = 1;
+    g.rim.value.copy(drowned ? RIM_DROWNED : RIM_PIRATE).multiplyScalar(k).lerp(this.tmpC.copy(RIM_WINDUP).multiplyScalar(2.4), w * w);
+    const f = Math.max(0, a.flash) / 0.13;
+    g.flash.value.setRGB(f * 0.85, f * 0.7, f * 0.55);
   }
 
   /** (host) egrets pick about the shallows, and take off when someone comes close, landing again further along. */
@@ -763,7 +1341,7 @@ export class Wildlife {
   }
 
   private place(a: Animal, t: number) {
-    const deck = a.kind === "pirate" || a.kind === "skeleton" ? this.groundAt(a.pos.x, a.pos.z) : null;
+    const deck = isCrew(a.kind) ? this.groundAt(a.pos.x, a.pos.z) : null;
     const y = deck ?? (a.kind === "shark" ? waveHeight(a.pos.x, a.pos.z, t) - 0.75 : Math.max(this.terrain.heightAt(a.pos.x, a.pos.z), a.kind === "egret" ? -0.05 : -99) + a.fly);
     a.pos.y = y;
     a.obj.position.copy(a.pos);

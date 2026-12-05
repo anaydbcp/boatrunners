@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { BP as BLUEPRINTS, type BlueprintId, type Structure } from "../../shared/buildings";
-import { composeHouse, DEFAULT_CONV, StaticBatch } from "./Builder";
+import { composeHouse, DEFAULT_CONV, houseShell, StaticBatch } from "./Builder";
 import { mergeStatic } from "./mergeStatic";
 import type { Terrain } from "./Terrain";
 import { waveHeight } from "./waves";
@@ -90,7 +90,13 @@ export interface BuiltStructure {
   body: ReturnType<Physics["world"]["createRigidBody"]> | null;
   base: number;
   glow: THREE.Sprite | null;
+  /** a home on level ground you can walk into (open door, hollow walls; Interiors furnishes it) */
+  walkIn?: boolean;
+  /** its ground floor's height above `base` (boarded over the high side of a gentle slope) */
+  floorY?: number;
 }
+
+const HOUSE_DIMS = { hut: { w: 2, d: 3, floors: 1 }, house: { w: 3, d: 4, floors: 2 } } as const;
 
 let glowTex: THREE.Texture | null = null;
 function glowSprite() {
@@ -132,6 +138,30 @@ export class Structures {
     let h = Infinity;
     for (const [ox, oz] of [[0, 0], [r, r], [-r, r], [r, -r], [-r, -r]]) h = Math.min(h, this.terrain.heightAt(x + ox, z + oz));
     return h;
+  }
+
+  /** Is this home's site level enough to walk into (the floor isn't buried under the uphill side)? */
+  walkIn(kind: BlueprintId, base: number, yaw: number, x: number, z: number) {
+    const lift = this.floorLift(kind, base, yaw, x, z);
+    return lift !== null && lift < 0.3;
+  }
+
+  /** How far the ground inside a home's footprint rises above its base (null: not a home). */
+  floorLift(kind: BlueprintId, base: number, yaw: number, x: number, z: number): number | null {
+    if (kind !== "hut" && kind !== "house") return null;
+    let top = base;
+    const { w, d } = HOUSE_DIMS[kind];
+    const c = Math.cos(yaw), n = Math.sin(yaw);
+    for (const [lx, lz] of [[-w, -d], [w, -d], [-w, d], [w, d], [0, 0]]) {
+      const hx = x + lx * 0.9 * c + lz * 0.9 * n, hz = z - lx * 0.9 * n + lz * 0.9 * c;
+      top = Math.max(top, this.terrain.heightAt(hx, hz));
+    }
+    return top - base;
+  }
+
+  /** Ground-floor height for a walk-in home (just over the highest ground inside), else 0. */
+  floorY(kind: BlueprintId, base: number, yaw: number, x: number, z: number) {
+    return this.walkIn(kind, base, yaw, x, z) ? (this.floorLift(kind, base, yaw, x, z) ?? 0) + 0.04 : 0;
   }
 
   /** Can `kind` go here? Land: dry and fairly flat. Dock: over shallow water. */
@@ -181,7 +211,7 @@ export class Structures {
     const m = new THREE.Matrix4().compose(new THREE.Vector3(x, base, z), new THREE.Quaternion().setFromAxisAngle(up, yaw), new THREE.Vector3(1, 1, 1));
     if (kind === "hut" || kind === "house") {
       const big = kind === "house";
-      const spec = { w: big ? 3 : 2, d: big ? 4 : 3, floors: big ? 2 : 1, wall: big ? "UnevenBrick" : "Plaster", upper: "Plaster", chimney: true, seed: Math.floor(x * 31 + z * 17) } as const;
+      const spec = { w: big ? 3 : 2, d: big ? 4 : 3, floors: big ? 2 : 1, wall: big ? "UnevenBrick" : "Plaster", upper: "Plaster", chimney: true, seed: Math.floor(x * 31 + z * 17), open: this.walkIn(kind, base, yaw, x, z), floorY: this.floorY(kind, base, yaw, x, z) } as const;
       // stone footing so a sloped site doesn't leave the floor hanging
       for (let i = 0; i < spec.w; i++)
         for (let j = 0; j < spec.d; j++) batch.add("medieval/Floor_UnevenBrick", new THREE.Vector3(-spec.w + 1 + i * 2, -0.02, -spec.d + 1 + j * 2), 0, 1, m);
@@ -215,9 +245,18 @@ export class Structures {
     const q = new THREE.Quaternion().setFromAxisAngle(up, s.yaw);
     const box = (hx: number, hy: number, hz: number, cy: number) =>
       this.physics.world.createCollider(R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(s.x, base + cy, s.z).setRotation(q), body);
+    const walkIn = this.walkIn(s.kind, base, s.yaw, s.x, s.z);
     switch (s.kind) {
-      case "hut": box(2, 1.8, 3, 1.8); break;
-      case "house": box(3, 3.4, 4, 3.4); break;
+      case "hut":
+      case "house":
+        if (walkIn) {
+          for (const [bx, by, bz, ex, ey, ez] of houseShell({ ...HOUSE_DIMS[s.kind], floorY: this.floorY(s.kind, base, s.yaw, s.x, s.z) })) {
+            const c = new THREE.Vector3(bx, by, bz).applyQuaternion(q);
+            this.physics.world.createCollider(R.ColliderDesc.cuboid(ex, ey, ez).setTranslation(s.x + c.x, base + c.y, s.z + c.z).setRotation(q), body);
+          }
+        } else if (s.kind === "hut") box(2, 1.8, 3, 1.8);
+        else box(3, 3.4, 4, 3.4);
+        break;
       case "dock": box(2, 0.12, 2, DOCK_DECK - 0.1); break;
       case "trap": box(0.15, 1.2, 0.15, 0.2); break;
       case "noticeboard": box(1.15, 1.3, 0.12, 1.3); break;
@@ -233,7 +272,7 @@ export class Structures {
       if (s.kind === "hearth") glow.scale.setScalar(1.6);
       this.group.add(glow);
     }
-    const b: BuiltStructure = { s, group, body, base, glow };
+    const b: BuiltStructure = { s, group, body, base, glow, walkIn, floorY: walkIn ? this.floorY(s.kind, base, s.yaw, s.x, s.z) : 0 };
     this.built.set(s.id, b);
     return b;
   }

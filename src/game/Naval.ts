@@ -180,6 +180,15 @@ export class Naval {
   private struckSeen = new Map<number, number>();
   private looted = new Set<string>();
   private boardedFrom: string | null = null;
+  /** the deck gun I'm crewing (E at it): the mouse lays it, left click fires, Space stands back */
+  private manned: { boat: Boat; gun: [number, number, number] } | null = null;
+  get manning() {
+    return this.manned;
+  }
+  /** Stand back from the gun. */
+  unman() {
+    this.manned = null;
+  }
   // -- UI
   private ui: HTMLElement;
   private alertEl: HTMLElement;
@@ -258,7 +267,7 @@ export class Naval {
       fleet?.setChest(h.ship, true);
       fleet?.crewHidden.add(h.ship);
       if (near) {
-        this.g.hud()?.toast(`🏳 The pirate ${name} strikes her colours! Pull alongside and board her (E) for the captain's chest.`);
+        this.g.hud()?.toast(`🏳 The pirate ${name} strikes its colours! Pull alongside and board it (E) for the captain's chest.`);
         this.g.audio.coin();
       }
       if (this.chase?.ship === h.ship) this.endChase(null);
@@ -588,19 +597,27 @@ export class Naval {
   private updateGuns(dt: number, t: number, input: Input) {
     this.reload[1] -= dt;
     this.reload[-1] -= dt;
-    // at the helm: a whole broadside; on deck: the gun you stand at
+    // crewing a deck gun (E at it): that gun. At the helm with empty hands: the whole broadside on the side you
+    // look out over.
     const deck = this.g.deck();
-    const station = deck ? this.gunAt(deck) : null;
-    const boat = deck ? (station ? deck.boat : null) : this.g.myBoat();
+    if (this.manned && (!deck || deck.boat !== this.manned.boat)) this.manned = null;
+    const station = this.manned?.gun ?? null;
+    const helm = deck ? null : this.g.myBoat();
+    const boat = station ? deck!.boat : helm;
     const cam = this.g.cam();
     const guns = station ? [station] : boat?.spec.guns;
-    const aiming = !!(boat && guns?.length && cam && input.isDown("Mouse2") && !input.suspended && this.g.inv()?.held !== "binoculars");
-    this.aimLine.visible = this.aimRing.visible = aiming;
-    this.aimEl.classList.toggle("show", !!(boat && guns?.length));
-    if (!boat || !guns?.length || !cam) return;
+    const armed = !!(boat && guns?.length && cam);
+    this.aimEl.classList.toggle("show", armed);
+    if (!boat || !guns?.length || !cam) {
+      this.aimLine.visible = this.aimRing.visible = false;
+      return;
+    }
     const q = boat.group.quaternion;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q).setY(0).normalize();
     const look = new THREE.Vector3(-Math.sin(cam.yaw), 0, -Math.cos(cam.yaw));
+    const abeam = Math.abs(look.dot(right)) > 0.55;
+    const aiming = !input.suspended && (!!station || (abeam && !this.g.inv()?.held));
+    this.aimLine.visible = this.aimRing.visible = aiming;
     const side = station ? Math.sign(station[0]) : look.dot(right) >= 0 ? 1 : -1;
     const sideDir = right.clone().multiplyScalar(side);
     const yawOff = THREE.MathUtils.clamp(Math.atan2(sideDir.clone().cross(look).y, sideDir.dot(look)), -0.4, 0.4);
@@ -610,9 +627,11 @@ export class Naval {
     const ready = this.reload[side] <= 0;
     const balls = this.g.inv()?.count("cannonball") ?? 0;
     const what = station ? `${side > 0 ? "Starboard" : "Port"} gun` : `${side > 0 ? "Starboard" : "Port"} guns`;
-    this.aimEl.textContent = aiming
-      ? `${what} ${ready ? "ready" : "reloading…"} · left click to fire · ⚫ ${balls}`
-      : `Hold right click to aim ${station ? "this gun" : "the guns"} · ⚫ ${balls} cannonballs`;
+    this.aimEl.textContent = station
+      ? `${what} ${ready ? "ready" : "reloading…"} · left click — fire · right click — climb in and fire yourself · Space — stand back · ⚫ ${balls}`
+      : aiming
+        ? `${what} ${ready ? "ready" : "reloading…"} · left click — fire · ⚫ ${balls}`
+        : `Empty hands, look out to port or starboard to lay the guns · ⚫ ${balls} cannonballs`;
     const mounts = guns.filter((g) => Math.sign(g[0]) === side);
     const muzzle = (g: [number, number, number]) => boat.group.localToWorld(new THREE.Vector3(g[0] + Math.sign(g[0]) * 0.5, g[1], g[2]));
     if (aiming) {
@@ -684,7 +703,7 @@ export class Naval {
         rammed = true;
         break;
       }
-    this.g.hud()?.toast(rammed ? `💥 You ram her! (−${dmg} hull)` : `💥 Crunch! Your hull takes a knock (−${dmg}).`);
+    this.g.hud()?.toast(rammed ? `💥 You ram it! (−${dmg} hull)` : `💥 Crunch! Your hull takes a knock (−${dmg}).`);
   }
 
   /** R aboard a damaged boat: patch it with wood. */
@@ -749,9 +768,9 @@ export class Naval {
     const d = this.g.deck();
     if (!d) return null;
     if (this.holeNear(d)) return `E — patch the hole (🪵 1 wood · ${Math.ceil(d.boat.hp)}/${d.boat.maxHp})`;
-    if (this.gunAt(d)) return "Hold right click to aim this gun";
+    if (this.gunAt(d) && !this.manned) return "E — man the gun";
     const n = this.holes(d.boat).length;
-    return n ? `💦 She's holed in ${n} place${n > 1 ? "s" : ""}: find the spray and patch with wood (E)` : null;
+    return n ? `💦 Your hull is holed in ${n} place${n > 1 ? "s" : ""}: find the spray and patch with wood (E)` : null;
   }
 
   /** Too much sea for her: past her seaworthiness she ships water (slowly sinking), with a warning. */
@@ -765,7 +784,7 @@ export class Naval {
       const over = rough - st.sea;
       const name = st.name;
       if (over > 0) {
-        msg = `🌊 The sea is too rough for a ${name}! She's shipping water: turn back toward the coast.`;
+        msg = `🌊 The sea is too rough for a ${name}! You're shipping water: turn back toward the coast.`;
         // only her helmsman reports it (one account of the damage)
         if (this.g.myBoat() === boat) {
           this.swamp.owed += (over * 10 + 0.5) * dt;
@@ -848,13 +867,13 @@ export class Naval {
     const name = this.shipName(a.ship);
     if (engage) {
       this.ask(a.ship, "fight");
-      this.g.hud()?.toast(`⚔️ You turn to meet the ${name}. Hold right click to aim your guns, left click to fire.`);
+      this.g.hud()?.toast(`⚔️ You turn to meet the ${name}. Empty your hands and look out over the side to lay the guns; left click fires.`);
       return;
     }
     if (Math.random() < 0.3) {
       this.ask(a.ship, "chase");
       this.chase = { ship: a.ship, until: performance.now() + CHASE_MS };
-      this.g.hud()?.toast(`The ${name} gives chase! Outrun her for two minutes.`);
+      this.g.hud()?.toast(`The ${name} gives chase! Outrun it for two minutes.`);
     } else this.g.hud()?.toast(`The ${name} sails on by.`);
   }
 
@@ -964,7 +983,7 @@ export class Naval {
     const chest = this.chestOf(h);
     if (chest && me.distanceTo(chest) < 2.6) {
       if (!this.looted.has(this.lootKey(h))) return "E — open the captain's chest";
-      if (h.cls === 4) return "E — take her as your own ship";
+      if (h.cls === 4) return "E — take it as your own ship";
     }
     const back = this.boardedFrom ? this.g.boats().get(this.boardedFrom) : null;
     if (back && Math.hypot(back.group.position.x - me.x, back.group.position.z - me.z) < 20) return `E — climb back down into your ${SHIP_STATS[back.spec.kind].name}`;
@@ -976,6 +995,15 @@ export class Naval {
     const me = this.g.me();
     if (!me) return false;
     const d = this.g.deck();
+    const gun = d && !this.manned ? this.gunAt(d) : null;
+    if (d && gun) {
+      this.manned = { boat: d.boat, gun };
+      // stand at the breech
+      d.x = gun[0] - Math.sign(gun[0]) * 1.1;
+      d.z = gun[2];
+      this.g.audio.rustle();
+      return true;
+    }
     if (d && this.holeNear(d)) {
       if (!this.g.inv()?.remove("wood", 1)) {
         this.g.hud()?.toast("You need 🪵 wood to patch the hole.");
@@ -998,7 +1026,7 @@ export class Naval {
       const p = s.obj.localToWorld(new THREE.Vector3(lx, s.deck + 0.6, lz));
       this.boardedFrom = boat.id;
       this.g.leaveBoatTo(p);
-      this.g.hud()?.toast(this.g.wildlife()?.boardersAlive() ? "⚔️ You're aboard! Cut down her crew, then open the captain's chest by the stern." : "You're aboard. The captain's chest is by the stern.");
+      this.g.hud()?.toast(this.g.wildlife()?.boardersAlive() ? "⚔️ You're aboard! Cut down the crew, then open the captain's chest by the stern." : "You're aboard. The captain's chest is by the stern.");
       return true;
     }
     if (this.g.myRide()) return false;
@@ -1009,7 +1037,7 @@ export class Naval {
       const key = this.lootKey(h);
       if (!this.looted.has(key)) {
         if (this.g.wildlife()?.boardersAlive()) {
-          this.g.hud()?.toast("☠ Her crew won't let you near the chest. Beat them first!");
+          this.g.hud()?.toast("☠ The crew won't let you near the chest. Beat them first!");
           return true;
         }
         this.looted.add(key);
@@ -1019,7 +1047,7 @@ export class Naval {
       if (h.cls === 4) {
         this.ask(h.ship, "off");
         this.g.launchShip(h.x, h.z, h.yaw + Math.PI);
-        this.g.hud()?.toast("☠️ She's yours! Climb aboard (E) and take the helm.");
+        this.g.hud()?.toast("☠️ The ship is yours! Climb aboard (E) and take the helm.");
         this.boardedFrom = null;
         return true;
       }
@@ -1050,7 +1078,7 @@ export class Naval {
     if (Math.random() < 0.15 + h.cls * 0.08) loot.push(["pearl", 1]);
     const got = loot.map(([id, n]) => (inv.add(id, n) ? `${ITEMS[id].icon} +${n}` : "")).filter(Boolean);
     this.g.audio.coin();
-    this.g.hud()?.toast(`💰 The captain's chest! ${got.join(" ")}${h.cls === 4 ? " · She's seaworthy: E to take her as your own." : ""}`);
+    this.g.hud()?.toast(`💰 The captain's chest! ${got.join(" ")}${h.cls === 4 ? " · It's seaworthy: E to take it as your own." : ""}`);
   }
 
   // ------------------------------------------------------------------ frame

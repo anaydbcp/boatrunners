@@ -20,6 +20,8 @@ export class MapView {
   private painted = false;
   /** false: Lý Sơn close up · true: the coast chart with the mainland */
   private chart = false;
+  /** the chart was switched by hand (right click): don't switch it back by itself until the map is put away */
+  private chartPinned = false;
   private last = new THREE.Vector3();
   private chartRow = 0;
   private chartImg: ImageData | null = null;
@@ -43,7 +45,7 @@ export class MapView {
   ) {
     this.el = document.createElement("div");
     this.el.className = "mapview hidden";
-    this.el.innerHTML = `<div class="sheet"><div class="inner"><canvas class="isle" width="${X1 - X0}" height="${Z1 - Z0}"></canvas><canvas class="chart hidden" width="${CPX}" height="${CPX}"></canvas><div class="arrow"></div></div><div class="legend">Lý Sơn · Quảng Ngãi <span class="muted">· left click: switch chart</span></div></div>`;
+    this.el.innerHTML = `<div class="sheet"><div class="inner"><canvas class="isle" width="${X1 - X0}" height="${Z1 - Z0}"></canvas><canvas class="chart hidden" width="${CPX}" height="${CPX}"></canvas><div class="arrow"></div></div><div class="legend">Lý Sơn · Quảng Ngãi <span class="muted">· right click: switch chart</span></div></div>`;
     parent.appendChild(this.el);
     this.chartCv = this.el.querySelector("canvas.chart")!;
     this.arrow = this.el.querySelector(".arrow")!;
@@ -81,15 +83,39 @@ export class MapView {
     }
   }
 
-  /** Pick the island map near Lý Sơn, the coast chart elsewhere. */
-  autoChart(p: THREE.Vector3) {
-    const want = Math.abs(p.x) > 520 || Math.abs(p.z) > 520;
+  /** Pick the island map near Lý Sơn, the coast chart elsewhere (`fresh`: the map was just taken out). */
+  autoChart(p: THREE.Vector3, fresh = true) {
+    if (fresh) this.chartPinned = false;
+    if (this.chartPinned) return;
+    const want = Math.abs(p.x) > 470 || Math.abs(p.z) > 470;
     if (want !== this.chart) this.toggleChart();
   }
 
-  /** Redraw the held map: the painted chart, parchment where you haven't explored, N/E/S/W, and a dot for you. */
-  drawHeld(p: THREE.Vector3) {
-    if (!this.painted) this.paint();
+  /** Right click with the map up: the other chart (and keep it). */
+  switchChart() {
+    this.toggleChart();
+    this.chartPinned = true;
+  }
+
+  /** Paint the coast chart a little at a time while the game is idle, so it's ready before you first look at it. */
+  private backgroundPaint = () => {
+    if (this.chartRow >= CPX) return;
+    this.paintChart(3);
+    const ric = (window as unknown as { requestIdleCallback?: (f: () => void) => number }).requestIdleCallback;
+    if (ric) ric(this.backgroundPaint);
+    else window.setTimeout(this.backgroundPaint, 50);
+  };
+
+  /**
+   * Redraw the held map: the painted chart, parchment where you haven't explored, N/E/S/W, and an arrow for you
+   * pointing the way you face (`yaw`: the camera's, 0 = north).
+   */
+  drawHeld(p: THREE.Vector3, yaw = 0) {
+    if (!this.painted) {
+      this.paint();
+      this.backgroundPaint();
+    }
+    this.autoChart(p, false); // sail or ride off the edge of one and it turns to the other
     if (this.chart && this.chartRow < CPX) this.paintChart();
     const [x0, z0, w] = this.chart ? [C0X, C0Z, CS] : [X0, Z0, X1 - X0];
     const src = this.chart ? this.chartCv : this.el.querySelector<HTMLCanvasElement>("canvas.isle")!;
@@ -155,16 +181,25 @@ export class MapView {
         ctx.fillText(m.icon, mx, mz);
       }
     }
-    // you are here
+    // you are here: an arrow the way you're facing (north is up the sheet)
     const dx = ((p.x - x0) / w) * S, dz = ((p.z - z0) / w) * S;
     if (dx >= 0 && dz >= 0 && dx <= S && dz <= S) {
+      ctx.save();
+      ctx.translate(dx, dz);
+      ctx.rotate(-yaw);
       ctx.beginPath();
-      ctx.arc(dx, dz, 7, 0, Math.PI * 2);
+      ctx.moveTo(0, -15);
+      ctx.lineTo(10, 10);
+      ctx.lineTo(0, 4);
+      ctx.lineTo(-10, 10);
+      ctx.closePath();
       ctx.fillStyle = "#c8261e";
       ctx.fill();
       ctx.lineWidth = 3;
+      ctx.lineJoin = "round";
       ctx.strokeStyle = "#fff6e0";
       ctx.stroke();
+      ctx.restore();
     } else {
       ctx.font = "italic 18px Georgia, serif";
       ctx.fillText("(you are off this chart)", S / 2, S - 50);
@@ -219,7 +254,8 @@ export class MapView {
   }
 
   /** Paint more of the coast chart (time-sliced: the mainland is computed, not cached). */
-  private paintChart() {
+  private paintChart(budgetMs = 6) {
+    if (this.chartRow >= CPX) return;
     const ctx = this.chartCv.getContext("2d")!;
     this.chartImg ??= ctx.createImageData(CPX, CPX);
     const img = this.chartImg;
@@ -228,7 +264,7 @@ export class MapView {
     const paper = new THREE.Color("#e9dcb8"), sea = new THREE.Color("#a9c6c0"), deep = new THREE.Color("#7fa5a8");
     const cell = CS / CPX;
     const H = (x: number, z: number) => (x < -512 || x >= 512 || z < -512 || z >= 512 ? mainlandHeight(x, z) : this.terrain.heightAt(x, z));
-    while (this.chartRow < CPX && performance.now() - t0 < 6) {
+    while (this.chartRow < CPX && performance.now() - t0 < budgetMs) {
       const j = this.chartRow++;
       for (let i = 0; i < CPX; i++) {
         const x = C0X + (i + 0.5) * cell, z = C0Z + (j + 0.5) * cell;

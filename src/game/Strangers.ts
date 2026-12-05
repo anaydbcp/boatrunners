@@ -282,10 +282,10 @@ export class Strangers {
       const where = `${Math.round(d)} m ${dirName(e.x - me.x, e.z - me.z)}`;
       const msg =
         e.kind === "fire"
-          ? `🔥 A junk is on fire ${where}! Her crew are waving for help: come alongside and throw water on the flames (E).`
+          ? `🔥 A junk is on fire ${where}! The crew are waving for help: come alongside and throw water on the flames (E).`
           : e.kind === "sailors"
             ? `🆘 Sailors adrift on a raft ${where}! Pick them up (E, from a boat) and bring them home to An Vĩnh.`
-            : `⛵ A merchant junk is making for An Vĩnh from ${where}, and there's talk of a raider. Sail out and escort her in!`;
+            : `⛵ A merchant junk is making for An Vĩnh from ${where}, and there's talk of a raider. Sail out and escort it in!`;
       this.h.hud()?.toast(msg);
       this.h.chat(msg);
     }
@@ -469,10 +469,10 @@ export class Strangers {
     e.done = true;
     if (e.kind === "fire") {
       if (e.light) e.light.intensity = 0;
-      if (e.helped) this.give([["coin", 90 + Math.floor(Math.random() * 40)], ["rope", 2], ["paper", 2]], "🔥 The last fire hisses out. Her captain presses a purse on you:");
-      else this.h.chat("🔥 The burning junk's fires are out: someone saved her.");
+      if (e.helped) this.give([["coin", 90 + Math.floor(Math.random() * 40)], ["rope", 2], ["paper", 2]], "🔥 The last fire hisses out. The captain presses a purse on you:");
+      else this.h.chat("🔥 The burning junk's fires are out: someone saved it.");
     } else if (e.kind === "escort") {
-      if (e.escorted) this.give([["coin", 170], ["garlic", 3], ["iron_ingot", 1]], "⛵ The merchant junk makes An Vĩnh safe. Her master pays her escort:");
+      if (e.escorted) this.give([["coin", 170], ["garlic", 3], ["iron_ingot", 1]], "⛵ The merchant junk makes An Vĩnh safe. The master pays the escort:");
       else this.h.chat("⛵ The merchant junk made An Vĩnh harbour safely.");
     }
   }

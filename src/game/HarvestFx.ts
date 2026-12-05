@@ -1,5 +1,5 @@
 // What harvesting looks like: wood chips / stone dust / leaves bursting off what you hit, trees that topple and
-// leave a stump, rocks that break apart. Everything here is temporary decoration in the main scene.
+// leave a stump (the bottom of the tree's own trunk, so it always matches), rocks that break apart. Everything here is temporary decoration in the main scene.
 import * as THREE from "three";
 import type { Assets } from "../assets/Assets";
 
@@ -41,8 +41,11 @@ export class HarvestFx {
     if (b.mesh.instanceColor) b.mesh.instanceColor.needsUpdate = true;
   }
 
-  /** The tree (model `path` at matrix `m`) topples away from `from`; a stump stays until it grows back. */
-  async fell(id: number, path: string, m: THREE.Matrix4, from: THREE.Vector3, stumpColor = 0x6b4a2b) {
+  /**
+   * The tree (model `path` at matrix `m`) topples away from `from`; a stump stays until it grows back: the bottom
+   * `stumpH` metres of the same model (bamboo: short cut stalks), so bark, colour and girth all match.
+   */
+  async fell(id: number, path: string, m: THREE.Matrix4, from: THREE.Vector3, stumpH = 0.45) {
     const model = await this.assets.model(path);
     const obj = model.template.clone(true);
     const pos = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
@@ -57,13 +60,25 @@ export class HarvestFx {
     const away = new THREE.Vector3(pos.x - from.x, 0, pos.z - from.z).normalize();
     const axis = new THREE.Vector3(away.z, 0, -away.x);
     this.falling.push({ obj: pivot, t: 0, axis, pivot: pos });
-    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.22 * s.x, 0.3 * s.x, 0.45, 9), new THREE.MeshStandardMaterial({ color: stumpColor, roughness: 0.9 }));
-    stump.position.copy(pos).add(new THREE.Vector3(0, 0.22, 0));
-    const top = new THREE.Mesh(new THREE.CircleGeometry(0.22 * s.x, 9), new THREE.MeshStandardMaterial({ color: 0xd8b77c, roughness: 0.9 }));
-    top.rotation.x = -Math.PI / 2;
-    top.position.y = 0.23;
-    stump.add(top);
-    stump.castShadow = true;
+    const stump = model.template.clone(true);
+    stump.position.copy(pos);
+    stump.quaternion.copy(q);
+    stump.scale.copy(s);
+    // everything above the cut is clipped away (both faces drawn, so the cut reads as a solid trunk end)
+    const cut = [new THREE.Plane(new THREE.Vector3(0, -1, 0), pos.y + stumpH)];
+    stump.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      const mats = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((mt) => {
+        const c = mt.clone();
+        c.clippingPlanes = cut;
+        c.clipShadows = true;
+        c.side = THREE.DoubleSide;
+        return c;
+      });
+      mesh.material = Array.isArray(mesh.material) ? mats : mats[0];
+    });
     this.scene.add(stump);
     this.stumps.get(id)?.removeFromParent();
     this.stumps.set(id, stump);

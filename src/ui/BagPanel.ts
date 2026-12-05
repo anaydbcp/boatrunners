@@ -12,7 +12,7 @@ export const dragState = {
 };
 
 /**
- * Your bag (Tab / I): every item as a tile, in your own order, opening just above the hotbar so the two read as
+ * Your bag (Tab): every item as a tile, in your own order, opening just above the hotbar so the two read as
  * one inventory. Drag tiles to rearrange them; drag a tool onto a hotbar slot to put it in your hand there; drag a
  * hotbar slot back here to stow it. Click a tool to put it in the selected slot, click food to eat it.
  */

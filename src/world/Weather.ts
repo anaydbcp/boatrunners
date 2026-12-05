@@ -29,6 +29,19 @@ export function seedFor(id: string) {
   return h;
 }
 
+/**
+ * The weather where you are: Lý Sơn's waters and the mainland each have their own forecast (a squall over the
+ * island isn't raining on Quảng Ngãi), blended across the strait between them.
+ */
+export function weatherHere(ms: number, seed: number, x: number, z: number): WeatherState {
+  const k = THREE.MathUtils.smoothstep(Math.hypot(x, z), 650, 1000);
+  if (k <= 0) return weatherAt(ms, seed);
+  const main = weatherAt(ms, seed + 7919);
+  if (k >= 1) return main;
+  const isle = weatherAt(ms, seed);
+  return { rain: isle.rain + (main.rain - isle.rain) * k, storm: isle.storm + (main.storm - isle.storm) * k, kind: k > 0.5 ? main.kind : isle.kind };
+}
+
 export function weatherAt(ms: number, seed: number): WeatherState {
   const i = Math.floor(ms / SLOT), f = ms - i * SLOT;
   const prev = slot(seed, i - 1), cur = slot(seed, i);

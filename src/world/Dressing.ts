@@ -13,7 +13,7 @@ import { Nature, natureScale } from "./Nature";
 import { HARBOUR, HARBOUR_BOAT_SLOTS, HARBOUR_SPAWN, HARBOUR_SPAWN_YAW } from "../../shared/harbour";
 import type { Station } from "../../shared/items";
 import type { Terrain } from "./Terrain";
-import { composeHouse, DEFAULT_CONV, StaticBatch, type HouseSpec, type WallConvention } from "./Builder";
+import { composeHouse, DEFAULT_CONV, houseShell, StaticBatch, type HouseSpec, type WallConvention } from "./Builder";
 
 /** One garlic plant: a fan of slim leaves around a white neck (vertex-coloured, so a whole field is one draw). */
 function garlicGeometry(): THREE.BufferGeometry {
@@ -93,6 +93,10 @@ export class Dressing {
   readonly squares: { x: number; z: number }[] = [];
   /** Workstations in the An Vĩnh square (E to craft). */
   readonly stations: StationSpot[] = [];
+  /** Where the market sellers stand behind their stalls (character yaw: faces -z at 0). */
+  readonly sellers: { x: number; z: number; yaw: number }[] = [];
+  /** Village houses with their kit spec, for walk-in interiors (local frame: door on +z, floor at `base`). */
+  readonly homes: { x: number; z: number; base: number; yaw: number; spec: HouseSpec }[] = [];
 
   constructor(
     private scene: THREE.Scene,
@@ -109,6 +113,11 @@ export class Dressing {
 
   private h(x: number, z: number) {
     return this.terrain.heightAt(x, z);
+  }
+  /** Keep grass and scattered dressing out of a footprint (town buildings built later, e.g. walk-in houses). */
+  blockFootprint(x: number, z: number, r: number) {
+    this.blocked.push({ x, z, r });
+    this.nature.forgetGrass(x, z, r);
   }
   private free(x: number, z: number, r: number) {
     return this.blocked.every((b) => Math.hypot(b.x - x, b.z - z) > b.r + r);
@@ -274,8 +283,20 @@ export class Dressing {
             await batch.add("medieval/Floor_UnevenBrick", new THREE.Vector3(lp.x, base - 0.02, lp.z), yaw);
           }
       }
+      // level sites get walk-in houses (open door, hollow walls, furniture by Interiors); sloped ones stay shut
+      const walkIn = hmax - hmin < 0.35;
+      if (walkIn) {
+        s.open = true;
+        s.floorY = Math.max(0, hmax - base) + 0.04;
+      }
       const half = await composeHouse(batch, s, m, this.conv);
-      this.box(x, base + half.y, z, half.x, half.y, half.z, yaw);
+      if (walkIn) {
+        for (const [bx, by, bz, ex, ey, ez] of houseShell(s)) {
+          const c = new THREE.Vector3(bx, by, bz).applyMatrix4(m);
+          this.box(c.x, c.y, c.z, ex, ey, ez, yaw);
+        }
+        this.homes.push({ x, z, base, yaw, spec: s });
+      } else this.box(x, base + half.y, z, half.x, half.y, half.z, yaw);
       // a lantern/barrel by the door
       const door = new THREE.Vector3(1.6, 0, hd + 0.9).applyMatrix4(m);
       await batch.add(rnd() < 0.5 ? "props/Barrel" : "props/Crate_Wooden", new THREE.Vector3(door.x, this.h(door.x, door.z), door.z), rnd() * 6);
@@ -295,13 +316,37 @@ export class Dressing {
         ["props/Bench", 0, -4.5, 0], ["props/Banner_1", 0, 5, Math.PI],
       ];
       for (const [p, ox, oz, yaw] of stalls) await batch.add(p, new THREE.Vector3(cx + ox, this.h(cx + ox, cz + oz), cz + oz), yaw);
-      // paved square
-      for (let i = -3; i <= 3; i++)
-        for (let j = -3; j <= 3; j++) {
-          if (Math.hypot(i, j) > 3.4) continue;
-          const px = cx + i * 2, pz = cz + j * 2;
-          await batch.add("medieval/Floor_UnevenBrick", new THREE.Vector3(px, this.h(px, pz) + 0.02, pz));
-        }
+      // a seller behind each stall (the stall faces +x, the cart -x), and the stall trades too, like the fish cart
+      this.sellers.push({ x: cx - 4.6, z: cz, yaw: -Math.PI / 2 }, { x: cx + 4.6, z: cz + 0.4, yaw: Math.PI / 2 });
+      this.stations.push({ kind: "market", x: cx - 2.1, y: this.h(cx - 2.1, cz), z: cz });
+      this.layFlagstones(cx, cz);
+    }
+  }
+
+  /**
+   * The square's paving: worn flagstones (the same rock-path stones as the roads) laid in rings, each one sitting on
+   * and tilted with the ground, thinning out toward the edge so the square fades into the packed earth around it
+   * (Terrain paints the soft-edged dirt underneath) instead of ending in a hard-edged disc of flat tiles.
+   */
+  private layFlagstones(cx: number, cz: number) {
+    const rnd = mulberry32(31);
+    const stones = ["nature/RockPath_Round_Small_1", "nature/RockPath_Round_Small_2", "nature/RockPath_Round_Small_3"];
+    const nrm = new THREE.Vector3(), q = new THREE.Quaternion(), qy = new THREE.Quaternion();
+    for (let ring = 0; ring <= 6; ring++) {
+      const r = ring * 1.2;
+      const n = ring === 0 ? 1 : Math.round((2 * Math.PI * r) / 1.2);
+      for (let k = 0; k < n; k++) {
+        // the outer rings break up: fewer stones, more gaps, so there's no edge to see
+        if (ring >= 4 && rnd() < (ring - 3) * 0.24) continue;
+        const a = (k / n) * Math.PI * 2 + ring * 0.7 + (rnd() - 0.5) * 0.25;
+        const rr = r + (rnd() - 0.5) * 0.35;
+        const x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr;
+        const y = Math.min(this.h(x, z), this.h(x + 0.5, z), this.h(x - 0.5, z), this.h(x, z + 0.5), this.h(x, z - 0.5)) - 0.03;
+        this.terrain.normalAt(x, z, nrm);
+        q.setFromUnitVectors(up, nrm).multiply(qy.setFromAxisAngle(up, a + Math.PI / 2 + (rnd() - 0.5) * 0.5));
+        const s = (ring >= 5 ? 0.75 : 0.9) + rnd() * 0.2;
+        this.nature.addPathStone(stones[Math.floor(rnd() * stones.length)], new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), q.clone(), new THREE.Vector3(s, s, s)));
+      }
     }
   }
 

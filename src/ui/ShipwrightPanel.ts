@@ -79,14 +79,14 @@ export class ShipwrightPanel extends Panel {
         const buttons: string[] = [];
         if (hp < max) {
           const c = repairCost(max - hp);
-          buttons.push(`<button class="small ghost" data-repair="${s.id}" ${here && this.inv.count("coin") >= c ? "" : "disabled"} title="${here ? "" : "Bring her in to the yard"}">Repair 🪙 ${c}</button>`);
+          buttons.push(`<button class="small ghost" data-repair="${s.id}" ${here && this.inv.count("coin") >= c ? "" : "disabled"} title="${here ? "" : "Bring it in to the yard"}">Repair 🪙 ${c}</button>`);
         }
         if (s.kind !== "rowboat" && !s.ins) {
           const p = insurancePremium(s.kind);
           buttons.push(`<button class="small ghost" data-insure="${s.id}" ${this.inv.count("coin") >= p ? "" : "disabled"}>Insure 🪙 ${p}</button>`);
         }
         if (s.kind !== "rowboat" && s.stored) buttons.push(`<button class="small" data-launch="${s.kind}">Launch</button>`);
-        else if (s.kind !== "rowboat") buttons.push(`<button class="small ghost" data-store="${s.id}" ${here && !w?.aboard ? "" : "disabled"} title="${here ? "Step ashore first" : "Bring her in to the yard"}">Lay up</button>`);
+        else if (s.kind !== "rowboat") buttons.push(`<button class="small ghost" data-store="${s.id}" ${here && !w?.aboard ? "" : "disabled"} title="${here ? "Step ashore first" : "Bring it in to the yard"}">Lay up</button>`);
         const tags = [`🛡 ${Math.round(hp)}/${max} hull`, st.guns ? `💣 ${st.guns * 2} guns` : "", s.ins ? `<span class="ok">insured</span>` : s.kind === "rowboat" ? "free: always replaced" : "uninsured"].filter(Boolean).join(" · ");
         return `<div class="recipe"><div class="out"><span class="icon">${ICON[s.kind]}</span><div><b>${esc(st.name)}</b><div class="muted small">${where} · ${tags}</div></div></div>
           <div class="inputs"></div><div class="row tight">${buttons.join("")}</div></div>`;
@@ -99,12 +99,12 @@ export class ShipwrightPanel extends Panel {
         const have = owned.has(kind);
         const ok = !have && this.canPay(c);
         return `<div class="recipe ${ok ? "" : "locked"}"><div class="out"><span class="icon">${ICON[kind]}</span><div><b>${esc(st.name)}</b> <span class="muted small">tier ${st.tier} · 🛡 ${st.hp} hull · 💣 ${st.guns * 2} guns</span><div class="muted small">${esc(BLURB[kind] ?? "")}</div></div></div>
-          <div class="inputs">${this.costHtml(c)}</div><button class="small" data-build="${kind}" ${ok ? "" : "disabled"}>${have ? "You have one" : "Build her"}</button></div>`;
+          <div class="inputs">${this.costHtml(c)}</div><button class="small" data-build="${kind}" ${ok ? "" : "disabled"}>${have ? "You have one" : "Build it"}</button></div>`;
       })
       .join("");
     this.el.innerHTML = `<div class="panel">
       <h2>${esc(y.name)}</h2>
-      <div class="muted small">${esc(y.wright)} builds hulls, patches them and keeps ships you aren't sailing out of the weather. Insurance covers one sinking: she's raised and waits for you here.</div>
+      <div class="muted small">${esc(y.wright)} builds hulls, patches them and keeps ships you aren't sailing out of the weather. Insurance covers one sinking: the ship is raised and waits for you here.</div>
       <h3>Your ships</h3>
       <div class="recipes">${rows || `<div class="muted">No ships yet. Your rowboat is free, and always replaced.</div>`}</div>
       <h3>Build a new hull</h3>
@@ -118,7 +118,7 @@ export class ShipwrightPanel extends Panel {
         if (s && this.inv.remove("coin", repairCost(maxHull(s.kind) - (s.hp ?? maxHull(s.kind))))) {
           this.host.send({ t: "repair", id: s.id });
           s.hp = undefined; // (the server's word follows)
-          this.host.toast(`🔨 ${y.wright} and his men make her hull good as new.`);
+          this.host.toast(`🔨 ${y.wright} and his men make the hull good as new.`);
         }
       }
       if (b.dataset.insure) {
@@ -126,7 +126,7 @@ export class ShipwrightPanel extends Panel {
         if (s && this.inv.remove("coin", insurancePremium(s.kind))) {
           this.host.send({ t: "insure", id: s.id });
           s.ins = true;
-          this.host.toast(`📜 Your ${SHIP_STATS[s.kind].name} is insured. If she goes down, she'll be raised and laid up here.`);
+          this.host.toast(`📜 Your ${SHIP_STATS[s.kind].name} is insured. If it goes down, it'll be raised and laid up here.`);
         }
       }
       if (b.dataset.store) {
@@ -146,7 +146,7 @@ export class ShipwrightPanel extends Panel {
         const c = SHIP_PRICE[kind];
         if (c && !owned.has(kind) && this.pay(c)) {
           this.host.launch(kind, y);
-          this.host.toast(`🎉 ${y.wright} launches your new ${SHIP_STATS[kind].name}! She's waiting in the water off the yard.`);
+          this.host.toast(`🎉 ${y.wright} launches your new ${SHIP_STATS[kind].name}! It's waiting in the water off the yard.`);
           this.close();
         }
       }

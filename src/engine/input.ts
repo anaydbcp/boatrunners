@@ -60,6 +60,9 @@ export class Input {
     });
     window.addEventListener("mousemove", (e) => {
       if (!this.locked) return;
+      // some browsers / OSes report a bogus jump of hundreds of pixels now and then under pointer lock: a sudden
+      // whip of the view that makes looking around feel jerky. No real flick moves that far in one event.
+      if (Math.abs(e.movementX) > 350 || Math.abs(e.movementY) > 350) return;
       this.mouseDX += e.movementX;
       this.mouseDY += e.movementY;
     });

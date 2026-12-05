@@ -436,7 +436,7 @@ export class MainlandNature {
   }
 
   /** Closest gatherable on the mainland (same rules as Nature.nearestResource). */
-  nearestResource(p: THREE.Vector3, maxD: number, dir?: THREE.Vector3): Resource | null {
+  nearestResource(p: THREE.Vector3, maxD: number, dir?: THREE.Vector3, skip?: (r: Resource) => boolean): Resource | null {
     let best: Resource | null = null, bs = Infinity;
     const c0x = Math.floor((p.x - maxD - 2) / CELL), c1x = Math.floor((p.x + maxD + 2) / CELL);
     const c0z = Math.floor((p.z - maxD - 2) / CELL), c1z = Math.floor((p.z + maxD + 2) / CELL);
@@ -446,7 +446,7 @@ export class MainlandNature {
           const dx = r.x - p.x, dz = r.z - p.z;
           const d = Math.hypot(dx, dz);
           const reach = r.kind === "rock" || r.kind === "ironrock" ? 1.4 : r.kind === "bamboo" ? 1.2 : r.kind === "tree" || r.kind === "palm" ? 0.5 : 0;
-          if (d - reach > maxD || Math.abs(r.y - p.y) > 3) continue;
+          if (d - reach > maxD || Math.abs(r.y - p.y) > 3 || skip?.(r)) continue;
           const facing = dir && d > 0.01 ? (dx * dir.x + dz * dir.z) / d : 1;
           const score = d - reach - facing * 0.8;
           if (score < bs) {

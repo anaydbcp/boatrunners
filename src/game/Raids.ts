@@ -31,11 +31,33 @@ export interface Raid {
   end: number;
 }
 
+/** How long before a raid its sails are sighted (the raid starts a minute into its slot). */
+export const RAID_WARNING = 60_000;
+/** After a raid the ship weighs anchor and sails off for this long. */
+export const RAID_LEAVING = 45_000;
+
+/** Slot `i`'s raid (whether or not it's on now), or null if that slot has none. */
+function slotRaid(i: number, seed: number): Raid | null {
+  if (hash(seed, i) > 0.45) return null; // about 45% of slots have a raid
+  const start = i * SLOT + RAID_WARNING; // a minute in, so the warning has time to spread
+  return { id: i, target: RAID_TARGETS[Math.floor(hash(i, seed + 7) * RAID_TARGETS.length)], start, end: start + LENGTH };
+}
+
 /** The raid going on at `ms` (null if none). */
 export function raidAt(ms: number, seed: number): Raid | null {
-  const i = Math.floor(ms / SLOT);
-  if (hash(seed, i) > 0.45) return null; // about 45% of slots have a raid
-  const start = i * SLOT + 60_000; // a minute in, so the warning has time to spread
-  if (ms < start || ms > start + LENGTH) return null;
-  return { id: i, target: RAID_TARGETS[Math.floor(hash(i, seed + 7) * RAID_TARGETS.length)], start, end: start + LENGTH };
+  const r = slotRaid(Math.floor(ms / SLOT), seed);
+  return r && ms >= r.start && ms <= r.end ? r : null;
+}
+
+/**
+ * The raid whose sails are in sight at `ms`: "warning" in the minute before it starts (the ship sailing in),
+ * "raid" while it's on, "leaving" while the ship sails off afterwards. Null when the sea is clear.
+ */
+export function raidPhaseAt(ms: number, seed: number): { raid: Raid; phase: "warning" | "raid" | "leaving" } | null {
+  const r = slotRaid(Math.floor(ms / SLOT), seed);
+  if (!r) return null;
+  if (ms < r.start) return { raid: r, phase: "warning" };
+  if (ms <= r.end) return { raid: r, phase: "raid" };
+  if (ms <= r.end + RAID_LEAVING) return { raid: r, phase: "leaving" };
+  return null;
 }

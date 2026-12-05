@@ -550,7 +550,7 @@ export class Perils {
       if (g.sinking !== null || !me) return;
       if (camD < 420 && g.told !== key) {
         g.told = key;
-        this.h.hud()?.toast("👻 A ghost ship glides out of the dark, crewed by the drowned… Her shot is cold as the grave. Sink her for her cursed cargo!");
+        this.h.hud()?.toast("👻 A ghost ship glides out of the dark, crewed by the drowned… Its shot is cold as the grave. Sink it for its cursed cargo!");
         this.h.audio.thunder(0.3);
       }
       // her guns: only at the ship I'm driving (each driver's own client does the shooting at them)

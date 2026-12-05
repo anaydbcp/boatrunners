@@ -294,7 +294,7 @@ export class Finds {
       const t = this.newTreasure();
       if (t) {
         this.h.audio.ping();
-        this.h.hud()?.toast(`🍾🗺️ A treasure map in the bottle! The X is on ${t.area}. It's marked on your map (hold it, E to read).`);
+        this.h.hud()?.toast(`🍾🗺️ A treasure map in the bottle! The X is on ${t.area}. It's marked on your map (hold it, left click to read).`);
         this.h.chat(`🗺️ Treasure map: an X marked on ${t.area}. Stand on it and press E to dig.`);
         return;
       }

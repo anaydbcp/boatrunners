@@ -1,6 +1,8 @@
 // Procedural soundscape (WebAudio, no sample files): ambient layers driven by where you are and the time of day,
 // plus small synthesized effects. Everything runs through one master gain tied to Settings → Volume.
 
+import { Music, type MusicMood } from "./Music";
+
 type Env = {
   /** 0..1 how close the sea is (1 on the water / at the waterline) */
   sea: number;
@@ -86,6 +88,7 @@ export class GameAudio {
     this.layers.leaves = loop(this.white, "highpass", 3200, 0.5).g;
     this.layers.rain = loop(pink, "highpass", 1400, 0.4).g;
     this.layers.rainLow = loop(brown, "lowpass", 900).g;
+    this.music = new Music(ctx, this.master);
   }
 
   /** Weather: rain hiss (muffled under a roof) and gale. */
@@ -104,6 +107,12 @@ export class GameAudio {
       this.burst("lowpass", 160, 0.5, 0.05, 2.6, 0.9, 0.6);
       this.burst("lowpass", 420, 0.6, 0.01, 0.9, 0.35);
     }, delay * 1000);
+  }
+
+  /** Village / castle music (see Music.ts): 0 at sea, up to 1 in the middle of a settlement. */
+  private music: Music | null = null;
+  setMusic(level: number, mood: MusicMood = "village") {
+    this.music?.set(level, mood);
   }
 
   setVolume(v: number) {
@@ -132,6 +141,7 @@ export class GameAudio {
       this.nextBird = t + 1.5 + Math.random() * 5;
       if (env.night < 0.4 && env.sea < 0.8 && Math.random() < 0.4 + 0.5 * env.forest) this.bird(0.06 + 0.06 * env.forest);
     }
+    this.music?.update();
     if (t > this.nextCricket) {
       this.nextCricket = t + 0.35 + Math.random() * 0.9;
       if (env.night > 0.5 && env.sea < 0.85) this.cricket(0.025 * env.night);
@@ -236,5 +246,60 @@ export class GameAudio {
   }
   ping() {
     this.tone(1180, 1180, 0.003, 0.14, 0.07, "sine");
+  }
+
+  // ------------------------------------------------------------------ combat
+  /** A pirate war horn: two long, low, brassy blasts (`far` 0 = right here, 1 = distant). */
+  horn(far = 0) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    const k = 1 - Math.min(1, Math.max(0, far)) * 0.6;
+    const blast = (at: number, len: number, f0: number) => {
+      const t = ctx.currentTime + at;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.2 * k, t + 0.2);
+      g.gain.setValueAtTime(0.2 * k, t + len - 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.Q.value = 3;
+      lp.frequency.setValueAtTime(260, t);
+      lp.frequency.linearRampToValueAtTime(250 + 800 * k, t + 0.3);
+      lp.frequency.linearRampToValueAtTime(180 + 500 * k, t + len);
+      lp.connect(g).connect(this.master);
+      for (const det of [1, 1.006, 0.5]) {
+        const o = ctx.createOscillator();
+        o.type = "sawtooth";
+        o.frequency.setValueAtTime(f0 * det * 0.93, t);
+        o.frequency.exponentialRampToValueAtTime(f0 * det, t + 0.22);
+        o.connect(lp);
+        o.start(t);
+        o.stop(t + len + 0.05);
+      }
+    };
+    blast(0, 1.5, 110);
+    blast(1.75, 2.4, 98);
+  }
+  /** A blade biting: a meaty thud with a little crack (`kill`: heavier). */
+  hit(kill = false) {
+    this.tone(kill ? 110 : 150, 50, 0.002, kill ? 0.22 : 0.12, 0.42, "sine");
+    this.burst("lowpass", 900, 0.8, 0.001, 0.08, 0.32);
+    this.burst("bandpass", 2600, 2, 0.001, 0.03, 0.14);
+  }
+  /** A sword cutting the air (`vol` by distance). */
+  swoosh(vol = 1) {
+    this.burst("bandpass", 1500, 1.4, 0.05, 0.14, 0.16 * vol, 0.7);
+  }
+  /** A pirate raising his sword: a short metallic ring, so you hear the blow coming. */
+  windup(vol = 1) {
+    this.tone(2600, 3100, 0.004, 0.22, 0.045 * vol, "triangle");
+    this.tone(3900, 3800, 0.004, 0.16, 0.03 * vol, "sine", 0.02);
+  }
+  /** Knocked out: a low, falling toll. */
+  knockedOut() {
+    this.tone(220, 70, 0.01, 1.6, 0.25, "triangle");
+    this.tone(330, 110, 0.01, 1.2, 0.12, "sine", 0.05);
+    this.burst("lowpass", 300, 0.7, 0.01, 0.8, 0.3);
   }
 }

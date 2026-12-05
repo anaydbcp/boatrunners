@@ -6,6 +6,7 @@ import { RAPIER as R, type Physics } from "../engine/physics";
 import { BIOME } from "./island";
 import { coastX, lakeAt, mainlandCoast, mainlandForest, mainlandHeight, paddyAt, riverAt, roadDist, terraceAt, TOWN, VILLAGES } from "./mainland";
 import { makeNoise, smoothstep } from "./noise";
+import { castleGround } from "./castleLayout";
 import type { Water } from "./Water";
 
 const FT = 128; // field tile size (m)
@@ -28,7 +29,10 @@ const PAL = {
   paddyRipe: new THREE.Color("#b7b44a"),
   paddyWet: new THREE.Color("#5f8a74"),
   dike: new THREE.Color("#8a7a4e"),
+  worn: new THREE.Color("#9c7d58"),
+  dust: new THREE.Color("#c9ae7f"),
 };
+const TMP_G = new THREE.Color(), TMP_E = new THREE.Color();
 
 interface FieldTile {
   h: Float32Array;
@@ -55,20 +59,28 @@ const hash2 = (a: number, b: number) => {
 export function classify(x: number, z: number, h: number, slope: number, coast: number, out: THREE.Color): number {
   const d = coastX(z) - x;
   let b: number = BIOME.GRASS;
+  /** 0..1 how much this is a town's or village's packed-earth floor (soft-edged) */
+  let earth = 0;
   if (h < -0.2) b = BIOME.SEA;
   else if (slope > 0.95) b = BIOME.ROCK;
   else if (coast < 30 && h < 2.8 && d < 260) b = BIOME.SAND;
   else if (Math.hypot(x - TOWN.x, z - TOWN.z) < 165) {
-    // Quảng Ngãi: packed-earth main street and market square, grass between the houses
-    const street = Math.abs(z - TOWN.z) < 4.5 + fbm(x * 0.2, z * 0.2, 1) * 0.8 && Math.abs(x - TOWN.x) < 80;
-    const square = Math.hypot(x - TOWN.x - 62, z - TOWN.z) < 21 + fbm(x * 0.15, z * 0.15, 1) * 2;
-    const lane = Math.abs(x - TOWN.x - 62) < 3 && z > TOWN.z && z < TOWN.z + 120;
-    b = street || square || lane ? BIOME.PATH : BIOME.GRASS;
-  } else if (roadDist(x, z) < 2.4 + fbm(x * 0.2, z * 0.2, 1) * 0.6) b = BIOME.PATH;
+    // Quảng Ngãi: packed-earth main street, market square and river lane, grass between the houses; every edge is
+    // a soft, ragged blend (not a hard switch), so the town floor grows out of the ground around it
+    const n = fbm(x * 0.2, z * 0.2, 1);
+    const street = (1 - smoothstep(3.4, 6.4, Math.abs(z - TOWN.z) - n * 0.9)) * (1 - smoothstep(74, 88, Math.abs(x - TOWN.x)));
+    const square = 1 - smoothstep(17, 24, Math.hypot(x - TOWN.x - 62, z - TOWN.z) - fbm(x * 0.15, z * 0.15, 1) * 2.4);
+    const lane = (1 - smoothstep(1.8, 4.2, Math.abs(x - TOWN.x - 62) - n * 0.6)) * smoothstep(TOWN.z, TOWN.z + 6, z) * (1 - smoothstep(TOWN.z + 112, TOWN.z + 124, z));
+    earth = Math.max(street, square, lane);
+    b = earth > 0.5 ? BIOME.PATH : BIOME.GRASS;
+  } else if (castleGround(x, z)) b = castleGround(x, z) === 2 ? BIOME.PATH : BIOME.GRASS; // a castle's courts, streets and yards
+  else if (roadDist(x, z) < 2.4 + fbm(x * 0.2, z * 0.2, 1) * 0.6) b = BIOME.PATH;
   else if (terraceAt(x, z) > 0.5 && slope < 0.45) b = BIOME.FIELD;
   else if (VILLAGES.some((v) => Math.hypot(x - v.x, z - v.z) < v.r * 1.1)) {
-    // village: a packed-earth square in the middle, grass around the houses
-    b = VILLAGES.some((v) => Math.hypot(x - v.x, z - v.z) < 13 + fbm(x * 0.15, z * 0.15, 1) * 2) ? BIOME.PATH : BIOME.GRASS;
+    // village: a packed-earth square in the middle fading out into the grass around the houses
+    const n = fbm(x * 0.15, z * 0.15, 1) * 2.4;
+    for (const v of VILLAGES) earth = Math.max(earth, 1 - smoothstep(10, 17, Math.hypot(x - v.x, z - v.z) - n));
+    b = earth > 0.5 ? BIOME.PATH : BIOME.GRASS;
   } else {
     const rv = riverAt(x, z);
     const bank = rv.river ? rv.d - rv.half : 999;
@@ -111,6 +123,17 @@ export function classify(x: number, z: number, h: number, slope: number, coast: 
     default:
       out.copy(PAL.grass).lerp(PAL.sand, 1 - Math.min(1, Math.max(0, (coast - 8) / 20)));
       out.offsetHSL(0, -0.05, Math.min(0.05, Math.max(-0.05, (h - 10) * 0.0015)) - 0.04);
+  }
+  if (earth > 0) {
+    // blend the grass and the trodden earth by weight; the earth itself is uneven: darker worn tracks, dusty pale
+    // patches, and a few grassy flecks where it thins out
+    const g = TMP_G.copy(PAL.grass).lerp(PAL.sand, 1 - Math.min(1, Math.max(0, (coast - 8) / 20)));
+    g.offsetHSL(0, -0.05, -0.04);
+    const e = TMP_E.copy(PAL.path).lerp(PAL.worn, smoothstep(-0.1, 0.45, fbm(x * 0.07 + 13, z * 0.07 - 5, 2)) * 0.55);
+    e.lerp(PAL.dust, smoothstep(0.15, 0.6, fbm(x * 0.16 - 31, z * 0.16 + 9, 2)) * 0.35);
+    e.offsetHSL(0, 0, fbm(x * 0.45, z * 0.45, 1) * 0.03);
+    const fleck = (1 - earth) * smoothstep(0.1, 0.5, fbm(x * 0.6 + 7, z * 0.6, 1));
+    out.copy(g).lerp(e, Math.max(0, earth * 0.95 - fleck * 0.5));
   }
   if (h > 60) out.lerp(PAL.rock, Math.min(0.5, (h - 60) / 120)); // highlands go craggy
   return b;

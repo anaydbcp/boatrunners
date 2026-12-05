@@ -35,7 +35,7 @@ export class Hud {
       <div class="net-status"></div>
       <div class="crosshair"></div>
       <div class="hurt"></div>
-      <div class="vitals full"><div class="heart">❤</div><div class="health"><div class="health-fill"></div><div class="health-shine"></div></div><div class="hp-num">100</div><div class="fed-tag" title="Well fed: health comes back faster">🍲 well fed</div></div>
+      <div class="vitals full"><div class="heart">❤</div><div class="health"><div class="health-fill"></div><div class="health-shine"></div></div><div class="hp-num">100</div><div class="stamina"><div class="stamina-fill"></div></div><div class="fed-tag" title="Well fed: health comes back faster">🍲 well fed</div></div>
       <div class="click-to-play">Click or move to look around</div>
       <div class="binoculars"></div>
       <div class="held-compass"><div class="rose">${["N", "E", "S", "W"]
@@ -117,6 +117,17 @@ export class Hud {
     v.classList.toggle("low", hp < max * 0.3);
     v.classList.toggle("full", hp >= max);
   }
+  private stam = -1;
+  /** Sprint stamina under the health bar (0 … 1; fades away when full). `winded` = ran dry, recovering. */
+  setStamina(f: number, winded: boolean) {
+    const q = Math.round(f * 100);
+    if (q === this.stam && !winded === !this.el.querySelector(".vitals.winded")) return;
+    this.stam = q;
+    const v = this.el.querySelector<HTMLElement>(".vitals")!;
+    v.querySelector<HTMLElement>(".stamina-fill")!.style.width = `${q}%`;
+    v.classList.toggle("rested", q >= 100);
+    v.classList.toggle("winded", winded);
+  }
   private fed = false;
   setFed(on: boolean) {
     if (on === this.fed) return;
@@ -173,7 +184,7 @@ export class Hud {
     line.innerHTML = system ? esc(text) : `<b>${esc(name)}</b> ${esc(text)}`;
     this.chatLog.appendChild(line);
     while (this.chatLog.children.length > 8) this.chatLog.firstElementChild!.remove();
-    setTimeout(() => line.classList.add("fade"), 12000);
+    setTimeout(() => line.classList.add("old"), 12000);
   }
 
   openChat() {

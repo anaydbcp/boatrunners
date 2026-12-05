@@ -43,35 +43,46 @@ import { MarketPanel, QuestBoardPanel } from "../ui/GuildPanels";
 import type { Resource } from "../world/Nature";
 import { GameAudio, type Surface } from "./Audio";
 import { Npcs } from "./Npcs";
-import { Wildlife } from "./Wildlife";
+import { Wildlife, type WildRaid } from "./Wildlife";
 import { impostorLight } from "../world/Impostors";
 import { Structures } from "../world/Structures";
 import { SETTLEMENTS, townJettyEnd } from "../world/town";
 import { Lanterns } from "../world/Lanterns";
 import { Fleet } from "../world/Fleet";
-import { raidAt, type Raid } from "./Raids";
+import { type Raid } from "./Raids";
+import { raidScene } from "./RaidDirector";
+import { RaidBanner } from "../ui/RaidBanner";
+import { DeathScreen, causeOfDeath } from "./DeathScreen";
+import { pushOutOfHouses } from "./PirateTactics";
 import { ViewModel } from "./ViewModel";
 import { bakeArm } from "../player/FirstPersonArms";
 import { iconHtml, itemModel, renderIcons } from "./ItemModels";
 import { HarvestFx } from "./HarvestFx";
 
-/** Tools you raise in your hands (E or right click) rather than use on things. */
+/** Tools you raise in your hands (left click) rather than use on things. */
 const RAISABLE = new Set<ItemId>(["map", "compass", "binoculars"]);
+/** held things that take hand-picked stuff (fiber, berries, pebbles) when you swing them at it (axe/pickaxe too) */
+const TOOL_PICKERS = new Set<ItemId>(["sword", "spear", "sickle"]);
 import { Journal, JournalPanel } from "./Journal";
-import { Rain, seedFor, weatherAt, type WeatherState } from "../world/Weather";
+import { Rain, seedFor, weatherAt, weatherHere, type WeatherState } from "../world/Weather";
 import type { StationSpot } from "../world/Dressing";
 import { HARBOUR } from "../../shared/harbour";
 
 const FERRY_FARE = 15;
-import { coastX, PALACES, PIRATE_ISLE, TOWN } from "../world/mainland";
-import { Palace } from "../world/Palace";
+import { coastX, PIRATE_ISLE, TOWN } from "../world/mainland";
+import { castleFloorAt } from "../world/castleLayout";
+import { Castles } from "./Castles";
 import { PirateFort } from "../world/PirateFort";
 import { HUNTER_ID, Naval } from "./Naval";
 import { Perils } from "./Perils";
 import { Antics } from "./Antics";
 import { Finds } from "./Finds";
+import { Drops } from "./Drops";
 import { Minigames } from "./Minigames";
 import { Strangers } from "./Strangers";
+import { TownLife } from "./TownLife";
+import { Horses } from "./Horses";
+import { Interiors, type Home } from "../world/Interiors";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
@@ -198,8 +209,17 @@ export class Game {
   private perils: Perils | null = null;
   private antics: Antics | null = null;
   private finds: Finds | null = null;
+  /** the mainland's castles: built on approach, their chests, townsfolk and boss bars */
+  castles: Castles | null = null;
+  private drops: Drops | null = null;
   private games: Minigames | null = null;
   private strangers: Strangers | null = null;
+  /** market sellers, stall/station markers, the tracker waypoint, village music */
+  private town: TownLife | null = null;
+  /** stables and your rented horse */
+  horses: Horses | null = null;
+  /** furniture in the walk-in houses near you */
+  private interiors: Interiors | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -250,7 +270,7 @@ export class Game {
     const prev = this.wx.kind;
     if (this.mode !== "play" || !this.session) this.wx = { rain: 0, storm: 0, kind: "clear" };
     else if (this.weatherOverride) this.wx = { kind: this.weatherOverride, rain: this.weatherOverride === "clear" ? 0 : this.weatherOverride === "squall" ? 0.75 : 1, storm: this.weatherOverride === "storm" ? 1 : 0 };
-    else this.wx = weatherAt(this.session.net.now(), this.weatherSeed);
+    else this.wx = weatherHere(this.session.net.now(), this.weatherSeed, camPos.x, camPos.z);
     // a typhoon brings its own weather wherever it passes
     const tk = this.mode === "play" ? (this.perils?.stormAt(camPos.x, camPos.z) ?? 0) : 0;
     if (tk > 0) this.wx = { ...this.wx, rain: Math.max(this.wx.rain, tk), storm: Math.max(this.wx.storm, tk) };
@@ -371,14 +391,16 @@ export class Game {
     }
     void this.dressYards();
     this.wildlife = new Wildlife(this.ctx.scene, this.world, {
-      hurt: (dmg, from) => this.hurt(dmg, from),
+      hurt: (dmg, from, what) => this.hurt(dmg, from, what),
       hurtOther: (to, dmg, from) => this.session?.net.send({ t: "hurt", to, dmg, x: from.x, z: from.z }),
+      sfx: (what, pos) => this.combatSfx(what, pos),
       sendHit: (id, dmg) => this.session?.net.send({ t: "hit", id, dmg }),
       killed: (id, by, items, what) => {
         this.session?.net.send({ t: "wkill", id, by });
         if (by === this.myId) this.loot(items, what);
       },
     });
+    this.wildlife.pushOut = (p) => pushOutOfHouses(this.dressing.houses, p);
     void this.wildlife.load().then(() => this.fleet?.addPirates(this.assets, this.physics, this.wildlife!.crewTemplates()));
     this.naval = new Naval({
       scene: this.ctx.scene,
@@ -418,7 +440,7 @@ export class Game {
       ballHit: (p, mine) => (this.perils?.ballHit(p, mine) ?? false) || (this.strangers?.ballHit(p, mine) ?? false),
       seaExtra: (x, z) => this.perils?.seaExtra(x, z) ?? 0,
     });
-    this.wildlife.groundAt = this.naval.deckAt;
+    this.wildlife.groundAt = (x, z) => this.naval?.deckAt(x, z) ?? castleFloorAt(x, z);
     this.perils = new Perils({
       scene: this.ctx.scene,
       assets: this.assets,
@@ -444,6 +466,31 @@ export class Game {
       hurtMe: (dmg, from) => this.hurt(dmg, from),
       capsize: (b) => this.antics?.capsizeMine(b, "The whirlpool rolls your boat right over!"),
     });
+    this.drops = new Drops({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      myId: () => this.myId,
+      me: () => (this.player && !this.myBoat && !this.myRide ? this.player.pos : null),
+      send: (m) => this.session?.net.send(m),
+      give: (id, n) => this.inv?.add(id, n) ?? 0,
+      toast: (t) => this.hud?.toast(t),
+      pickup: (html) => this.hud?.pickup(html),
+    });
+    this.castles = new Castles({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      physics: this.physics,
+      audio: this.audio,
+      heightAt: (x, z) => this.world.heightAt(x, z),
+      player: () => this.player,
+      afloat: () => !!(this.myBoat || this.myRide),
+      hud: () => this.hud,
+      inv: () => this.inv,
+      npcs: () => this.npcs,
+      wildlife: () => this.wildlife,
+      worldId: () => this.session?.welcome.world.id ?? "solo",
+    });
+    if (this.npcs) this.npcs.groundAt = castleFloorAt;
     this.finds = new Finds({
       scene: this.ctx.scene,
       assets: this.assets,
@@ -522,6 +569,44 @@ export class Game {
       },
       storm: (x, z) => this.perils?.stormAt(x, z) ?? 0,
     });
+    this.town = new TownLife({
+      camera: this.ctx.camera,
+      stations: this.dressing.stations,
+      islandSellers: this.dressing.sellers,
+      npcs: () => this.npcs,
+      quests: () => this.quests,
+      audio: this.audio,
+      heightAt: (x, z) => this.world.heightAt(x, z),
+      extraMarks: () => this.horses?.marks() ?? [],
+    });
+    this.horses = new Horses({
+      scene: this.ctx.scene,
+      physics: this.physics,
+      assets: this.assets,
+      audio: this.audio,
+      hud: () => this.hud,
+      inv: () => this.inv,
+      player: () => this.player,
+      cam: () => this.cam,
+      npcs: () => this.npcs,
+      heightAt: (x, z) => this.world.heightAt(x, z),
+      busy: () => !!(this.myBoat || this.myRide || this.deck),
+    });
+    const blockedHomes = new Set<string>();
+    this.interiors = new Interiors(this.ctx.scene, this.assets, this.physics, () => {
+      const homes: Home[] = this.dressing.homes.map((h, i) => ({ key: `av_${i}`, x: h.x, z: h.z, base: h.base, yaw: h.yaw, w: h.spec.w, d: h.spec.d, floors: h.spec.floors, seed: h.spec.seed, floorY: h.spec.floorY }));
+      for (const b of this.structures?.built.values() ?? []) {
+        if (!b.walkIn) continue;
+        const big = b.s.kind === "house";
+        homes.push({ key: b.s.id, x: b.s.x, z: b.s.z, base: b.base, yaw: b.s.yaw, w: big ? 3 : 2, d: big ? 4 : 3, floors: big ? 2 : 1, seed: Math.floor(b.s.x * 31 + b.s.z * 17), floorY: b.floorY });
+        // no grass growing up through the floorboards
+        if (!blockedHomes.has(b.s.id)) {
+          blockedHomes.add(b.s.id);
+          this.dressing.blockFootprint(b.s.x, b.s.z, big ? 5.4 : 4);
+        }
+      }
+      return homes;
+    });
     settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
     this.ctx.renderer.setAnimationLoop(() => this.frame());
@@ -545,6 +630,7 @@ export class Game {
       if (gv) return this.giveByName(gv[1], Number(gv[2]));
       if (/^\/(give|pay)\b/i.test(text.trim())) return this.hud?.chat("", "Usage: /give <name> <amount> (or press G)", true);
       s.net.send({ t: "chat", text });
+      this.emote("talk", 600 + Math.min(4000, text.length * 70)); // your character talks while the words are up
     };
     this.hud.onChatClosed = () => this.input.lock();
     this.hud.setOnline(this.summary, this.myId);
@@ -797,7 +883,7 @@ export class Game {
     vm.raised = !vm.raised;
     if (vm.raised && this.inv?.held === "map") {
       this.mapView?.autoChart(this.player!.pos);
-      this.mapView?.drawHeld(this.player!.pos);
+      this.mapView?.drawHeld(this.player!.pos, this.cam!.yaw);
       vm.mapTexture = this.mapView?.texture ?? null;
       this.quests?.flag("map");
     }
@@ -809,7 +895,7 @@ export class Game {
   /** Walk her deck in her own frame (she can sail on under you), first person like on land. */
   private walkDeck(dt: number, input: Input) {
     const d = this.deck!, b = d.boat, p = this.player!;
-    const ax = input.suspended ? { x: 0, y: 0 } : input.moveAxis();
+    const ax = input.suspended || this.naval?.manning ? { x: 0, y: 0 } : input.moveAxis(); // (crewing a gun: you stay at it)
     const run = input.isDown("ShiftLeft") || input.pad.lb;
     const sp = run ? 5 : 3.2;
     const cy = this.cam!.yaw, by = b.yaw;
@@ -840,7 +926,7 @@ export class Game {
       this.deck = { boat: b, x: sx, z: sz - 1 };
       if (atHelm) {
         b.lashed = b.speed > 1.5 && b.throttle >= 0 ? 1 : null;
-        this.hud?.toast(b.lashed ? "You lash the helm: she holds her course under sail. E back at the wheel to steer." : "You leave the helm. (Get her moving first and she'll hold her course.)");
+        this.hud?.toast(b.lashed ? "You lash the helm: the ship holds its course under sail. E back at the wheel to steer." : "You leave the helm. (Get it moving first and it'll hold its course.)");
       }
       return true;
     }
@@ -1034,7 +1120,6 @@ export class Game {
   }
 
   /** Quảng Ngãi is built the first time you come within sight of it. */
-  private palaces = new Map<string, Palace>();
   private fort: PirateFort | null = null;
   private ensureTown(p: THREE.Vector3) {
     if (!this.structures) return;
@@ -1043,14 +1128,8 @@ export class Game {
       this.ctx.scene.add(this.fort.group);
       void this.fort.build(this.assets);
     }
-    // palaces are built (once) when you come within sight of them
-    for (const spec of PALACES) {
-      if (this.palaces.has(spec.id) || Math.hypot(p.x - spec.x, p.z - spec.z) > 1300) continue;
-      const pal = new Palace({ ...spec, y: this.world.heightAt(spec.x, spec.z) }, this.physics);
-      this.palaces.set(spec.id, pal);
-      this.ctx.scene.add(pal.group);
-      void pal.build(this.assets);
-    }
+    // castles are built (once) when you come within sight of them
+    this.castles?.ensure(p);
     for (const st of SETTLEMENTS) {
       if (this.builtSettlements.has(st.id) || Math.hypot(p.x - st.x, p.z - st.z) > 900) continue;
       this.builtSettlements.add(st.id);
@@ -1180,6 +1259,7 @@ export class Game {
         this.perils?.onEvent(m.from, m.k, m.a ?? [], m.s);
         this.antics?.onEvent(m.from, m.k, m.a ?? [], m.s);
         this.finds?.onEvent(m.k, m.s);
+        this.drops?.onEvent(m.k, m.a ?? [], m.s);
         this.games?.onEvent(m.from, m.k, m.a ?? []);
         this.strangers?.onEvent(m.from, m.k, m.a ?? []);
         break;
@@ -1189,9 +1269,11 @@ export class Game {
       case "sunk":
         this.onSunk(m.id, !!m.saved);
         break;
-      case "hurt":
-        this.hurt(m.dmg, new THREE.Vector3(m.x, this.player?.pos.y ?? 0, m.z));
+      case "hurt": {
+        const from = new THREE.Vector3(m.x, this.player?.pos.y ?? 0, m.z);
+        this.hurt(m.dmg, from, this.wildlife?.whatNear(from));
         break;
+      }
       case "time":
         if (this.session) this.session.welcome.world.createdAt = m.createdAt;
         if (this.sleeping) this.getUp("☀️ You wake up rested. Good morning!");
@@ -1264,8 +1346,8 @@ export class Game {
         b.spec.kind === "rowboat"
           ? `💥 Your ${name} sank! The harbourmaster has a spare waiting at the An Vĩnh dock.`
           : saved
-            ? `💥 Your ${name} sank, but she was insured: she'll be raised and laid up at the shipyard. (The policy is spent.)`
-            : `💥 Your ${name} sank, and everything with her. She's gone. (Insure your ships at a shipyard.)`,
+            ? `💥 Your ${name} sank, but it was insured: it'll be raised and laid up at the shipyard. (The policy is spent.)`
+            : `💥 Your ${name} sank, and everything with it. It's gone. (Insure your ships at a shipyard.)`,
       );
     } else if (aboard) this.hud?.toast(`💥 The ${name} sank under you!`);
     if (b.spec.kind !== "rowboat") {
@@ -1285,7 +1367,7 @@ export class Game {
     this.cam!.distance = Math.max(this.cam!.distance, 8);
     this.hud?.toast(
       boat.spec.deck
-        ? `W/S to sail, A/D at the helm, Shift for a gust. E to leave the helm and walk her deck (she holds her course), Space to step off.`
+        ? `W/S to sail, A/D at the helm, Shift for a gust. E to leave the helm and walk the deck (it holds its course), Space to step off.`
         : "Paddle with W/S, steer with A/D, Shift to pull hard. Space (or E) to step out.",
     );
     this.quests?.flag("boat");
@@ -1384,6 +1466,7 @@ export class Game {
   private respawn(msg: string) {
     if (this.myBoat) this.exitBoat();
     if (this.myRide) this.leaveRide();
+    this.horses?.dismount();
     // wake up at your own home if you've slept in one (and it's still standing)
     const home = this.structures?.built.get(prefGet(this.homeKey()) ?? "");
     if (home) {
@@ -1480,8 +1563,8 @@ export class Game {
     this.cancelPlacing();
     for (const id of [...(this.structures?.built.keys() ?? [])]) this.removeStructure(id);
     this.builtSettlements.clear();
-    for (const pal of this.palaces.values()) pal.dispose();
-    this.palaces.clear();
+    this.horses?.reset();
+    this.castles?.reset();
     this.fort?.dispose();
     this.fort = null;
     for (let i = this.dressing.stations.length - 1; i >= 0; i--) if (/^(town|ferry|yard)_/.test(this.dressing.stations[i].sid ?? "")) this.dressing.stations.splice(i, 1);
@@ -1553,6 +1636,7 @@ export class Game {
         p.anim = "sit";
         p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
       }
+      this.horses?.update(dt, input); // on horseback: rides, and carries the rider in the saddle
       if (this.pendingRide && Date.now() - this.pendingRide.at > 4000) {
         this.pendingRide = null;
         this.hud?.toast("Couldn't get in — this world's server may not support riding along yet.");
@@ -1580,22 +1664,30 @@ export class Game {
       const paddling = this.myBoat && PADDLED.has(this.myBoat.spec.kind) ? this.myBoat : null;
       this.view!.setPaddle(paddling ? { throttle: paddling.throttle, turn: paddling.turn } : null, dt);
       this.view!.update(dt);
-      const seated = !!(this.myBoat || this.myRide) && !this.deck;
-      // held tools are physical: E (or right click) raises the map, compass or binoculars in your hands;
-      // the rod casts with left click; a lantern lights the night
-      const held = this.inv?.held ?? null;
+      const seated = !!(this.myBoat || this.myRide || this.horses?.riding) && !this.deck;
+      // One rule for what's in your hand: LEFT CLICK USES IT (swing the sword, axe or pickaxe; cast the rod; raise
+      // or lower the map, compass or binoculars; set a carried boat in the water), and holding the button keeps
+      // swinging. Right click is the held thing's second use (the map's other chart). E is only ever for the world
+      // around you (pick up, talk, board, man a gun), so it works whatever you're holding. Empty hands: left
+      // click shoves a friend or slips someone's mooring line. Swimming, your hands are busy: nothing is held.
+      const held = p.mode === "swim" ? null : (this.inv?.held ?? null);
       const vm = this.vm!;
       void vm.setHeld(held);
       this.view!.setHeld(held); // (seen when the camera swings out for an emote)
       void vm.setCompassOwned((this.inv?.count("compass") ?? 0) > 0);
       if (vm.raised && !RAISABLE.has(held as ItemId)) vm.raised = false;
-      if (RAISABLE.has(held as ItemId) && !input.suspended && input.pressed("Mouse2")) this.toggleRaise();
-      if ((held === "basket_boat" || held === "sailboat") && !seated && input.pressed("Mouse2")) this.launchBasket(t, held === "sailboat" ? "sailboat" : "thung_chai");
+      const use = this.usePressed();
+      if (RAISABLE.has(held as ItemId) && use) this.toggleRaise();
+      if ((held === "basket_boat" || held === "sailboat") && !seated && use) this.launchBasket(t, held === "sailboat" ? "sailboat" : "thung_chai");
+      if (!held && use && !seated && !this.naval?.manning) this.antics?.handUse();
       if (held === "map" && vm.raised) {
-        if (input.pressed("Mouse0")) this.mapView?.toggleChart();
+        if (input.pressed("Mouse2")) {
+          this.mapView?.switchChart();
+          this.mapTimer = 0;
+        }
         if ((this.mapTimer -= dt) <= 0) {
           this.mapTimer = 0.1;
-          this.mapView?.drawHeld(p.pos);
+          this.mapView?.drawHeld(p.pos, this.cam!.yaw);
           vm.mapTexture = this.mapView?.texture ?? null;
         }
       }
@@ -1604,10 +1696,15 @@ export class Game {
         this.mapView?.explore(p.pos);
       }
       this.updateFishing(dt, held, t);
+      // a sword, spear or sickle swung at fiber, berries or pebbles just takes them (the sickle reaps rice)
+      if (held && TOOL_PICKERS.has(held) && use && this.swinging <= 0) {
+        const res = this.nearestGatherable();
+        if (res && this.toolPick(res)) this.swingCd = 0.5;
+      }
       this.updateCombat(dt, held);
       this.updateBuilding(held, t);
       const raid = this.updateRaid(p.pos, t);
-      this.wildlife?.update(dt, this.wildPlayers(p, input.suspended), p.pos, this.sky.night, t, raid ? { id: raid.id, land: raid.target.land } : null);
+      this.wildlife?.update(dt, this.wildPlayers(p, input.suspended), p.pos, this.sky.night, t, raid);
       this.wildTimer -= dt;
       if (this.wildlife?.host && this.wildTimer <= 0 && !this.session.net.offline && (this.remotes?.count ?? 0) > 0) {
         this.wildTimer = 0.25; // share the herd ~4×/s while anyone else is here
@@ -1617,6 +1714,7 @@ export class Game {
       this.perils?.update(dt, t);
       this.antics?.update(dt, input);
       this.finds?.update(dt);
+      this.drops?.update(dt);
       this.games?.update(dt);
       this.strangers?.update(dt);
       const pull = this.perils?.swimPull;
@@ -1626,14 +1724,16 @@ export class Game {
       if (this.gathering && performance.now() > this.gathering.until) this.finishGather();
       this.updateRegrow(dt);
       this.fx?.update(dt);
-      // axe / pickaxe: left click swings at the tree or rock in front of you
-      if ((held === "axe" || held === "pickaxe") && !input.suspended && input.pressed("Mouse0")) {
+      // axe / pickaxe: hold left click to keep swinging at the tree or rock in front of you
+      if ((held === "axe" || held === "pickaxe") && this.useHeld() && this.swinging <= 0 && performance.now() >= this.hitCd) {
         const res = this.nearestGatherable();
         if (res && GATHER[res.kind].needs === held && Date.now() >= (this.regrow.get(res.id) ?? 0)) this.gatherHit(res);
-        else this.startSwing();
+        else if (!(res && this.toolPick(res))) this.startSwing();
       }
       this.updateSounds(dt, p);
       this.npcs?.update(dt, p.pos, this.sky.night);
+      this.town?.update(dt, p.pos, this.hud?.el ?? null, this.uiOpen());
+      this.interiors?.update(dt, p.pos);
       this.quests?.update(p.pos);
       if (this.gathering) p.anim = this.gathering.anim;
       else if (this.fishing && !this.myBoat && !this.myRide) p.anim = "fish";
@@ -1649,14 +1749,17 @@ export class Game {
       this.cam!.sensitivity = 0.0024 * settings.value.sensitivity * (this.fovNow / baseFov); // steadier when zoomed in
       // first person on foot; third person in a boat (you see yourself paddle), except while looking at a raised map,
       // compass or binoculars; emotes swing the camera out so you can see yourself
-      this.cam!.mode = this.zoomed ? "first" : this.emoting || p.anim === "tumble" || (seated && !vm.raised) ? "third" : "first";
+      this.cam!.mode = this.zoomed ? "first" : (this.emoting && this.emoting.anim !== "talk") || p.anim === "tumble" || p.mode === "swim" || (seated && !vm.raised) ? "third" : "first";
       const fp = this.cam!.mode === "first";
       // first person: our own body would fill the view, and we face wherever we look
       this.view!.root.visible = !fp;
       if (fp && !seated && p.mode !== "boat") p.yaw = this.cam!.yaw;
-      this.cam!.update(dt, input, p.renderPos, seated ? 1.2 : 1.55, seated ? 1.08 : p.mode === "swim" ? 1.5 : 1.62, seated ? 0 : p.speed);
+      this.cam!.update(dt, input, p.renderPos, seated ? 1.2 : 1.55, seated ? 1.08 : p.mode === "swim" ? 1.5 : 1.62 - p.crouch * 0.7, seated || p.slideT > 0 ? 0 : p.speed);
+      this.hud!.setStamina(p.stamina, p.winded);
+      if (!this.cam!.waterAt) this.cam!.waterAt = (x, z) => waveHeight(x, z, waveTime(this.session ? this.session.net.now() : Date.now()));
       // Space steps out of a boat (E too); off a deck, it's over the side
-      if (this.deck && !input.suspended && (input.pressed("Space") || input.padPressed.a)) this.overTheSide();
+      if (this.naval?.manning && !input.suspended && (input.pressed("Space") || input.padPressed.a)) this.naval.unman();
+      else if (this.deck && !input.suspended && (input.pressed("Space") || input.padPressed.a)) this.overTheSide();
       else if (seated && !input.suspended && (input.pressed("Space") || input.padPressed.a)) {
         if (this.myBoat) this.exitBoat();
         else this.leaveRide();
@@ -1679,6 +1782,7 @@ export class Game {
       this.previewAngle += dt * 0.04;
       this.audio.update(dt, { sea: 0.75, wind: 0.35, forest: 0, night: this.sky.night }); // title screen: the sea
       this.npcs?.update(dt, this.lySon.spawn, this.sky.night, false); // villagers go about their day, no nameplates
+      this.town?.update(dt, null, null, false);
       const sp = this.lySon.spawn;
       const c = this.ctx.camera;
       c.position.set(Math.sin(this.previewAngle) * 330, 70, 40 + Math.cos(this.previewAngle) * 330);
@@ -1693,7 +1797,7 @@ export class Game {
     this.fleet?.update(this.session ? this.session.net.now() : Date.now(), t, camPos);
     this.fort?.update(t, (x, z) => waveHeight(x, z, t));
     // far-off landmarks: the fog hides them anyway, so don't draw them
-    for (const pal of this.palaces.values()) pal.group.visible = Math.hypot(pal.group.position.x - camPos.x, pal.group.position.z - camPos.z) < 1150;
+    this.castles?.update(dt, camPos);
     if (this.fort) this.fort.group.visible = Math.hypot(PIRATE_ISLE.x - camPos.x, PIRATE_ISLE.z - camPos.z) < 1300;
     this.autoQuality(dt);
     this.sky.update(tod, focus, camPos, this.ctx.renderer);
@@ -1707,7 +1811,7 @@ export class Game {
     // your hands and what's in them, over the world
     if (this.vm && this.mode === "play" && this.player) {
       const fp = this.cam?.mode === "first";
-      const seated = !!(this.myBoat || this.myRide) && !this.deck;
+      const seated = !!(this.myBoat || this.myRide || this.horses?.riding) && !this.deck;
       this.vm.visible = fp && !this.zoomed && !this.input.suspended && (!seated || this.vm.raised);
       const swing = this.swinging > 0 ? 1 - this.swinging / this.swingDur : this.gathering ? 1 - Math.max(0, this.gathering.until - performance.now()) / (this.gathering.anim === "chop" ? 900 : 600) : 0;
       const hand = !!this.gathering && this.gathering.anim !== "chop";
@@ -1743,6 +1847,7 @@ export class Game {
     return !!(
       this.hud?.chatOpen ||
       this.notice?.visible ||
+      this.deathScreen?.active ||
       this.settingsPanel?.visible ||
       this.pause?.visible ||
       this.bag?.visible ||
@@ -1760,7 +1865,7 @@ export class Game {
       this.escRequested = false;
       hud.setClickToPlay(false);
     };
-    if (hud.chatOpen || this.notice?.visible) return busy();
+    if (hud.chatOpen || this.notice?.visible || this.deathScreen?.active) return busy();
     if (this.settingsPanel.visible) {
       busy();
       if (esc) this.settingsPanel.close();
@@ -1779,7 +1884,7 @@ export class Game {
       return;
     }
     input.suspended = false;
-    if (input.pressed("KeyT") || input.pressed("Enter")) {
+    if (input.pressed("KeyT")) {
       input.unlock();
       hud.openChat();
       return;
@@ -1789,7 +1894,8 @@ export class Game {
 
     if (input.pressed("KeyZ")) this.emote("wave");
     if (input.pressed("KeyX")) this.emote("dance");
-    if (input.pressed("KeyC")) this.emote("talk");
+    // (C is the slide, in PlayerController; talking plays by itself when you say something in chat)
+    if (input.pressed("KeyQ")) this.dropHeld();
     if (input.pressed("KeyF")) this.eat();
     if (input.pressed("KeyG")) this.openGive();
     if (input.pressed("KeyJ") && this.journalPanel) {
@@ -1798,14 +1904,15 @@ export class Game {
       this.journalPanel.open(() => this.resume());
       this.quests?.flag("journal");
     }
-    if (input.pressed("Tab") || input.pressed("KeyI")) {
+    if (input.pressed("Tab")) {
       this.bag?.toggle();
       this.quests?.flag("bag");
     }
-    // hotbar: number keys, or the mouse wheel in first person (in third person the wheel zooms the camera)
+    // hotbar: number keys (the selected slot's key again empties your hands), or the mouse wheel in first person
+    // (in third person the wheel zooms the camera)
     for (let i = 0; i < 6; i++)
       if (input.pressed(`Digit${i + 1}`)) {
-        this.inv?.select(i);
+        this.inv?.select(this.inv.selected === i ? -1 : i);
         this.hotbar?.flashName();
       }
     if (input.wheel && this.cam?.mode === "first" && !this.zoomed) {
@@ -1924,7 +2031,9 @@ export class Game {
   private nearestGatherable() {
     const p = this.player!;
     const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
-    return this.dressing.nature.nearestResource(p.pos, 2.2, dir);
+    // (what's already been taken is gone: look past it to the next one, so you never stand at "picked clean" with more lying there)
+    const now = Date.now();
+    return this.dressing.nature.nearestResource(p.pos, 2.2, dir, (r) => now < (this.regrow.get(r.id) ?? 0));
   }
 
   /** Pay the boatman and cross the strait (a fade to black and back). */
@@ -2018,7 +2127,7 @@ export class Game {
     this.hitCount.delete(res.id);
     // it comes down
     const model = this.dressing.nature.modelOf(res);
-    if (model && (res.kind === "tree" || res.kind === "palm" || res.kind === "bamboo")) void this.fx?.fell(res.id, model.path, model.m, this.player!.pos);
+    if (model && (res.kind === "tree" || res.kind === "palm" || res.kind === "bamboo")) void this.fx?.fell(res.id, model.path, model.m, this.player!.pos, res.kind === "bamboo" ? 0.28 : 0.45);
     else this.fx?.burst(at, g.fx ?? 0x8c8a84, 26, 4);
     this.audio.chop();
     this.harvest(res);
@@ -2068,7 +2177,7 @@ export class Game {
   private updateFishing(dt: number, held: ItemId | null, t: number) {
     const input = this.input;
     const p = this.player!;
-    const click = input.pressed("Mouse0") || input.padPressed.b;
+    const click = this.usePressed();
     const rod = held === "fishing_rod" || held === "bamboo_rod";
     const better = held === "bamboo_rod" ? 1 : 0;
     if (!rod || (this.myBoat && this.myBoat.speed > 2.2)) {
@@ -2131,23 +2240,60 @@ export class Game {
     if (msg) this.hud?.toast(msg);
   }
 
-  /** An animal hit you: lose health, get shoved back, and wake up at the harbour if it's too much. */
-  private hurt(dmg: number, from: THREE.Vector3) {
+  /** Something hit you (`what`: e.g. "pirate"): lose health, get shoved back, and fall if it's too much. */
+  private hurt(dmg: number, from: THREE.Vector3, what?: string) {
     const p = this.player;
-    if (!p || !this.session) return;
+    if (!p || !this.session || this.deathScreen?.active) return;
     this.hp -= dmg;
     this.lastHurt = performance.now();
     this.hud?.hurtFlash();
-    this.audio.chop();
+    this.audio.hit();
     const push = new THREE.Vector3(p.pos.x - from.x, 0, p.pos.z - from.z).setLength(1.1);
     if (p.mode === "walk" && this.naval?.deckAt(p.pos.x, p.pos.z) == null) p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
-    if (this.hp <= 0) {
-      this.hp = 100;
-      const lost = Math.min(10, this.inv?.count("coin") ?? 0);
-      if (lost) this.inv?.remove("coin", lost);
-      this.respawn(`You come to on the An Vĩnh beach…${lost ? ` (dropped 🪙 ${lost})` : ""}`);
-    }
+    if (this.hp <= 0) return this.die(what);
     this.hud?.setHealth(this.hp, 100);
+  }
+
+  /** Where you fell (you stay there while the death screen is up), and the death screen itself. */
+  private corpse: THREE.Vector3 | null = null;
+  private deathScreen: DeathScreen | null = null;
+  private deathHud: Hud | null = null;
+  /** Your health ran out: the death screen (what got you, what you lost), then you come to at home or the harbour. */
+  private die(what?: string) {
+    const p = this.player!;
+    this.hp = 0;
+    this.hud?.setHealth(0, 100);
+    const lost = Math.min(10, this.inv?.count("coin") ?? 0);
+    if (lost) this.inv?.remove("coin", lost);
+    const swimming = p.mode === "swim";
+    this.corpse = p.mode === "walk" || swimming ? p.pos.clone() : null;
+    if (this.hud && this.deathHud !== this.hud) {
+      this.deathScreen = new DeathScreen(this.hud.el);
+      this.deathHud = this.hud;
+    }
+    const home = this.structures?.built.get(prefGet(this.homeKey()) ?? "");
+    this.audio.knockedOut();
+    this.input.unlock(); // (free the mouse for the button)
+    const wake = () => {
+      this.corpse = null;
+      this.hp = 100;
+      this.hud?.setHealth(this.hp, 100);
+      this.respawn(`You come to on the An Vĩnh beach…${lost ? ` (dropped 🪙 ${lost})` : ""}`);
+      this.input.lock();
+    };
+    if (!this.deathScreen) return wake();
+    this.deathScreen.show({ cause: causeOfDeath(what, swimming), lost: lost ? [`🪙 −${lost} coins`] : [], where: home ? "You'll come to at home." : "You'll come to on the An Vĩnh beach." }, wake);
+  }
+
+  /** Combat sounds out in the world, by how close they are. */
+  private combatSfx(what: "windup" | "swing" | "hit" | "kill", pos: THREE.Vector3) {
+    const p = this.player;
+    if (!p) return;
+    const vol = 1 - Math.hypot(pos.x - p.pos.x, pos.z - p.pos.z) / 30;
+    if (vol <= 0) return;
+    if (what === "windup") this.audio.windup(vol);
+    else if (what === "swing") this.audio.swoosh(vol);
+    else this.audio.hit(what === "kill");
   }
 
   /** Eat `id` (or, with none given, the best food you have). */
@@ -2175,15 +2321,24 @@ export class Game {
 
   /** Everyone the animals can see: you first, then other players (from their last state). */
   private wildPlayers(p: PlayerController, menu: boolean) {
-    const me = { id: this.myId, pos: p.pos, swimming: p.mode === "swim", exposed: !this.myBoat && !this.myRide && !menu };
+    const me = { id: this.myId, pos: p.pos, swimming: p.mode === "swim", exposed: !this.myBoat && !this.myRide && !menu && !this.deathScreen?.active };
     return [me, ...(this.remotes?.wildPlayers() ?? [])];
   }
 
-  /** Spear / sword: left click strikes whatever's in front of you. */
+  /**
+   * Spear / sword: left click strikes whatever's in front of you. Your reach is longer than a pirate's (sword 2.5 m,
+   * spear 3 m, against their 1.75 m and a short lunge), so you can step in, strike and step back out of their swing.
+   */
   private updateCombat(dt: number, held: ItemId | null) {
-    const input = this.input;
     this.swingCd -= dt;
     this.swinging = Math.max(0, this.swinging - dt);
+    if (this.deathScreen?.active) {
+      // down: you stay where you fell until you come to
+      const c = this.corpse;
+      if (c) this.player!.teleport(c.x, c.y, c.z);
+      this.deathScreen.update();
+      return;
+    }
     // health comes back after a few quiet seconds (sooner and faster when well fed)
     const fed = performance.now() < this.fedUntil;
     this.hud?.setFed(fed);
@@ -2191,26 +2346,74 @@ export class Game {
       this.hp = Math.min(100, this.hp + (fed ? 12 : 6) * dt);
       this.hud?.setHealth(this.hp, 100);
     }
-    const weapon = held === "spear" ? { range: 2.8, dmg: 30, cd: 0.8 } : held === "sword" ? { range: 2.2, dmg: 40, cd: 0.55 } : null;
-    if (!weapon || this.swingCd > 0 || !(input.pressed("Mouse0") || input.padPressed.b)) return;
+    const weapon = held === "spear" ? { range: 3.0, dmg: 30, cd: 0.8 } : held === "sword" ? { range: 2.5, dmg: 40, cd: 0.55 } : null;
+    if (!weapon || this.swingCd > 0 || !this.useHeld()) return; // (hold left click to keep swinging)
     this.swingCd = weapon.cd;
     this.startSwing();
+    this.audio.swoosh(0.7);
     const p = this.player!;
     const dir = new THREE.Vector3(-Math.sin(this.cam!.yaw), 0, -Math.cos(this.cam!.yaw));
     // the blade connects at the middle of the swing
     window.setTimeout(() => {
-      const hit = this.perils?.melee(p.pos, dir, weapon.range, weapon.dmg) || this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId);
-      if (hit) {
-        this.audio.chop();
-        this.fx?.burst(p.pos.clone().addScaledVector(dir, 1.6).add(new THREE.Vector3(0, 1.2, 0)), 0xb02020, 6, 2);
-      } else this.audio.rustle();
+      if (this.deathScreen?.active) return;
+      const at = p.pos.clone().addScaledVector(dir, 1.6).add(new THREE.Vector3(0, 1.2, 0));
+      if (this.perils?.melee(p.pos, dir, weapon.range, weapon.dmg)) {
+        this.audio.hit();
+        this.fx?.burst(at, 0xb02020, 6, 2);
+      } else if (this.wildlife?.attack(p.pos, dir, weapon.range, weapon.dmg, this.myId)) this.fx?.burst(at, 0xb02020, 6, 2); // (its sound and number come from Wildlife)
+      else {
+        // villagers can be cut down too (they flee, and so does anyone who saw it)
+        const v = this.npcs?.strike(p.pos, dir, weapon.range, weapon.dmg);
+        if (v) {
+          this.audio.hit(v.killed);
+          this.fx?.burst(at, 0xb02020, 6, 2);
+          if (v.killed) this.hud?.toast(`${v.name} falls. The villagers scatter in terror.`);
+        }
+      }
     }, this.swingDur * 500);
   }
 
   /** Play an emote (others see it through the normal state updates); moving cancels it. */
-  private emote(anim: "wave" | "dance" | "talk") {
+  private emote(anim: "wave" | "dance" | "talk", ms?: number) {
     if (this.myBoat || this.myRide || this.player?.mode !== "walk") return;
-    this.emoting = { anim, until: performance.now() + (anim === "wave" ? 2200 : 60_000) };
+    this.emoting = { anim, until: performance.now() + (ms ?? (anim === "wave" ? 2200 : 60_000)) };
+  }
+
+  /** Left click / pad B this frame: use what's in your hand. */
+  private usePressed() {
+    return !this.naval?.manning && (this.input.pressed("Mouse0") || this.input.padPressed.b); // (crewing a gun, the click fires it)
+  }
+  /** Left click / pad B held down (tools and weapons keep swinging). */
+  private useHeld() {
+    return !this.input.suspended && !this.naval?.manning && (this.input.isDown("Mouse0") || this.input.pad.b);
+  }
+
+  /** A tool swung at something you'd otherwise pick by hand (fiber, berries, pebbles…) just takes it; a sickle reaps rice. */
+  private toolPick(res: Resource): boolean {
+    const g = GATHER[res.kind];
+    if (g.hits || (g.needs && g.needs !== this.inv?.held) || this.gathering) return false;
+    if (Date.now() < (this.regrow.get(res.id) ?? 0)) return false;
+    this.startSwing();
+    this.hitCd = performance.now() + this.swingDur * 1000 + 60;
+    window.setTimeout(() => {
+      const p = this.player?.pos;
+      if (p && Math.hypot(res.x - p.x, res.z - p.z) < 3.6 && Date.now() >= (this.regrow.get(res.id) ?? 0)) this.harvest(res);
+    }, this.swingDur * 500);
+    return true;
+  }
+
+  /** Q: put down what's in your hand, there on the ground (anyone can pick it up with E). */
+  private dropHeld() {
+    const p = this.player, inv = this.inv;
+    const id = inv?.held;
+    if (!p || !inv || !id || this.myBoat || this.myRide || p.mode === "swim") return;
+    const n = inv.count(id);
+    if (n <= 0 || !inv.remove(id, n)) return;
+    const yaw = this.cam!.yaw;
+    const x = p.pos.x - Math.sin(yaw) * 1.1, z = p.pos.z - Math.cos(yaw) * 1.1;
+    this.drops?.drop(id, n, x, Math.max(p.pos.y, this.world.heightAt(x, z)), z);
+    this.audio.rustle();
+    this.hud?.toast(`Dropped ${n > 1 ? `${n}× ` : ""}${ITEMS[id].name.toLowerCase()}`);
   }
 
   /** Ambient mix from where you are; footsteps by surface; oar strokes while rowing. */
@@ -2263,23 +2466,49 @@ export class Game {
     }
   }
 
-  /** Pirate raids (shared schedule): the ship anchors off the town, the party lands; you're told when it starts and ends. */
+  /**
+   * Pirate raids (shared schedule, see RaidDirector): a horn and a banner when the sails are sighted a minute out,
+   * the ship sails in and anchors, the landing party rows ashore; you're told when it's beaten off or over.
+   */
   private lastRaid: Raid | null = null;
   /** (testing) force a raid */
   debugRaid: Raid | null = null;
   private raidBeaten = -1;
-  private updateRaid(p: THREE.Vector3, t: number): Raid | null {
-    const raid = this.debugRaid ?? (this.session ? raidAt(this.session.net.now(), this.weatherSeed) : null);
-    this.fleet?.setRaid(raid && this.raidBeaten !== raid.id ? raid.target.anchor : null, raid?.target.land ?? null, t);
-    if (raid && raid.id !== this.lastRaid?.id) {
-      this.hud?.toast(`🏴‍☠️ Pirates are raiding ${raid.target.name}! Grab a weapon and drive them off.`);
-      this.audio.thunder(0.2);
-      this.raidStarted = performance.now();
+  private raidBeatenAt = 0;
+  private raidPhase = "";
+  private raidBanner: RaidBanner | null = null;
+  private raidBannerHud: Hud | null = null;
+  private updateRaid(p: THREE.Vector3, t: number): WildRaid | null {
+    const now = this.session ? this.session.net.now() : Date.now();
+    const sc = this.session || this.debugRaid ? raidScene(now, this.weatherSeed, (x, z) => this.world.heightAt(x, z), this.raidBeaten >= 0 ? { id: this.raidBeaten, at: this.raidBeatenAt } : null, this.debugRaid) : null;
+    this.fleet?.setRaid(sc?.ship ?? null, sc?.boat ?? null, t);
+    if (this.hud && this.raidBannerHud !== this.hud) {
+      this.raidBanner = new RaidBanner(this.hud.el);
+      this.raidBannerHud = this.hud;
     }
+    const raid = sc && sc.phase === "raid" ? sc.raid : null;
+    const name = sc?.raid.target.name ?? "";
+    const dist = sc ? Math.hypot(p.x - sc.raid.target.land[0], p.z - sc.raid.target.land[1]) : 0;
+    const far = Math.min(1, dist / 1500);
+    // the horn: when the sails are sighted, and again as the boat puts off for the beach
+    const key = sc ? `${sc.raid.id}:${sc.phase}` : "";
+    if (sc && key !== this.raidPhase && this.raidBeaten !== sc.raid.id) {
+      if (sc.phase === "warning") {
+        this.audio.horn(far);
+        this.raidBanner?.pulse();
+        this.hud?.chat("", `🏴‍☠️ Pirate sails sighted off ${name}! They'll be ashore in about ${Math.ceil(sc.secsToStart)}s.`, true);
+      } else if (sc.phase === "raid") {
+        this.audio.horn(far);
+        this.hud?.toast(`🏴‍☠️ Pirates are landing at ${name}! Grab a weapon and drive them off.`);
+      }
+    }
+    this.raidPhase = key;
+    if (raid && raid.id !== this.lastRaid?.id) this.raidStarted = performance.now();
     // every raider down: the raid is beaten (once)
     if (raid && this.raidBeaten !== raid.id && performance.now() - this.raidStarted > 4000 && this.wildlife?.raidersAlive() === 0) {
       this.raidBeaten = raid.id;
-      const near = Math.hypot(p.x - raid.target.land[0], p.z - raid.target.land[1]) < 200;
+      this.raidBeatenAt = now;
+      const near = dist < 200;
       if (near) {
         this.inv?.add("coin", 60);
         this.inv?.add("renown", 1);
@@ -2287,7 +2516,18 @@ export class Game {
       this.hud?.toast(`⚔️ The raid on ${raid.target.name} was beaten off!${near ? " The townsfolk reward you: 🪙 60 and guild renown" : ""}`);
     } else if (!raid && this.lastRaid && this.raidBeaten !== this.lastRaid.id) this.hud?.toast(`The pirates sail away from ${this.lastRaid.target.name} with their plunder.`);
     this.lastRaid = raid;
-    return raid && this.raidBeaten === raid.id ? null : raid;
+    // the banner: a countdown while she sails in, then a tracker while the raid is on
+    const km = dist > 400 ? ` · ${(dist / 100).toFixed(1)} km away` : "";
+    if (sc && sc.phase === "warning") {
+      const s = Math.ceil(sc.secsToStart);
+      this.raidBanner?.set(`🏴‍☠️ Pirate sails sighted off ${name}`, `Raid in ${s}s${km}`, { urgent: s <= 15 });
+    } else if (raid && this.raidBeaten !== raid.id) {
+      const left = this.wildlife?.raidersAlive() ?? 0;
+      this.raidBanner?.set(`⚔️ Raid on ${name}`, sc!.ashore ? `${left} pirate${left === 1 ? "" : "s"} ashore${km}` : `Landing party rowing in${km}`, { compact: true });
+    } else this.raidBanner?.set(null);
+    if (!raid || !sc || this.raidBeaten === raid.id) return null;
+    const by = sc.boat ? (this.fleet?.boatY(sc.boat.x, sc.boat.z, t) ?? 0) : 0;
+    return { id: raid.id, land: sc.land, dry: sc.dry, boat: sc.boat ? { ...sc.boat, y: by } : null, ashore: sc.ashore };
   }
   private raidStarted = 0;
 
@@ -2337,7 +2577,7 @@ export class Game {
     const s = this.fort!.shipSpot;
     this.session!.net.send({ t: "launch", x: s.x - 10, z: s.z + 6, yaw: 0.25, kind: "sloop" });
     this.audio.coin();
-    this.hud?.toast("🏴‍☠️ You've taken the pirates' ship! She's yours: climb aboard (E) and sail her away.");
+    this.hud?.toast("🏴‍☠️ You've taken the pirates' ship! It's yours: climb aboard (E) and sail it away.");
     this.quests?.flag("stole");
   }
 
@@ -2375,9 +2615,12 @@ export class Game {
   }
 
   private interact() {
+    if (this.drops?.interact()) return;
+    if (this.horses?.interact()) return;
     if (this.naval?.interact()) return;
     if (this.antics?.interact()) return;
     if (this.finds?.interact()) return;
+    if (this.castles?.interact()) return;
     if (this.strangers?.interact()) return;
     if (this.deckInteract()) return;
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
@@ -2385,8 +2628,7 @@ export class Game {
     if (this.rigSail()) return;
     const trap = this.nearestOwnTrap();
     if (trap && this.inv?.held !== "hammer") return this.emptyTrap(trap);
-    if (this.myRide) return this.leaveRide();
-    if (this.myBoat) return this.exitBoat();
+    if (this.myBoat || this.myRide) return; // (Space steps out)
     if (this.inv?.held === "hammer") {
       const own = this.nearestOwnStructure();
       if (own) {
@@ -2409,10 +2651,13 @@ export class Game {
     if (home) return this.goToBed(home);
     const n = this.nearestBoat();
     if (!n) {
-      // a map, compass or binoculars in hand: E raises or lowers it
-      if (RAISABLE.has(this.inv?.held as ItemId)) return this.toggleRaise();
+      // E picks by hand; trees, rocks, bamboo and rice want their tool swung (left click)
       const res = this.nearestGatherable();
-      if (res && !this.gathering) this.startGather(res);
+      if (res && !this.gathering) {
+        const g = GATHER[res.kind];
+        if (g.needs) return this.hud?.toast(this.inv?.held === g.needs ? `Left click to ${g.verb}.` : `Hold ${/^[aeiou]/i.test(ITEMS[g.needs].name) ? "an" : "a"} ${ITEMS[g.needs].name.toLowerCase()} and left click to ${g.verb}.`);
+        this.startGather(res);
+      }
       return;
     }
     if (n.ride) {
@@ -2424,11 +2669,19 @@ export class Game {
     }
   }
 
+  /** What left click does with the map, compass or binoculars in hand. */
+  private raisePrompt(held: ItemId) {
+    const up = this.vm?.raised;
+    return held === "map" ? (up ? "Left click — put the map away · right click — other chart" : "Left click — read the map") : held === "compass" ? (up ? "Left click — put the compass away" : "Left click — look at the compass") : up ? "Left click — lower the binoculars" : "Left click — look through the binoculars";
+  }
+
   private updatePrompt() {
-    this.hud!.promptExtra = this.fishing || this.placing ? null : (this.antics?.qHint() ?? null);
+    this.hud!.promptExtra = this.fishing || this.placing || this.inv?.held ? null : (this.antics?.handHint() ?? null);
     if (this.fishing || this.placing) return; // fishing / building own the prompt
-    const ap = this.antics?.prompt() ?? this.finds?.prompt() ?? this.strangers?.prompt();
+    const ap = this.drops?.prompt() ?? this.antics?.prompt() ?? this.finds?.prompt() ?? this.castles?.prompt() ?? this.strangers?.prompt();
     if (ap) return this.hud!.setPrompt(ap);
+    const hp = this.horses?.prompt();
+    if (hp) return this.hud!.setPrompt(hp);
     const naval = this.naval?.prompt();
     if (naval) return this.hud!.setPrompt(naval);
     const dp = this.deckPrompt();
@@ -2450,7 +2703,10 @@ export class Game {
       if (own) return this.hud!.setPrompt(`E — take down your ${BP[own.kind].name.toLowerCase()} (half back) · right click — blueprints`);
     }
     if (this.myBoat || this.myRide) {
-      this.hud!.setPrompt(this.inv?.held === "fishing_rod" || this.inv?.held === "bamboo_rod" ? "Click to cast" : null);
+      const h = this.inv?.held as ItemId | null;
+      this.hud!.setPrompt(
+        h === "fishing_rod" || h === "bamboo_rod" ? "Left click — cast" : h && RAISABLE.has(h) ? this.raisePrompt(h) : this.myBoat && !this.vm?.raised ? "Space — step out" : null,
+      );
       return;
     }
     const st = this.nearestStation();
@@ -2462,20 +2718,14 @@ export class Game {
       );
     const n = this.nearestBoat();
     const held = this.inv?.held as ItemId | null;
-    if (!n && held && RAISABLE.has(held)) {
-      const up = this.vm?.raised;
-      return this.hud!.setPrompt(
-        held === "map" ? (up ? "E — put the map away · left click — other chart" : "E — read the map") : held === "compass" ? (up ? "E — put the compass away" : "E — look at the compass") : up ? "E — lower the binoculars" : "E — look through the binoculars",
-      );
-    }
     if (!n) {
       const res = this.gathering ? null : this.nearestGatherable();
-      const need = res && GATHER[res.kind].needs;
-      if (res)
+      const g = res ? GATHER[res.kind] : null;
+      if (res && g)
         this.hud!.setPrompt(
-          Date.now() < (this.regrow.get(res.id) ?? 0) ? "Picked clean · grows back soon" : need && this.inv?.held !== need ? `Hold ${/^[aeiou]/i.test(ITEMS[need].name) ? "an" : "a"} ${ITEMS[need].name.toLowerCase()} to ${GATHER[res.kind].verb}` : `${GATHER[res.kind].hits ? "Click or E" : "E"} — ${GATHER[res.kind].verb}`,
+          Date.now() < (this.regrow.get(res.id) ?? 0) ? "Picked clean · grows back soon" : g.needs && held !== g.needs ? `Hold ${/^[aeiou]/i.test(ITEMS[g.needs].name) ? "an" : "a"} ${ITEMS[g.needs].name.toLowerCase()} to ${g.verb}` : g.needs ? `Left click — ${g.verb}` : `E — ${g.verb}`,
         );
-      else this.hud!.setPrompt(this.inv?.held === "fishing_rod" || this.inv?.held === "bamboo_rod" ? "Click to cast toward deep water" : null);
+      else this.hud!.setPrompt(held === "fishing_rod" || held === "bamboo_rod" ? "Left click — cast toward deep water" : held && RAISABLE.has(held) ? this.raisePrompt(held) : null);
     }
     else if (n.ride) this.hud!.setPrompt(`E — ride along with ${this.remotes?.nameOf(n.boat.driver!) ?? "them"}`);
     else this.hud!.setPrompt(`E — board ${n.boat.owner === this.myId ? "your" : "a"} ${n.boat.spec.label}`);
@@ -2490,7 +2740,7 @@ export class Game {
     this.sendTimer = 0.1;
     const f = (n: number) => Math.round(n * 100) / 100;
     const boatId = this.myBoat?.id ?? this.myRide?.id ?? null;
-    const held = this.inv?.held;
+    const held = p.mode === "swim" ? null : this.inv?.held; // (nothing in your hands while swimming)
     const d = this.deck;
     const dk = d ? ([f(d.x), f(d.boat.deckY(d.z) ?? 0), f(d.z)] as [number, number, number]) : null;
     const r = d ? Math.atan2(Math.sin(p.yaw - d.boat.yaw), Math.cos(p.yaw - d.boat.yaw)) : p.yaw;

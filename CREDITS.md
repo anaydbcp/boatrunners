@@ -19,5 +19,6 @@ and the character pipeline (`public/assets/q/character/`).
 | Universal Base Characters | `q/character/` — base bodies, hair, eyes | https://quaternius.itch.io/universal-base-characters | CC0 1.0 |
 | Modular Character Outfits – Fantasy | `q/character/` — peasant outfits | https://quaternius.itch.io/modular-character-outfits-fantasy | CC0 1.0 |
 | Universal Animation Library | `q/character/` — animation clips | https://quaternius.itch.io/universal-animation-library | CC0 1.0 |
+| Lowpoly Animated Animals (Farm Animals) | `q/animals/` — Horse (stables), Cow, Pig (wildlife), with their animations | https://quaternius.itch.io/lowpoly-animated-animals | CC0 1.0 |
 
 The boats come from Quaternius' official poly.pizza account (https://poly.pizza/u/Quaternius).
