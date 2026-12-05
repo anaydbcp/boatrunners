@@ -133,13 +133,14 @@ export class CombatFx {
     }
   }
 
-  /** An expanding wall (a shockwave of fire or water). */
-  ring(color: number, height = 1.9): RingFx {
+  /** An expanding wall (a shockwave of fire or water). `solid`: painted on (reads on bright sand), not glowing. */
+  ring(color: number, height = 1.9, solid = false): RingFx {
     const g = new THREE.Group();
-    const wallMat = new THREE.MeshBasicMaterial({ color, map: this.wallTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const blending = solid ? THREE.NormalBlending : THREE.AdditiveBlending;
+    const wallMat = new THREE.MeshBasicMaterial({ color, map: this.wallTex, transparent: true, blending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
     const wall = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 72, 1, true).translate(0, 0.5, 0), wallMat);
     wall.scale.y = height;
-    const floorMat = new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const floorMat = new THREE.MeshBasicMaterial({ color, transparent: true, blending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
     const floor = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 72).rotateX(-Math.PI / 2), floorMat);
     floor.position.y = 0.06;
     g.add(wall, floor);
@@ -166,8 +167,8 @@ export class CombatFx {
   }
 
   /** A glowing strip on the ground: where a charge is about to come. */
-  lane(color: number): LaneFx {
-    const mat = new THREE.MeshBasicMaterial({ color, map: this.laneTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  lane(color: number, solid = false): LaneFx {
+    const mat = new THREE.MeshBasicMaterial({ color, map: this.laneTex, transparent: true, blending: solid ? THREE.NormalBlending : THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
     const geo = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0).rotateX(Math.PI / 2);
     const m = new THREE.Mesh(geo, mat);
     m.renderOrder = 4;

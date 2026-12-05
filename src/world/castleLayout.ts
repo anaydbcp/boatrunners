@@ -15,6 +15,7 @@
 // Ramparts are 9 m high and 6 m thick with a walkway on top, reached by stairs inside the walls; corner bastions
 // carry towers with a room at rampart level; buttress towers stand out from the walls.
 import { CASTLES, castleLevel, type CastleSpec } from "./mainland";
+import { arenaGround } from "./arenaLayout";
 
 export const RAMPART = 9.12; // top of the wall walk
 export const TER = 3.12; // the inner city terrace
@@ -191,6 +192,8 @@ export function folkRegionsOf(c: CastleSpec): (Rect & { y: number })[] {
  * land.
  */
 export function castleGround(x: number, z: number): 0 | 1 | 2 | 3 {
+  const ag = arenaGround(x, z);
+  if (ag) return ag;
   for (const c of CASTLES) {
     const dx = x - c.x, dz = z - c.z;
     if (dx * dx + dz * dz > (c.flat + 10) * (c.flat + 10)) continue;

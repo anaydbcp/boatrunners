@@ -150,12 +150,12 @@ export class Hud {
   }
 
   /** A word that pops under the crosshair (a dodge, a counter) or high up (a boss's roar). */
-  combatPop(text: string, kind: "dodge" | "counter" | "boss" = "dodge") {
+  combatPop(text: string, kind: "dodge" | "counter" | "boss" | "arena" | "count" = "dodge") {
     const el = document.createElement("div");
     el.className = `combat-pop ${kind}`;
     el.textContent = text;
     this.el.appendChild(el);
-    window.setTimeout(() => el.remove(), kind === "boss" ? 2500 : 900);
+    window.setTimeout(() => el.remove(), kind === "boss" || kind === "arena" ? 2500 : 900);
     if (kind === "dodge") {
       const f = this.el.querySelector<HTMLElement>(".dodge-flash")!;
       f.classList.remove("on");

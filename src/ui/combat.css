@@ -12,6 +12,8 @@
   font: 900 26px var(--display, Georgia, serif); letter-spacing: 0.06em; color: #e9fbff;
   text-shadow: 0 2px 0 rgba(10, 40, 70, 0.9), 0 0 16px rgba(90, 210, 255, 0.85); animation: cpop 0.85s ease-out forwards; }
 .combat-pop.counter { color: #ffe39a; text-shadow: 0 2px 0 rgba(70, 30, 0, 0.9), 0 0 16px rgba(255, 180, 60, 0.85); top: calc(50% + 66px); font-size: 22px; }
+.combat-pop.arena { color: #ffe7a8; text-shadow: 0 2px 0 rgba(60, 25, 0, 0.95), 0 0 22px rgba(255, 170, 40, 0.9); top: 24%; font-size: 34px; letter-spacing: .04em; animation-duration: 2.4s; }
+.combat-pop.count { color: #fff3d6; text-shadow: 0 3px 0 rgba(60, 25, 0, 0.95), 0 0 26px rgba(255, 140, 40, 0.9); top: 34%; font-size: 64px; }
 .combat-pop.boss { color: #ffd0c0; text-shadow: 0 2px 0 rgba(70, 10, 0, 0.9), 0 0 18px rgba(255, 70, 30, 0.85); top: 30%; font-size: 30px; animation-duration: 2.4s; }
 @keyframes cpop {
   0% { opacity: 0; transform: translate(-50%, 8px) scale(0.6); }

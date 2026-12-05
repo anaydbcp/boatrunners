@@ -333,6 +333,27 @@ export class GameAudio {
     this.burst("bandpass", 1400, 0.7, 0.06, 0.35, 0.16, 0.9);
     this.burst("bandpass", 1000, 0.6, 0.05, 0.4, 0.12, 0.8);
   }
+  /** The arena crowd: a swelling roar, with claps and whoops when `big` (a knockdown, a win). */
+  crowd(vol = 1, big = false) {
+    if (vol <= 0.02) return;
+    this.burst("bandpass", 620, 0.5, big ? 0.15 : 0.3, big ? 2.2 : 1.3, (big ? 0.3 : 0.16) * vol, 0.8);
+    this.burst("bandpass", 1350, 0.7, big ? 0.2 : 0.35, big ? 1.9 : 1.1, (big ? 0.17 : 0.09) * vol, 0.9);
+    const claps = big ? 14 : 6;
+    for (let i = 0; i < claps; i++)
+      window.setTimeout(() => this.burst("highpass", 1800 + Math.random() * 1500, 1.2, 0.001, 0.05, 0.07 * vol), 120 + Math.random() * (big ? 1700 : 900));
+    if (big) for (let i = 0; i < 3; i++) this.tone(700 + Math.random() * 300, 1100 + Math.random() * 400, 0.05, 0.35, 0.025 * vol, "triangle", 0.2 + i * 0.3 + Math.random() * 0.2);
+  }
+  /** The arena's great bronze bell: a deep strike that hums away. */
+  gong(vol = 1) {
+    for (const [f, a, r] of [[98, 0.3, 3.2], [196.5, 0.14, 2.4], [293, 0.08, 1.8], [412, 0.05, 1.2], [587, 0.03, 0.8]] as const) this.tone(f, f * 0.995, 0.004, r, a * vol, "sine");
+    this.burst("lowpass", 900, 0.8, 0.001, 0.12, 0.25 * vol);
+  }
+  /** A blow turned aside: a bright clang of blade on blade. */
+  clang() {
+    this.tone(1850, 1800, 0.001, 0.35, 0.09, "triangle");
+    this.tone(2730, 2700, 0.001, 0.25, 0.05, "sine");
+    this.burst("bandpass", 4200, 3, 0.001, 0.06, 0.2);
+  }
   /** You took a hit: a dull body blow. */
   ouch() {
     this.tone(110, 55, 0.003, 0.2, 0.45, "sine");

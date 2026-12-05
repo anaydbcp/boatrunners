@@ -17,6 +17,7 @@ import { GATE_TOP, HALL, layoutOf, RAMPART, TER, type Layout } from "./castleLay
 import { Colliders, KitBatch, kitMaterials, roofRise, roofSeat, tint, tiledRoof, type PaletteId } from "./castleKit";
 import { mergeStatic } from "./mergeStatic";
 import { mulberry32 } from "./noise";
+import { onArenaGrounds } from "./arenaLayout";
 
 const up = new THREE.Vector3(0, 1, 0);
 const W = (p: string) => `medieval/${p}`;
@@ -926,8 +927,10 @@ export class Palace {
     let lo = Infinity, hi = -Infinity;
     for (const [u, v] of [[0, 0], [hw, hd], [-hw, hd], [hw, -hd], [-hw, -hd]]) {
       const px = x + u * c + v * s, pz = z - u * s + v * c;
-      // keep off the moat and its banks
+      // keep off the moat and its banks, and the arena's grounds
       if (Math.abs(px) < W2 + 30 && Math.abs(pz) < D2 + 30) return null;
+      const aw = this.world(px, 0, pz);
+      if (onArenaGrounds(aw.x, aw.z, 2)) return null;
       const h = this.ground(px, pz);
       lo = Math.min(lo, h);
       hi = Math.max(hi, h);

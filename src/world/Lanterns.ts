@@ -137,6 +137,12 @@ export class Lanterns {
     this.group.add(pm);
   }
 
+  /** Extra strings (an arena's, strung between its own poles: no posts drawn). */
+  addStrings(list: { a: THREE.Vector3; b: THREE.Vector3; n: number }[]) {
+    for (const s of list) this.add(s.a, s.b, s.n, false);
+    this.commit();
+  }
+
   setNight(n: number) {
     this.mat.emissiveIntensity = 0.25 + 2.2 * n;
     this.glowMat.opacity = n * 0.9;

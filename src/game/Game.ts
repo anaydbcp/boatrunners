@@ -83,6 +83,7 @@ import { HARBOUR } from "../../shared/harbour";
 const FERRY_FARE = 15;
 import { coastX, moatWater, PALACES, PIRATE_ISLE, TOWN, VILLAGES } from "../world/mainland";
 import { castleFloorAt } from "../world/castleLayout";
+import { Arenas } from "./Arenas";
 import { Castles } from "./Castles";
 import { PirateFort } from "../world/PirateFort";
 import { HUNTER_ID, Naval } from "./Naval";
@@ -230,6 +231,8 @@ export class Game {
   private finds: Finds | null = null;
   /** the mainland's castles: built on approach, their chests, townsfolk and boss bars */
   castles: Castles | null = null;
+  /** the fighting arenas beside the two great castles: champion bouts, the crowd, player duels */
+  arenas: Arenas | null = null;
   private drops: Drops | null = null;
   private games: Minigames | null = null;
   private strangers: Strangers | null = null;
@@ -527,6 +530,33 @@ export class Game {
       npcs: () => this.npcs,
       wildlife: () => this.wildlife,
       worldId: () => this.session?.welcome.world.id ?? "solo",
+    });
+    this.arenas = new Arenas({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      physics: this.physics,
+      audio: this.audio,
+      loadLook: this.loadLook,
+      player: () => this.player,
+      busy: () => !!(this.myBoat || this.myRide),
+      hud: () => this.hud,
+      inv: () => this.inv,
+      fx: () => this.cfx,
+      hurt: (dmg, from, what) => this.hurt(dmg, from, what),
+      heal: () => {
+        this.hp = 100;
+        this.hud?.setHealth(100, 100);
+      },
+      face: (yaw) => {
+        if (this.player) this.player.yaw = yaw;
+        if (this.cam) this.cam.yaw = yaw;
+      },
+      kick: (a) => this.cam?.kick(a),
+      myName: () => this.session?.welcome.you.name ?? "You",
+      send: (m) => this.session?.net.send(m),
+      others: () => (this.remotes?.wildPlayers() ?? []).map((o) => ({ id: o.id, pos: o.pos })),
+      nameOf: (id) => this.remotes?.nameOf(id) ?? null,
+      night: () => this.sky.night,
     });
     if (this.npcs) {
       this.npcs.groundAt = castleFloorAt;
@@ -1315,6 +1345,7 @@ export class Game {
         this.drops?.onEvent(m.k, m.a ?? [], m.s);
         this.games?.onEvent(m.from, m.k, m.a ?? []);
         this.strangers?.onEvent(m.from, m.k, m.a ?? []);
+        this.arenas?.onEvent(m.from, m.k, m.a ?? [], m.s);
         if (m.k === "door" && m.s) this.doors?.set(m.s, !!m.a?.[0]);
         break;
       case "engage":
@@ -1683,6 +1714,7 @@ export class Game {
     this.builtSettlements.clear();
     this.horses?.reset();
     this.castles?.reset();
+    this.arenas?.reset();
     this.fort?.dispose();
     this.fort = null;
     for (let i = this.dressing.stations.length - 1; i >= 0; i--) if (/^(town|ferry|yard)_/.test(this.dressing.stations[i].sid ?? "")) this.dressing.stations.splice(i, 1);
@@ -1920,6 +1952,7 @@ export class Game {
     this.fort?.update(t, (x, z) => waveHeight(x, z, t));
     // far-off landmarks: the fog hides them anyway, so don't draw them
     this.castles?.update(dt, camPos);
+    if (this.session && this.player) this.arenas?.update(dt, camPos);
     if (this.fort) this.fort.group.visible = Math.hypot(PIRATE_ISLE.x - camPos.x, PIRATE_ISLE.z - camPos.z) < 1300;
     this.autoQuality(dt);
     this.sky.update(tod, focus, camPos, this.ctx.renderer);
@@ -2431,8 +2464,17 @@ export class Game {
       this.cfx?.blood.spill(p.pos.clone().setY(p.pos.y + 1.1), away.normalize(), p.mode === "swim" ? null : p.pos.y, 0.6);
     }
     const push = new THREE.Vector3(p.pos.x - from.x, 0, p.pos.z - from.z).setLength(1.1);
-    if (p.mode === "walk" && this.naval?.deckAt(p.pos.x, p.pos.z) == null) p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
-    if (this.hp <= 0) return this.die(what);
+    // (never shoved through a wall: the arena's barrier, a castle's)
+    if (p.mode === "walk" && this.naval?.deckAt(p.pos.x, p.pos.z) == null && !this.solidAt(p.pos.x + push.x, p.pos.y, p.pos.z + push.z)) p.teleport(p.pos.x + push.x, Math.max(p.pos.y, this.world.heightAt(p.pos.x + push.x, p.pos.z + push.z)) + 0.05, p.pos.z + push.z);
+    if (this.hp <= 0) {
+      // in an arena's ring you yield instead
+      if (this.arenas?.spare()) {
+        this.hp = 1;
+        this.hud?.setHealth(this.hp, 100);
+        return;
+      }
+      return this.die(what);
+    }
     this.hud?.setHealth(this.hp, 100);
   }
 
@@ -2633,6 +2675,12 @@ export class Game {
         this.audio.hit();
         landed(at, null);
         return;
+      }
+      // an arena champion (or, in the ring, another player)
+      const ah = this.arenas?.strike(p.pos, dir, weapon.range, dmg, weapon.arc, counter);
+      if (ah) {
+        if (ah.blocked) return;
+        return landed(ah.pos, { blood: BLOOD_RED, ground: ah.ground, big: 1.2, at: ah.at }, ah.kill);
       }
       const hit = this.wildlife?.attack(p.pos, dir, weapon.range, dmg, this.myId, weapon.arc, counter);
       // (its sound and number come from Wildlife)
@@ -2895,6 +2943,7 @@ export class Game {
     if (this.antics?.interact()) return;
     if (this.finds?.interact()) return;
     if (this.castles?.interact()) return;
+    if (this.arenas?.interact()) return;
     if (this.strangers?.interact()) return;
     if (this.deckInteract()) return;
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
@@ -2979,7 +3028,7 @@ export class Game {
   private updatePrompt() {
     this.hud!.promptExtra = null; // (no "left click — …" hints: left click always uses what you hold, or your hands)
     if (this.fishing || this.placing) return; // fishing / building own the prompt
-    const ap = this.drops?.prompt() ?? this.antics?.prompt() ?? this.finds?.prompt() ?? this.castles?.prompt() ?? this.strangers?.prompt();
+    const ap = this.drops?.prompt() ?? this.antics?.prompt() ?? this.finds?.prompt() ?? this.castles?.prompt() ?? this.arenas?.prompt() ?? this.strangers?.prompt();
     if (ap) return this.hud!.setPrompt(ap);
     const hp = this.horses?.prompt();
     if (hp) return this.hud!.setPrompt(hp);
