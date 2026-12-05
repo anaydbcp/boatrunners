@@ -45,7 +45,7 @@ export class HarvestFx {
    * The tree (model `path` at matrix `m`) topples away from `from`; a stump stays until it grows back: the bottom
    * `stumpH` metres of the same model (bamboo: short cut stalks), so bark, colour and girth all match.
    */
-  async fell(id: number, path: string, m: THREE.Matrix4, from: THREE.Vector3, stumpH = 0.45) {
+  async fell(id: number, path: string, m: THREE.Matrix4, from: THREE.Vector3, stumpH = 0.45, cane = false) {
     const model = await this.assets.model(path);
     const obj = model.template.clone(true);
     const pos = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
@@ -83,39 +83,64 @@ export class HarvestFx {
     holder.add(stump);
     // the trunk is a hollow shell: close the cut with pale fresh wood, as wide as the trunk is at that height
     stump.updateMatrixWorld(true);
-    const cutY = pos.y + stumpH, v = new THREE.Vector3();
-    const ring: THREE.Vector3[] = [];
-    let bark: THREE.Color | null = null, barkN = 0;
+    const cutY = pos.y + stumpH;
+    // where the mesh's triangles cross the cut: each gives a segment; segments that share ends make one closed
+    // outline (the trunk, or each bamboo cane), joined with a little union-find
+    const pts = new Map<string, THREE.Vector3>();
+    const parent = new Map<string, string>();
+    const root = (k: string): string => {
+      let r = k;
+      while (parent.get(r) !== r) r = parent.get(r)!;
+      parent.set(k, r);
+      return r;
+    };
+    const keyOf = (p: THREE.Vector3) => {
+      const k = `${Math.round(p.x * 500)},${Math.round(p.z * 500)}`;
+      if (!pts.has(k)) {
+        pts.set(k, p.clone());
+        parent.set(k, k);
+      }
+      return k;
+    };
     stump.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       const at = mesh.geometry.getAttribute("position");
-      let n = 0;
-      for (let i = 0; i < at.count; i++) {
-        v.fromBufferAttribute(at, i).applyMatrix4(mesh.matrixWorld);
-        if (Math.abs(v.y - cutY) < 0.12) {
-          ring.push(v.clone());
-          n++;
+      const idx = mesh.geometry.index;
+      const tri = idx ? idx.count : at.count;
+      const corner = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+      for (let i = 0; i + 2 < tri; i += 3) {
+        for (let e = 0; e < 3; e++) corner[e].fromBufferAttribute(at, idx ? idx.getX(i + e) : i + e).applyMatrix4(mesh.matrixWorld);
+        const hits: string[] = [];
+        for (let e = 0; e < 3; e++) {
+          const pa = corner[e], pb = corner[(e + 1) % 3];
+          if ((pa.y - cutY) * (pb.y - cutY) >= 0) continue;
+          hits.push(keyOf(pa.clone().lerp(pb, (cutY - pa.y) / (pb.y - pa.y))));
         }
-      }
-      const mt = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
-      if (n > barkN && mt.color) {
-        barkN = n;
-        bark = mt.color.clone();
+        if (hits.length === 2) parent.set(root(hits[0]), root(hits[1]));
       }
     });
-    if (ring.length >= 3) {
-      const c = ring.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(ring.length);
-      const rs = ring.map((p) => Math.hypot(p.x - c.x, p.z - c.z)).sort((a, b) => a - b);
+    const byRoot = new Map<string, THREE.Vector3[]>();
+    for (const [k, p] of pts) {
+      const r = root(k);
+      if (!byRoot.has(r)) byRoot.set(r, []);
+      byRoot.get(r)!.push(p);
+    }
+    const groups = [...byRoot.values()];
+    // (fresh-cut wood: the bark material's own colour is often near-white under its texture, so it can't tint this)
+    const flesh = new THREE.Color(cane ? 0xd9d39a : 0x9c7048);
+    const capMat = new THREE.MeshStandardMaterial({ color: flesh, roughness: 0.95 });
+    for (const g of groups) {
+      if (g.length < 3) continue;
+      const c = g.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(g.length);
+      const rs = g.map((p) => Math.hypot(p.x - c.x, p.z - c.z)).sort((a, b) => a - b);
       const r = rs[Math.floor(rs.length * 0.8)];
-      if (r > 0.02 && r < 1.5) {
-        const wood = new THREE.Color(0xa87a48).lerp(bark ?? new THREE.Color(0x6b4a2b), 0.3);
-        const cap = new THREE.Mesh(new THREE.CircleGeometry(r * 0.98, 14), new THREE.MeshStandardMaterial({ color: wood, roughness: 0.95 }));
-        cap.rotation.x = -Math.PI / 2;
-        cap.position.set(c.x, cutY - 0.005, c.z);
-        cap.receiveShadow = true;
-        holder.add(cap);
-      }
+      if (r < 0.02 || r > 1.5) continue;
+      const cap = new THREE.Mesh(new THREE.CircleGeometry(r * 0.98, 14), capMat);
+      cap.rotation.x = -Math.PI / 2;
+      cap.position.set(c.x, cutY - 0.005, c.z);
+      cap.receiveShadow = true;
+      holder.add(cap);
     }
     this.scene.add(holder);
     this.stumps.get(id)?.removeFromParent();

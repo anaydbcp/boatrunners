@@ -2127,7 +2127,7 @@ export class Game {
     this.hitCount.delete(res.id);
     // it comes down
     const model = this.dressing.nature.modelOf(res);
-    if (model && (res.kind === "tree" || res.kind === "palm" || res.kind === "bamboo")) void this.fx?.fell(res.id, model.path, model.m, this.player!.pos, res.kind === "bamboo" ? 0.28 : 0.45);
+    if (model && (res.kind === "tree" || res.kind === "palm" || res.kind === "bamboo")) void this.fx?.fell(res.id, model.path, model.m, this.player!.pos, res.kind === "bamboo" ? 0.32 : 0.45, res.kind === "bamboo");
     else this.fx?.burst(at, g.fx ?? 0x8c8a84, 26, 4);
     this.audio.chop();
     this.harvest(res);
