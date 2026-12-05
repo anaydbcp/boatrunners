@@ -34,6 +34,8 @@ export class MapView {
   private fogFor = "";
   private saveTimer = 0;
   private static EC = 40; // exploration cell (m)
+  /** things to draw on the chart: "x" is a treasure X, anything else an emoji */
+  marks: (() => { x: number; z: number; icon: string }[]) | null = null;
   constructor(
     parent: HTMLElement,
     private terrain: Terrain,
@@ -134,6 +136,25 @@ export class MapView {
     ctx.fillText("S", S / 2, S - 22);
     ctx.fillText("W", 20, S / 2);
     ctx.fillText("E", S - 20, S / 2);
+    // marks: a treasure X in red ink, emoji for the rest
+    for (const m of this.marks?.() ?? []) {
+      const mx = ((m.x - x0) / w) * S, mz = ((m.z - z0) / w) * S;
+      if (mx < 8 || mz < 8 || mx > S - 8 || mz > S - 8) continue;
+      if (m.icon === "x") {
+        ctx.strokeStyle = "#b3140c";
+        ctx.lineWidth = 5;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(mx - 9, mz - 9);
+        ctx.lineTo(mx + 9, mz + 9);
+        ctx.moveTo(mx + 9, mz - 9);
+        ctx.lineTo(mx - 9, mz + 9);
+        ctx.stroke();
+      } else {
+        ctx.font = "22px serif";
+        ctx.fillText(m.icon, mx, mz);
+      }
+    }
     // you are here
     const dx = ((p.x - x0) / w) * S, dz = ((p.z - z0) / w) * S;
     if (dx >= 0 && dz >= 0 && dx <= S && dz <= S) {

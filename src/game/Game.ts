@@ -69,6 +69,7 @@ import { PirateFort } from "../world/PirateFort";
 import { HUNTER_ID, Naval } from "./Naval";
 import { Perils } from "./Perils";
 import { Antics } from "./Antics";
+import { Finds } from "./Finds";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
@@ -194,6 +195,7 @@ export class Game {
   private naval: Naval | null = null;
   private perils: Perils | null = null;
   private antics: Antics | null = null;
+  private finds: Finds | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -438,6 +440,22 @@ export class Game {
       hurtMe: (dmg, from) => this.hurt(dmg, from),
       capsize: (b) => this.antics?.capsizeMine(b, "The whirlpool rolls your boat right over!"),
     });
+    this.finds = new Finds({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      audio: this.audio,
+      now: () => (this.session ? this.session.net.now() : Date.now()),
+      myId: () => this.myId,
+      player: () => this.player,
+      myBoat: () => this.myBoat,
+      myRide: () => this.myRide,
+      heightAt: (x, z) => this.world.heightAt(x, z),
+      hud: () => this.hud,
+      inv: () => this.inv,
+      naval: () => this.naval,
+      send: (m) => this.session?.net.send(m),
+      chat: (text) => this.hud?.chat("", text, true),
+    });
     this.antics = new Antics({
       audio: this.audio,
       myId: () => this.myId,
@@ -569,6 +587,8 @@ export class Game {
     this.buildPanel.onPick = (kind) => this.startPlacing(kind);
     this.mapView = new MapView(this.hud.el, this.world, this.dressing.stations);
     this.mapView.setWorld(w.world.id);
+    this.finds?.setWorld(w.world.id);
+    this.mapView.marks = () => [...(this.finds?.marks() ?? []), ...(this.perils?.marks() ?? [])];
     this.mapView.explore(this.lySon.spawn, 140);
     this.rain = new Rain(this.ctx.scene);
     this.lanterns = new Lanterns(this.ctx.scene);
@@ -1122,6 +1142,7 @@ export class Game {
         if (m.from === this.myId) break;
         this.perils?.onEvent(m.from, m.k, m.a ?? [], m.s);
         this.antics?.onEvent(m.from, m.k, m.a ?? [], m.s);
+        this.finds?.onEvent(m.k, m.s);
         break;
       case "engage":
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
@@ -1556,6 +1577,7 @@ export class Game {
       this.naval?.update(dt, t, input);
       this.perils?.update(dt, t);
       this.antics?.update(dt, input);
+      this.finds?.update(dt);
       const pull = this.perils?.swimPull;
       if (pull && p.mode === "swim") p.teleport(p.pos.x + pull.x * dt, p.pos.y, p.pos.z + pull.z * dt);
       if (this.perils) this.perils.swimPull = null;
@@ -2313,6 +2335,7 @@ export class Game {
   private interact() {
     if (this.naval?.interact()) return;
     if (this.antics?.interact()) return;
+    if (this.finds?.interact()) return;
     if (this.deckInteract()) return;
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
     if (this.nearPirateShip()) return this.stealShip();
@@ -2361,7 +2384,7 @@ export class Game {
   private updatePrompt() {
     this.hud!.promptExtra = this.fishing || this.placing ? null : (this.antics?.qHint() ?? null);
     if (this.fishing || this.placing) return; // fishing / building own the prompt
-    const ap = this.antics?.prompt();
+    const ap = this.antics?.prompt() ?? this.finds?.prompt();
     if (ap) return this.hud!.setPrompt(ap);
     const naval = this.naval?.prompt();
     if (naval) return this.hud!.setPrompt(naval);
