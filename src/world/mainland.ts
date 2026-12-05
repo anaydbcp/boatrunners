@@ -112,6 +112,13 @@ function castleRectDist(c: CastleSpec, x: number, z: number) {
   const qx = Math.abs(lx) - c.w / 2, qz = Math.abs(lz) - c.d / 2;
   return Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0);
 }
+/** How far a moat's bed lies below the castle's level (its water stands 0.9 m below the level): deep enough to swim. */
+export const MOAT_DEPTH = 3.4;
+/** The moat's water surface at (x, z), or null away from any moat. */
+export function moatWater(x: number, z: number): number | null {
+  for (const c of CASTLES) if (Math.abs(x - c.x) < c.w / 2 + 30 && Math.abs(z - c.z) < c.w / 2 + 30 && castleMoat(c, x, z) > 0.05) return castleLevel(c) - 0.9;
+  return null;
+}
 /** The moat round a castle (0..1 how deep, 0 on the causeways at the gates). */
 export function castleMoat(c: CastleSpec, x: number, z: number): number {
   const r = castleRectDist(c, x, z);
@@ -250,7 +257,7 @@ export function mainlandHeight(x: number, z: number): number {
     const rc = Math.hypot(x - c.x, z - c.z);
     if (rc > c.flat + 130) continue;
     h += (castleLevel(c) - h) * (1 - smoothstep(c.flat, c.flat + 120, rc)) * smoothstep(8, 60, d);
-    h -= 2.2 * castleMoat(c, x, z);
+    h -= MOAT_DEPTH * castleMoat(c, x, z);
   }
   // rice terraces: the hillside steps down in flat paddies with short earth risers
   const tw = terraceAt(x, z);

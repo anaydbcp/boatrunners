@@ -70,7 +70,7 @@ import type { StationSpot } from "../world/Dressing";
 import { HARBOUR } from "../../shared/harbour";
 
 const FERRY_FARE = 15;
-import { coastX, PALACES, PIRATE_ISLE, TOWN, VILLAGES } from "../world/mainland";
+import { coastX, moatWater, PALACES, PIRATE_ISLE, TOWN, VILLAGES } from "../world/mainland";
 import { castleFloorAt } from "../world/castleLayout";
 import { Castles } from "./Castles";
 import { PirateFort } from "../world/PirateFort";
@@ -758,6 +758,7 @@ export class Game {
     for (const [i, y] of YARDS.entries()) this.dressing.stations.push({ kind: "shipwright", sid: `yard_${i}`, yard: i, x: y.x, y: this.world.heightAt(y.x, y.z), z: y.z });
 
     this.player = new PlayerController(this.physics, this.world);
+    this.player.stillWater = moatWater;
     this.player.onSplash = (drop, flung, flips, flop) => this.games?.splash(drop, flung, flips, flop);
     this.myLook = loadLook(this.myId);
     const mine = this.charFor(this.myId, this.myLook);

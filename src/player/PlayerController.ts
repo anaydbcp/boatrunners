@@ -46,6 +46,8 @@ export class PlayerController {
   airTop = -Infinity;
   /** called once when a fall or fling ends in the water: drop height (m), flips turned, still mid-flip (a flop) */
   onSplash: ((drop: number, flung: boolean, flips: number, flop: boolean) => void) | null = null;
+  /** Surface of still inland water at (x, z) (castle moats), or null where there is none. */
+  stillWater: ((x: number, z: number) => number | null) | null = null;
   /** somersaults turned in this fall (Space in mid-air), and time left in the current one */
   flips = 0;
   private flipT = 0;
@@ -120,7 +122,8 @@ export class PlayerController {
     const wz = -ax.x * sin - ax.y * cos;
     const wlen = Math.hypot(wx, wz);
 
-    const surface = waveHeight(this.pos.x, this.pos.z, t);
+    // the sea, or still water inland (a castle moat) where there is some
+    const surface = Math.max(waveHeight(this.pos.x, this.pos.z, t), this.stillWater?.(this.pos.x, this.pos.z) ?? -Infinity);
     const ground = this.world.heightAt(this.pos.x, this.pos.z);
     const waterDepth = surface - ground;
 
@@ -202,6 +205,24 @@ export class PlayerController {
       dx = wx * spd * dt;
       dz = wz * spd * dt;
       const floatY = surface - 1.3; // head just above water
+      // swimming into a bank no higher than your chest above the water (a moat wall, a rocky ledge): haul out onto it
+      if (wlen > 0.1) {
+        const lx = this.pos.x + (wx / wlen) * 1.4, lz = this.pos.z + (wz / wlen) * 1.4;
+        const lh = this.world.heightAt(lx, lz);
+        if (lh > surface - 0.6 && lh < surface + 1.3) {
+          // land on top of the bank, not halfway up its face: the highest ground within a few steps (chest height max)
+          let bx = lx, bz = lz, bh = lh;
+          for (let d = 1.7; d <= 3.8; d += 0.3) {
+            const qx = this.pos.x + (wx / wlen) * d, qz = this.pos.z + (wz / wlen) * d;
+            const qh = this.world.heightAt(qx, qz);
+            if (qh >= surface + 1.3) break;
+            if (qh > bh + 0.02) [bx, bz, bh] = [qx, qz, qh];
+          }
+          this.teleport(bx, bh + 0.05, bz);
+          this.mode = "walk";
+          return;
+        }
+      }
       if (input.isDown("Space") || input.pad.a) this.vy = Math.min(3, (floatY + 0.35 - this.pos.y) * 4 + 1);
       else this.vy = THREE.MathUtils.clamp((floatY - this.pos.y) * 3, -2.5, 2.5);
       dy = this.vy * dt;
