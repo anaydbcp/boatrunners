@@ -68,6 +68,7 @@ import { Palace } from "../world/Palace";
 import { PirateFort } from "../world/PirateFort";
 import { HUNTER_ID, Naval } from "./Naval";
 import { Perils } from "./Perils";
+import { Antics } from "./Antics";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
@@ -192,6 +193,7 @@ export class Game {
   private fleet: Fleet | null = null;
   private naval: Naval | null = null;
   private perils: Perils | null = null;
+  private antics: Antics | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -434,6 +436,37 @@ export class Game {
         this.audio.thunder(delay);
       },
       hurtMe: (dmg, from) => this.hurt(dmg, from),
+      capsize: (b) => this.antics?.capsizeMine(b, "The whirlpool rolls your boat right over!"),
+    });
+    this.antics = new Antics({
+      audio: this.audio,
+      myId: () => this.myId,
+      waveT: () => waveTime(this.session ? this.session.net.now() : Date.now()),
+      player: () => this.player,
+      boats: () => this.boats,
+      myBoat: () => this.myBoat,
+      myRide: () => this.myRide,
+      deck: () => this.deck,
+      cam: () => this.cam,
+      naval: () => this.naval,
+      hud: () => this.hud,
+      send: (m) => this.session?.net.send(m),
+      nameOf: (id) => this.remotes?.nameOf(id) ?? this.summary?.members.find((m) => m.id === id)?.name ?? "Someone",
+      online: (id) => !!this.summary?.members.some((m) => m.id === id && m.online),
+      others: () => (this.remotes?.wildPlayers() ?? []).map((o) => ({ id: o.id, pos: o.pos, seated: !o.exposed })),
+      leaveBoat: () => {
+        const b = this.myBoat;
+        if (b) {
+          const st = b.netState();
+          this.session?.net.send({ t: "unboard", id: b.id, p: st.p, q: st.q });
+          this.exitBoatLocal();
+        } else if (this.myRide) {
+          this.session?.net.send({ t: "unride", id: this.myRide.id });
+          this.exitRideLocal(false);
+        }
+        this.deck = null;
+      },
+      storm: (x, z) => this.perils?.stormAt(x, z) ?? 0,
     });
     settings.subscribe((s) => this.applySettings(s));
     this.clock.start();
@@ -1025,7 +1058,7 @@ export class Game {
         this.pendingBoard = null;
         if (this.myBoat !== boat) this.enterBoat(boat);
         else boat.setMode("local"); // re-claimed after a reconnect: keep rowing
-      }
+      } else if (this.antics?.isDrifting(b.id)) boat.setMode("local"); // cut adrift: we carry her off on the current
     } else if (b.driver) {
       if (this.myBoat === boat) this.exitBoatLocal();
       boat.setMode("remote");
@@ -1086,7 +1119,9 @@ export class Game {
         this.naval?.remoteFire(m.o, m.v, m.pirate);
         break;
       case "ev":
-        if (m.from !== this.myId) this.perils?.onEvent(m.from, m.k, m.a ?? [], m.s);
+        if (m.from === this.myId) break;
+        this.perils?.onEvent(m.from, m.k, m.a ?? [], m.s);
+        this.antics?.onEvent(m.from, m.k, m.a ?? [], m.s);
         break;
       case "engage":
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
@@ -1181,6 +1216,8 @@ export class Game {
 
   private enterBoat(boat: Boat) {
     const p = this.player!;
+    this.antics?.borrowed(boat);
+    boat.capsized = false;
     this.myBoat = boat;
     boat.setMode("local");
     p.mode = "boat";
@@ -1518,6 +1555,7 @@ export class Game {
       }
       this.naval?.update(dt, t, input);
       this.perils?.update(dt, t);
+      this.antics?.update(dt, input);
       const pull = this.perils?.swimPull;
       if (pull && p.mode === "swim") p.teleport(p.pos.x + pull.x * dt, p.pos.y, p.pos.z + pull.z * dt);
       if (this.perils) this.perils.swimPull = null;
@@ -1548,7 +1586,7 @@ export class Game {
       this.cam!.sensitivity = 0.0024 * settings.value.sensitivity * (this.fovNow / baseFov); // steadier when zoomed in
       // first person on foot; third person in a boat (you see yourself paddle), except while looking at a raised map,
       // compass or binoculars; emotes swing the camera out so you can see yourself
-      this.cam!.mode = this.zoomed ? "first" : this.emoting || (seated && !vm.raised) ? "third" : "first";
+      this.cam!.mode = this.zoomed ? "first" : this.emoting || p.anim === "tumble" || (seated && !vm.raised) ? "third" : "first";
       const fp = this.cam!.mode === "first";
       // first person: our own body would fill the view, and we face wherever we look
       this.view!.root.visible = !fp;
@@ -1622,7 +1660,7 @@ export class Game {
     const out: { x: number; z: number; yaw: number; rx: number; rz: number; top: number; pow?: number; d: number }[] = [];
     for (const b of this.boats.values()) {
       const m = b.spec.waterMask;
-      if (!m) continue;
+      if (!m || b.capsized) continue;
       const p = b.group.position;
       const d = Math.hypot(p.x - cam.x, p.z - cam.z);
       const yaw = b.yaw, cz = m.cz ?? 0;
@@ -1794,7 +1832,7 @@ export class Game {
     const p = this.player!.pos;
     let best: Boat | null = null, bd = 3.4;
     for (const b of this.boats.values()) {
-      if (b.driver && b.driver !== this.myId && b.passengerRoom <= 0) continue;
+      if ((b.driver && b.driver !== this.myId && b.passengerRoom <= 0) || b.capsized || this.antics?.isDrifting(b.id)) continue;
       // distance from her side (big hulls: you can climb aboard anywhere along them)
       const l = b.group.worldToLocal(this.tmpV.copy(p));
       const [hx, hy, hz] = b.spec.box ?? [b.spec.radius, b.spec.halfHeight, b.spec.radius];
@@ -2274,6 +2312,7 @@ export class Game {
 
   private interact() {
     if (this.naval?.interact()) return;
+    if (this.antics?.interact()) return;
     if (this.deckInteract()) return;
     if (this.fort && this.player && this.player.pos.distanceTo(this.fort.chest) < 2.8) return this.lootTreasure();
     if (this.nearPirateShip()) return this.stealShip();
@@ -2320,7 +2359,10 @@ export class Game {
   }
 
   private updatePrompt() {
+    this.hud!.promptExtra = this.fishing || this.placing ? null : (this.antics?.qHint() ?? null);
     if (this.fishing || this.placing) return; // fishing / building own the prompt
+    const ap = this.antics?.prompt();
+    if (ap) return this.hud!.setPrompt(ap);
     const naval = this.naval?.prompt();
     if (naval) return this.hud!.setPrompt(naval);
     const dp = this.deckPrompt();

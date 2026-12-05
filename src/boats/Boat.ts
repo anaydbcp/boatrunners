@@ -67,6 +67,8 @@ export class Boat {
   /** the helm lashed while her helmsman is away on deck: the throttle she holds (null = she drifts) */
   lashed: number | null = null;
   speed = 0;
+  /** rolled over (bottom up): nobody can get in until she's righted */
+  capsized = false;
   /** hull points (the server's count) */
   hp: number;
   readonly maxHp: number;
@@ -157,10 +159,11 @@ export class Boat {
     const { x, z, yaw } = this.rest;
     const surf = waveHeight(x, z, t);
     const ground = this.world.heightAt(x, z);
-    const y = Math.max(surf - 0.17, ground);
+    const y = this.capsized ? Math.max(surf + (this.spec.box?.[1] ?? this.spec.halfHeight) * 1.2, ground) : Math.max(surf - 0.17, ground);
     const n = waveNormal(x, z, t);
     const tilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(n[0], n[1], n[2]));
     const q = tilt.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw));
+    if (this.capsized) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI));
     this.body.setNextKinematicTranslation({ x, y, z });
     this.body.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
   }

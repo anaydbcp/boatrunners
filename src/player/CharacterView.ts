@@ -6,6 +6,9 @@ import { PaddleRig } from "./PaddleRig";
 /** Animated Quaternius villager. AnimState names map to clip keys from characters.json. */
 export class CharacterView {
   readonly root = new THREE.Group();
+  /** the body hangs from its middle so a tumble spins it head over heels */
+  private pivot = new THREE.Group();
+  private spin = 0;
   private mixer: THREE.AnimationMixer | null = null;
   private actions: Record<string, THREE.AnimationAction> = {};
   private current: string | null = null;
@@ -51,7 +54,10 @@ export class CharacterView {
     if (charAsset) {
       const c = charAsset.create();
       if (style && style.some((n) => n > 0)) CharacterView.applyStyle(c.root, style);
-      this.root.add(c.root);
+      this.pivot.position.y = 0.9;
+      c.root.position.y = -0.9;
+      this.pivot.add(c.root);
+      this.root.add(this.pivot);
       this.mixer = c.mixer;
       this.actions = c.actions;
       this.play("idle");
@@ -170,6 +176,12 @@ export class CharacterView {
   setAnim(a: AnimState, speed?: number) {
     const prev = this.anim;
     this.anim = a;
+    // flung through the air (a cannon, a shove, a capsize): flail in the fall pose, spinning
+    if (a === "tumble") {
+      this.landTimer = 0;
+      this.play(this.actions.fall ? "fall" : "jump", 0.1);
+      return;
+    }
     // a swing of a tool or weapon is an upper-body move: the legs keep walking / standing underneath it
     if (a === "attack") {
       if (prev !== "attack") this.swing();
@@ -253,6 +265,14 @@ export class CharacterView {
 
   update(dt: number) {
     if (this.landTimer > 0) this.landTimer -= dt;
+    if (this.anim === "tumble") this.spin += dt * 9;
+    else if (this.spin !== 0) {
+      // come upright the short way round
+      const r = Math.atan2(Math.sin(this.spin), Math.cos(this.spin));
+      this.spin = Math.abs(r) < 0.05 ? 0 : r * Math.max(0, 1 - dt * 10);
+    }
+    this.pivot.rotation.x = this.spin;
+    this.pivot.rotation.z = this.anim === "tumble" ? Math.sin(this.spin * 0.6) * 0.8 : 0;
     if (this.swingLeft > 0) {
       this.swingLeft -= dt;
       if (this.swingLeft < 0.1 && !this.swingFading && this.upper) {

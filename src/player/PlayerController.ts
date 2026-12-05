@@ -33,6 +33,15 @@ export class PlayerController {
   private airTime = 0;
   private jumped = false;
   anim: AnimState = "idle";
+  /** flung through the air (horizontal m/s), tumbling with no control until you land or hit the water */
+  fling: { x: number; z: number } | null = null;
+  private flingT = 0;
+  /** seconds left lying winded after a hard landing */
+  dazed = 0;
+  /** the height you were flung from / fell from, and how far you dropped (for cliff dives) */
+  airTop = -Infinity;
+  /** called once when a fall or fling ends in the water: drop height (m) */
+  onSplash: ((drop: number, flung: boolean) => void) | null = null;
 
   constructor(
     private physics: Physics,
@@ -48,6 +57,18 @@ export class PlayerController {
     this.kcc.enableAutostep(0.45, 0.25, false);
     this.kcc.enableSnapToGround(0.4);
     this.kcc.setApplyImpulsesToDynamicBodies(true);
+  }
+
+  /** Throw the player: velocity (m/s). */
+  launch(vx: number, vy: number, vz: number) {
+    if (this.mode === "boat") return;
+    this.mode = "walk";
+    this.vy = vy;
+    this.fling = { x: vx, z: vz };
+    this.flingT = 0;
+    this.grounded = false;
+    this.jumped = true;
+    this.airTop = this.pos.y;
   }
 
   teleport(x: number, y: number, z: number) {
@@ -80,15 +101,33 @@ export class PlayerController {
     const waterDepth = surface - ground;
 
     // mode switching
-    if (this.mode === "walk" && waterDepth > 1.35 && this.pos.y < surface - 1.05) this.mode = "swim";
-    else if (this.mode === "swim" && (waterDepth < 1.2 || (this.grounded && this.pos.y > surface - 1.0))) this.mode = "walk";
+    const wasAir = this.mode === "walk" && !this.grounded;
+    if (this.mode === "walk" && waterDepth > 1.35 && this.pos.y < surface - 1.05) {
+      this.mode = "swim";
+      // into the water from on high (a dive, a shove off the dock, a cannon)
+      if (wasAir && this.airTop > -Infinity) this.onSplash?.(this.airTop - surface, !!this.fling);
+      this.fling = null;
+      this.airTop = -Infinity;
+    } else if (this.mode === "swim" && (waterDepth < 1.2 || (this.grounded && this.pos.y > surface - 1.0))) this.mode = "walk";
+    if (this.dazed > 0) this.dazed -= dt;
+    const stunned = !!this.fling || this.dazed > 0;
 
     let dx = 0, dy = 0, dz = 0;
-    if (this.mode === "walk") {
-      const spd = sprint ? SPRINT : WALK;
+    if (this.mode === "walk" && this.fling) {
+      // flying: no control, a little air drag
+      this.flingT += dt;
+      dx = this.fling.x * dt;
+      dz = this.fling.z * dt;
+      const drag = Math.max(0, 1 - dt * 0.12);
+      this.fling.x *= drag;
+      this.fling.z *= drag;
+      this.vy += GRAVITY * dt;
+      dy = this.vy * dt;
+    } else if (this.mode === "walk") {
+      const spd = stunned ? 0 : sprint ? SPRINT : WALK;
       dx = wx * spd * dt;
       dz = wz * spd * dt;
-      if (this.grounded) {
+      if (this.grounded && !stunned) {
         this.vy = Math.max(this.vy, -2);
         if (input.pressed("Space") || input.padPressed.a) {
           this.vy = JUMP_V;
@@ -123,9 +162,20 @@ export class PlayerController {
     }
     this.body.setNextKinematicTranslation(next);
     this.pos.set(next.x, next.y - CENTER, next.z);
+    // a fling ends where you land (winded for a moment)
+    if (this.fling && this.flingT > 0.2 && this.grounded) {
+      this.fling = null;
+      this.dazed = 0.9;
+      this.airTop = -Infinity;
+    }
+    // track how high a fall started (cliff dives score on it)
+    if (this.mode === "walk") {
+      if (this.grounded && !this.fling) this.airTop = -Infinity;
+      else if (this.airTop === -Infinity && this.vy <= 0) this.airTop = this.pos.y;
+    }
 
     // facing
-    if (wlen > 0.05) {
+    if (wlen > 0.05 && !stunned) {
       const target = Math.atan2(-wx, -wz);
       let d = target - this.yaw;
       d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -138,7 +188,8 @@ export class PlayerController {
     this.airTime = this.grounded ? 0 : this.airTime + dt;
     if (this.grounded && this.vy <= 0) this.jumped = false;
     const airborne = this.mode === "walk" && !this.grounded && (this.jumped || this.airTime > 0.18);
-    if (this.mode === "swim") this.anim = this.speed > 0.4 ? "swim" : "swim_idle";
+    if (this.fling || this.dazed > 0.35) this.anim = "tumble";
+    else if (this.mode === "swim") this.anim = this.speed > 0.4 ? "swim" : "swim_idle";
     else if (airborne) this.anim = this.vy > 0 && this.jumped ? "jump" : "fall";
     else if (this.speed > 5.6) this.anim = "run";
     else if (this.speed > 0.4) this.anim = "walk";

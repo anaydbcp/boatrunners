@@ -143,7 +143,10 @@ export class Hud {
     this.el.classList.toggle("fp", on);
   }
 
+  /** a second action that applies wherever you are (shown after the main prompt) */
+  promptExtra: string | null = null;
   setPrompt(text: string | null) {
+    if (this.promptExtra && !(text && text.includes(this.promptExtra))) text = text ? `${text} · ${this.promptExtra}` : this.promptExtra;
     this.prompt.textContent = text ?? "";
     this.prompt.classList.toggle("show", !!text);
   }
