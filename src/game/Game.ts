@@ -70,6 +70,7 @@ import { HUNTER_ID, Naval } from "./Naval";
 import { Perils } from "./Perils";
 import { Antics } from "./Antics";
 import { Finds } from "./Finds";
+import { Minigames } from "./Minigames";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
 import { BuildPanel } from "../ui/BuildPanel";
@@ -196,6 +197,7 @@ export class Game {
   private perils: Perils | null = null;
   private antics: Antics | null = null;
   private finds: Finds | null = null;
+  private games: Minigames | null = null;
   /** the sleep overlay while you're in bed */
   private sleeping: HTMLElement | null = null;
   private wakeKey: ((e: KeyboardEvent) => void) | null = null;
@@ -456,6 +458,22 @@ export class Game {
       send: (m) => this.session?.net.send(m),
       chat: (text) => this.hud?.chat("", text, true),
     });
+    this.games = new Minigames({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      audio: this.audio,
+      now: () => (this.session ? this.session.net.now() : Date.now()),
+      myId: () => this.myId,
+      myName: () => this.session?.welcome.you.name ?? "You",
+      player: () => this.player,
+      myBoat: () => this.myBoat,
+      myRide: () => this.myRide,
+      hud: () => this.hud,
+      inv: () => this.inv,
+      send: (m) => this.session?.net.send(m),
+      nameOf: (id) => this.remotes?.nameOf(id) ?? this.summary?.members.find((m) => m.id === id)?.name ?? "Someone",
+      chat: (text) => this.hud?.chat("", text, true),
+    });
     this.antics = new Antics({
       audio: this.audio,
       myId: () => this.myId,
@@ -603,6 +621,7 @@ export class Game {
     for (const [i, y] of YARDS.entries()) this.dressing.stations.push({ kind: "shipwright", sid: `yard_${i}`, yard: i, x: y.x, y: this.world.heightAt(y.x, y.z), z: y.z });
 
     this.player = new PlayerController(this.physics, this.world);
+    this.player.onSplash = (drop, flung, flips, flop) => this.games?.splash(drop, flung, flips, flop);
     this.myLook = loadLook(this.myId);
     const mine = this.charFor(this.myId, this.myLook);
     this.view = new CharacterView(mine.asset, loadStyle());
@@ -1143,6 +1162,7 @@ export class Game {
         this.perils?.onEvent(m.from, m.k, m.a ?? [], m.s);
         this.antics?.onEvent(m.from, m.k, m.a ?? [], m.s);
         this.finds?.onEvent(m.k, m.s);
+        this.games?.onEvent(m.from, m.k, m.a ?? []);
         break;
       case "engage":
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
@@ -1578,6 +1598,7 @@ export class Game {
       this.perils?.update(dt, t);
       this.antics?.update(dt, input);
       this.finds?.update(dt);
+      this.games?.update(dt);
       const pull = this.perils?.swimPull;
       if (pull && p.mode === "swim") p.teleport(p.pos.x + pull.x * dt, p.pos.y, p.pos.z + pull.z * dt);
       if (this.perils) this.perils.swimPull = null;
@@ -2074,6 +2095,7 @@ export class Game {
         const fresh = MainlandNature.inMainland(f.at.x, f.at.z) && f.at.x < coastX(f.at.z) - 25;
         const id: ItemId = fresh ? (r < 0.55 + 0.1 * better ? "snakehead" : "catfish") : r < 0.05 + 0.12 * far ? "tuna" : r < 0.25 + 0.2 * far ? "squid" : "fish";
         const added = this.inv!.add(id, 1);
+        if (added) this.games?.caught(id);
         this.audio.splash(true);
         return this.endFishing(added ? `${ITEMS[id].icon} Caught a ${ITEMS[id].name.toLowerCase()}!` : "Your fish basket is full.");
       }

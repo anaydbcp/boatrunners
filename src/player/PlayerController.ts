@@ -40,8 +40,11 @@ export class PlayerController {
   dazed = 0;
   /** the height you were flung from / fell from, and how far you dropped (for cliff dives) */
   airTop = -Infinity;
-  /** called once when a fall or fling ends in the water: drop height (m) */
-  onSplash: ((drop: number, flung: boolean) => void) | null = null;
+  /** called once when a fall or fling ends in the water: drop height (m), flips turned, still mid-flip (a flop) */
+  onSplash: ((drop: number, flung: boolean, flips: number, flop: boolean) => void) | null = null;
+  /** somersaults turned in this fall (Space in mid-air), and time left in the current one */
+  flips = 0;
+  private flipT = 0;
 
   constructor(
     private physics: Physics,
@@ -105,8 +108,10 @@ export class PlayerController {
     if (this.mode === "walk" && waterDepth > 1.35 && this.pos.y < surface - 1.05) {
       this.mode = "swim";
       // into the water from on high (a dive, a shove off the dock, a cannon)
-      if (wasAir && this.airTop > -Infinity) this.onSplash?.(this.airTop - surface, !!this.fling);
+      if (wasAir && this.airTop > -Infinity) this.onSplash?.(this.airTop - surface, !!this.fling, this.flips, this.flipT > 0.15);
       this.fling = null;
+      this.flips = 0;
+      this.flipT = 0;
       this.airTop = -Infinity;
     } else if (this.mode === "swim" && (waterDepth < 1.2 || (this.grounded && this.pos.y > surface - 1.0))) this.mode = "walk";
     if (this.dazed > 0) this.dazed -= dt;
@@ -124,6 +129,12 @@ export class PlayerController {
       this.vy += GRAVITY * dt;
       dy = this.vy * dt;
     } else if (this.mode === "walk") {
+      // a somersault off a cliff (Space in mid-air, once you're properly falling)
+      if (this.flipT > 0) this.flipT -= dt;
+      if (!this.grounded && !stunned && this.airTime > 0.3 && this.flipT <= 0 && (input.pressed("Space") || input.padPressed.a)) {
+        this.flipT = 0.7;
+        this.flips++;
+      }
       const spd = stunned ? 0 : sprint ? SPRINT : WALK;
       dx = wx * spd * dt;
       dz = wz * spd * dt;
@@ -170,7 +181,11 @@ export class PlayerController {
     }
     // track how high a fall started (cliff dives score on it)
     if (this.mode === "walk") {
-      if (this.grounded && !this.fling) this.airTop = -Infinity;
+      if (this.grounded && !this.fling) {
+        this.airTop = -Infinity;
+        this.flips = 0;
+        this.flipT = 0;
+      }
       else if (this.airTop === -Infinity && this.vy <= 0) this.airTop = this.pos.y;
     }
 
@@ -188,7 +203,7 @@ export class PlayerController {
     this.airTime = this.grounded ? 0 : this.airTime + dt;
     if (this.grounded && this.vy <= 0) this.jumped = false;
     const airborne = this.mode === "walk" && !this.grounded && (this.jumped || this.airTime > 0.18);
-    if (this.fling || this.dazed > 0.35) this.anim = "tumble";
+    if (this.fling || this.dazed > 0.35 || this.flipT > 0) this.anim = "tumble";
     else if (this.mode === "swim") this.anim = this.speed > 0.4 ? "swim" : "swim_idle";
     else if (airborne) this.anim = this.vy > 0 && this.jumped ? "jump" : "fall";
     else if (this.speed > 5.6) this.anim = "run";
