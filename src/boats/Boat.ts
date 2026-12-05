@@ -55,6 +55,39 @@ export type BoatMode = "idle" | "local" | "remote";
 /** Boats you paddle (the rest are sailed / steered from the helm). */
 export const PADDLED = new Set<BoatKind>(["rowboat", "thung_chai"]);
 
+/**
+ * Oars: there's no "go forward" key. A pulls the port (left) oar, D the starboard (right) one: both together to go
+ * straight, one alone swings the bow the other way. Hold S to back water instead (S alone backs both).
+ * Gamepad: left / right trigger, stick down to back.
+ *
+ * Each side of a hull has its benches: one rower per bench pulls her at full strength. A small boat is one bench, so
+ * one person rows her well; a big ship rowed by her helmsman alone crawls (the helm and the sail are worth
+ * HELM_PULL rowers), and everyone aboard who pulls an oar (passengers, same keys) adds to their side.
+ */
+export const BENCHES: Record<BoatKind, number> = { thung_chai: 1, rowboat: 1, sailboat: 1, junk: 2, sloop: 2, war_junk: 3 };
+/** what the helmsman's own pull is worth on a decked ship (the sail does some of the work) */
+const HELM_PULL = 1.2;
+
+export interface Oars {
+  /** -1 backing water … 0 shipped … +1 pulling */
+  port: number;
+  stbd: number;
+}
+
+export function readOars(input: Input): Oars {
+  const back = input.isDown("KeyS") || input.isDown("ArrowDown") || input.pad.ly > 0.5;
+  const port = input.isDown("KeyA") || input.isDown("ArrowLeft") || input.pad.lt > 0.3 ? 1 : 0;
+  const stbd = input.isDown("KeyD") || input.isDown("ArrowRight") || input.pad.rt > 0.3 ? 1 : 0;
+  if (back && !port && !stbd) return { port: -1, stbd: -1 };
+  return back ? { port: -port, stbd: -stbd } : { port, stbd };
+}
+
+/** A side's rowers (in benches' worth) to how hard that side pulls: past a full bench, extra hands help less. */
+function sidePower(rowers: number, benches: number) {
+  const x = Math.abs(rowers) / benches;
+  return Math.sign(rowers) * Math.min(1.8, x <= 1 ? x : 1 + (x - 1) * 0.6);
+}
+
 /** A physical boat. Driver simulates it (dynamic body); everyone else interpolates network snapshots. */
 export class Boat {
   readonly id: string;
@@ -72,6 +105,11 @@ export class Boat {
   private curQ = new THREE.Quaternion();
   throttle = 0;
   turn = 0;
+  /** this step's rowers per side (helm + crew, in rowers) and the side power they make (for the oar gauge) */
+  rowers: Oars = { port: 0, stbd: 0 };
+  power: Oars = { port: 0, stbd: 0 };
+  /** crew pulling oars (passengers' input, relayed to the helmsman): pid → their oars and when they last said */
+  private crewOars = new Map<string, Oars & { at: number }>();
   /** the helm lashed while her helmsman is away on deck: the throttle she holds (null = she drifts) */
   lashed: number | null = null;
   speed = 0;
@@ -221,13 +259,24 @@ export class Boat {
       const lx = lin.x - f.x * along, lz = lin.z - f.z * along;
       b.addForce({ x: -lx * s.lateralDrag * wet, y: 0, z: -lz * s.lateralDrag * wet }, true);
     }
-    // paddling
-    let throttle = 0, turn = 0;
+    // rowing: the helmsman's oars, plus every crewmate pulling
+    const helm = this.spec.deck ? HELM_PULL : 1;
+    let port = 0, stbd = 0;
     if (input) {
-      const ax = input.moveAxis();
-      throttle = ax.y;
-      turn = -ax.x;
-    } else if (this.lashed !== null) throttle = this.lashed;
+      const o = readOars(input);
+      port = o.port * helm;
+      stbd = o.stbd * helm;
+    } else if (this.lashed !== null) port = stbd = this.lashed * helm;
+    for (const c of this.crew()) {
+      port += c.port;
+      stbd += c.stbd;
+    }
+    const benches = BENCHES[s.kind] ?? 1;
+    const P = sidePower(port, benches), S = sidePower(stbd, benches);
+    this.rowers = { port, stbd };
+    this.power = { port: P, stbd: S };
+    // both sides pulling drive her ahead; one side more than the other swings the bow away from it
+    const throttle = (P + S) / 2, turn = (S - P) * 0.8;
     this.throttle = throttle;
     this.turn = turn;
     // in the water: paddle; aground: push off with the paddle (weaker) so you can't get stranded
@@ -237,9 +286,7 @@ export class Boat {
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
       fwd.y = 0;
       fwd.normalize();
-      // paddled boats: everyone aboard rows, so a second (and third) paddler adds real speed
-      const crew = this.paddled ? 1 + Math.min(2, this.passengers.length) * 0.4 : 1;
-      const thrust = (throttle > 0 ? s.thrust * this.sailMul : s.reverse) * throttle * boost * grip * crew;
+      const thrust = (throttle > 0 ? s.thrust * this.sailMul : s.reverse) * throttle * boost * grip;
       b.addForce({ x: fwd.x * thrust, y: 0, z: fwd.z * thrust }, true);
       b.addTorque({ x: 0, y: turn * s.turnTorque * boost * grip, z: 0 }, true);
     }
@@ -248,6 +295,22 @@ export class Boat {
     const k = s.uprightK ?? 260;
     const corr = new THREE.Vector3().crossVectors(up, new THREE.Vector3(0, 1, 0)).multiplyScalar(k);
     b.addTorque({ x: corr.x - ang.x * (k / 8.7), y: 0, z: corr.z - ang.z * (k / 8.7) }, true);
+  }
+
+  /** A crewmate's oars (relayed from them to the helmsman). */
+  setCrewOars(pid: string, port: number, stbd: number) {
+    const c = (n: number) => Math.max(-1, Math.min(1, Math.round(n)));
+    this.crewOars.set(pid, { port: c(port), stbd: c(stbd), at: performance.now() });
+  }
+
+  /** Crew pulling right now: aboard, and heard from in the last couple of seconds. */
+  crew(): Oars[] {
+    const now = performance.now(), out: Oars[] = [];
+    for (const [pid, o] of this.crewOars) {
+      if (now - o.at > 2500 || !this.passengers.includes(pid)) this.crewOars.delete(pid);
+      else if (o.port || o.stbd) out.push(o);
+    }
+    return out;
   }
 
   /** Render-time update (interpolation + visuals). */

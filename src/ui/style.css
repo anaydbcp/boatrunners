@@ -443,3 +443,17 @@ kbd { font: 700 10px/1 "Be Vietnam Pro", sans-serif; padding: 2px 5px; border-ra
 .dive-fade.on { opacity: 1; }
 .game-pill { position: fixed; top: 272px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px; background: rgba(28, 22, 14, 0.72); color: #fff1cf; font: 600 14px/1.45 system-ui, sans-serif; text-align: center; pointer-events: none; opacity: 0; transition: opacity 0.3s; z-index: 6; max-width: 80vw; }
 .game-pill.show { opacity: 1; }
+
+/* rowing: port and starboard oars (OarGauge) */
+.oar-gauge { position: absolute; left: 50%; bottom: 132px; transform: translateX(-50%); display: none; align-items: center; gap: 10px; padding: 5px 12px;
+  border-radius: 99px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; pointer-events: none; }
+.oar-gauge.show { display: flex; }
+.oar-side { display: flex; align-items: center; gap: 6px; }
+.oar-side b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--line); font-size: 11px; }
+.oar-side span { color: var(--ink-dim); }
+.oar-bar { width: 70px; height: 8px; border-radius: 4px; background: rgba(0,0,0,.35); overflow: hidden; display: flex; }
+.oar-side:not(.stbd) .oar-bar { justify-content: flex-end; }
+.oar-bar i { display: block; height: 100%; width: 0; background: #7fd18b; transition: width .12s; }
+.oar-bar i.back { background: #e7a94a; }
+.oar-bar i.over { background: #b6f0a0; box-shadow: 0 0 6px #b6f0a0; }
+.oar-mid { min-width: 64px; text-align: center; font-weight: 700; white-space: nowrap; }

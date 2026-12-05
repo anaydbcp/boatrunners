@@ -1,3 +1,4 @@
+import { OarGauge } from "./OarGauge";
 // In-game HUD: compass, location banner, interaction prompt, online list, chat, toasts, debug coords.
 import type { WorldSummary } from "../../shared/protocol";
 
@@ -20,6 +21,9 @@ export class Hud {
   chatOpen = false;
   onChat?: (text: string) => void;
   onChatClosed?: () => void;
+
+  /** rowing: the port / starboard oar gauge */
+  readonly oars: OarGauge;
 
   constructor(parent: HTMLElement) {
     this.el = document.createElement("div");
@@ -44,6 +48,7 @@ export class Hud {
         .map((d, i) => `<b style="transform: rotate(${i * 90}deg) translate(-50%, -46px)">${d}</b>`)
         .join("")}</div><div class="needle"></div><div class="deg"></div></div>`;
     parent.appendChild(this.el);
+    this.oars = new OarGauge(this.el);
     const q = (s: string) => this.el.querySelector(s) as HTMLElement;
     this.compass = q(".compass");
     this.strip = q(".compass-strip");

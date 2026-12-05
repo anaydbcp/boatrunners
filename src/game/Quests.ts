@@ -41,7 +41,7 @@ const FIRST_STEPS: TutorialStep[] = [
   { text: "Open your bag (Tab)", done: (q) => q.flags.has("bag") },
   { text: "Make an axe at the crafting table in the square (E), then hold it and left click trees to chop them", done: (q) => q.inv.count("axe") > 0, at: { label: "Crafting table", station: "crafting", near: PLACES.village } },
   { text: "Read the guild's quest board in the square (E)", done: (q) => q.flags.has("board"), at: { label: "Quest board", station: "quests", near: PLACES.village } },
-  { text: "Row out in your boat: E at the dock, W/S to row, A/D to steer", done: (q) => q.flags.has("boat"), at: { label: "Your boat at the dock", ...PLACES.harbour } },
+  { text: "Row out in your boat: E at the dock, then A and D pull the left and right oars (both to go straight)", done: (q) => q.flags.has("boat"), at: { label: "Your boat at the dock", ...PLACES.harbour } },
 ];
 
 /** Chapter 2: across the strait to the mainland, and the rice economy. */
