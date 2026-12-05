@@ -1,7 +1,7 @@
 import { DYE_COLORS, HAIR_COLORS, LOOKS, SKIN_TONES, type LookId, type LookStyle, type PlayerIdentity, type WorldSummary } from "../../shared/protocol";
 import type { CharacterAsset } from "../assets/Assets";
 import { api, SERVER_URL } from "../net/api";
-import { exportIdentity, importIdentity, loadLook, loadStyle, prefGet, prefSet, saveIdentity, saveLook, saveStyle } from "../net/identity";
+import { clearCharacter, exportIdentity, importIdentity, loadLook, loadStyle, prefGet, prefSet, saveIdentity, saveLook, saveStyle } from "../net/identity";
 import { esc } from "./Hud";
 import { LookPreview } from "./LookPreview";
 
@@ -34,7 +34,7 @@ export class MainMenu {
   private status: string | null = "Preparing the island…";
   /** two-step confirmation for destructive world actions: which world, and leave or delete */
   private confirm: { id: string; act: "leave" | "delete" } | null = null;
-  private account: "closed" | "backup" | "restore" = "closed";
+  private account: "closed" | "backup" | "restore" | "clear" = "closed";
 
   /** Shown under the title while the island is still loading behind the menu. */
   setStatus(msg: string | null) {
@@ -164,7 +164,11 @@ export class MainMenu {
 
   private accountHtml() {
     if (this.account === "closed")
-      return `<div class="row account-row"><button class="ghost small" data-act="account">💾 Save your character</button><button class="ghost small" data-act="restore">📂 Load a character</button></div>`;
+      return `<div class="row account-row"><button class="ghost small" data-act="account">💾 Save your character</button><button class="ghost small" data-act="restore">📂 Load a character</button><button class="ghost small" data-act="clear">🗑 Clear character</button></div>`;
+    if (this.account === "clear")
+      return `<div class="panel account"><b>Clear character data</b>
+        <div class="muted small">This wipes the character from this browser: name, look, solo save and local progress (journal, quests, treasure maps, looted chests). You start over as a new character. Your settings stay. To keep this character, save its code first (💾): it can be loaded again later.</div>
+        <div class="row"><button class="ghost small danger" data-act="clear-go">Clear it</button><button class="ghost small" data-act="account-close">Cancel</button></div></div>`;
     if (this.account === "backup")
       return `<div class="panel account"><b>Save your character</b>
         <div class="muted small">This code is your character: your worlds and saves go with it. Copy it somewhere safe, and use "Load a character" on another browser or device to carry on there. Anyone with it can play as you, so don't share it.</div>
@@ -207,9 +211,14 @@ export class MainMenu {
       }
       return this.refresh();
     }
-    if (act === "account" || act === "restore" || act === "account-close") {
-      this.account = act === "account" ? "backup" : act === "restore" ? "restore" : "closed";
+    if (act === "account" || act === "restore" || act === "clear" || act === "account-close") {
+      this.account = act === "account" ? "backup" : act === "restore" ? "restore" : act === "clear" ? "clear" : "closed";
       return this.render();
+    }
+    if (act === "clear-go") {
+      clearCharacter();
+      location.reload();
+      return;
     }
     if (act === "copycode") {
       await navigator.clipboard?.writeText(exportIdentity(this.me)).catch(() => {});

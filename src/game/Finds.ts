@@ -288,7 +288,7 @@ export class Finds {
     this.give(got, f.kind === "barrel" ? "🛢️ You haul in a floating barrel:" : "📦 You haul in a drifting crate:");
   }
 
-  private openBottle() {
+  openBottle() {
     // a map one time in three (and always when you have none)
     if (Math.random() < 0.38 || (this.treasures.length === 0 && Math.random() < 0.6)) {
       const t = this.newTreasure();
@@ -495,7 +495,7 @@ export class Finds {
   }
 }
 
-function glintTexture(): THREE.Texture {
+export function glintTexture(): THREE.Texture {
   const c = document.createElement("canvas");
   c.width = c.height = 64;
   const x = c.getContext("2d")!;

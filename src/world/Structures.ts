@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import { BP as BLUEPRINTS, type BlueprintId, type Structure } from "../../shared/buildings";
-import { composeHouse, DEFAULT_CONV, houseShell, StaticBatch } from "./Builder";
+import { composeHouse, DEFAULT_CONV, houseShell, raisedFooting, StaticBatch } from "./Builder";
 import { mergeStatic } from "./mergeStatic";
 import type { Terrain } from "./Terrain";
 import { waveHeight } from "./waves";
@@ -132,12 +132,22 @@ export class Structures {
   }
 
   /** Ground height a structure sits at: the lowest corner of its footprint (docks: fixed deck height). */
-  baseY(kind: BlueprintId, x: number, z: number) {
+  baseY(kind: BlueprintId, x: number, z: number, yaw = 0) {
     if (BLUEPRINTS[kind].water) return 0;
     const r = BLUEPRINTS[kind].r * 0.6;
     let h = Infinity;
     for (const [ox, oz] of [[0, 0], [r, r], [-r, r], [r, -r], [-r, -r]]) h = Math.min(h, this.terrain.heightAt(x + ox, z + oz));
-    return h;
+    // a home on a slope is raised on a stone plinth until its floor clears the uphill side (so every home can be
+    // walked into: see footing())
+    const lift = this.floorLift(kind, h, yaw, x, z);
+    return lift !== null && lift > 0.26 ? h + lift - 0.26 : h;
+  }
+
+  /** The plinth and front steps under a raised home (Builder.raisedFooting), in its local frame. */
+  footing(kind: BlueprintId, base: number, yaw: number, x: number, z: number) {
+    if (kind !== "hut" && kind !== "house") return null;
+    const c = Math.cos(yaw), n = Math.sin(yaw);
+    return raisedFooting(HOUSE_DIMS[kind], this.floorY(kind, base, yaw, x, z), (lx, lz) => base - this.terrain.heightAt(x + lx * c + lz * n, z - lx * n + lz * c));
   }
 
   /** Is this home's site level enough to walk into (the floor isn't buried under the uphill side)? */
@@ -216,6 +226,7 @@ export class Structures {
       for (let i = 0; i < spec.w; i++)
         for (let j = 0; j < spec.d; j++) batch.add("medieval/Floor_UnevenBrick", new THREE.Vector3(-spec.w + 1 + i * 2, -0.02, -spec.d + 1 + j * 2), 0, 1, m);
       await composeHouse(batch, { ...spec }, m, DEFAULT_CONV);
+      for (const p of this.footing(kind, base, yaw, x, z)?.pieces ?? []) batch.addScaled(p.path, p.pos, p.yaw, p.scale, m);
     } else {
       const deck = kind === "dock" ? DOCK_DECK : 0;
       for (const [path, px, py, pz, pyaw, sc] of pieces(kind)) batch.add(path, new THREE.Vector3(px, py + deck, pz), pyaw, sc ?? 1, m);
@@ -223,7 +234,7 @@ export class Structures {
   }
 
   async add(s: Structure): Promise<BuiltStructure> {
-    const base = this.baseY(s.kind, s.x, s.z);
+    const base = this.baseY(s.kind, s.x, s.z, s.yaw);
     const group = await this.makeGroup(s.kind, base, s.yaw, s.x, s.z);
     this.group.add(group);
     return this.register(s, base, group);
@@ -232,7 +243,7 @@ export class Structures {
   /** Many fixed structures (a whole town) merged into one batch: a handful of draw calls instead of hundreds. */
   async addMany(list: Structure[]): Promise<BuiltStructure[]> {
     const batch = new StaticBatch(this.assets);
-    const bases = list.map((s) => this.baseY(s.kind, s.x, s.z));
+    const bases = list.map((s) => this.baseY(s.kind, s.x, s.z, s.yaw));
     await Promise.all(list.map((s, i) => (s.kind === "noticeboard" ? null : this.fill(batch, s.kind, bases[i], s.yaw, s.x, s.z))));
     const group = await batch.build("structures:batch");
     list.forEach((s, i) => s.kind === "noticeboard" && group.add(this.placedBoard(bases[i], s.yaw, s.x, s.z)));
@@ -253,6 +264,10 @@ export class Structures {
           for (const [bx, by, bz, ex, ey, ez] of houseShell({ ...HOUSE_DIMS[s.kind], floorY: this.floorY(s.kind, base, s.yaw, s.x, s.z) })) {
             const c = new THREE.Vector3(bx, by, bz).applyQuaternion(q);
             this.physics.world.createCollider(R.ColliderDesc.cuboid(ex, ey, ez).setTranslation(s.x + c.x, base + c.y, s.z + c.z).setRotation(q), body);
+          }
+          for (const bx of this.footing(s.kind, base, s.yaw, s.x, s.z)?.boxes ?? []) {
+            const c = bx.c.clone().applyQuaternion(q);
+            this.physics.world.createCollider(R.ColliderDesc.cuboid(bx.h.x, bx.h.y, bx.h.z).setTranslation(s.x + c.x, base + c.y, s.z + c.z).setRotation(q.clone().multiply(bx.q)), body);
           }
         } else if (s.kind === "hut") box(2, 1.8, 3, 1.8);
         else box(3, 3.4, 4, 3.4);

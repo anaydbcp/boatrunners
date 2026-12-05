@@ -60,6 +60,21 @@ export function importIdentity(code: string): PlayerIdentity | null {
   }
 }
 
+/**
+ * Wipe this browser's character: its identity (a fresh one is made on the next load), name, look, solo save and all
+ * the local progress kept in prefs (journal, quests, treasure maps, looted chests…). Settings are kept. The old
+ * character still exists for anyone holding its save code.
+ */
+export function clearCharacter() {
+  const s = store();
+  if (!s) return;
+  try {
+    for (const k of Object.keys(s)) if (k.startsWith("br_") && k !== "br_settings_v1") s.removeItem(k);
+  } catch {
+    /* ignore */
+  }
+}
+
 /** The player's chosen appearance, or a default villager picked from their id. */
 export function loadLook(id: string): LookId {
   const v = prefGet("look");

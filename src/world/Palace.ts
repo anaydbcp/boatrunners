@@ -14,6 +14,8 @@ import { RAPIER as R, type Physics } from "../engine/physics";
 import type { Assets } from "../assets/Assets";
 import type { CastleSpec } from "./mainland";
 import { GATE_TOP, HALL, layoutOf, RAMPART, TER, type Layout } from "./castleLayout";
+import { houseShell, raisedFooting } from "./Builder";
+import type { Home } from "./Interiors";
 import { Colliders, KitBatch, kitMaterials, roofRise, roofSeat, tint, tiledRoof, type PaletteId } from "./castleKit";
 import { mergeStatic } from "./mergeStatic";
 import { mulberry32 } from "./noise";
@@ -51,6 +53,10 @@ export class Palace {
   private tilesTown!: THREE.Material;
   private wood!: THREE.Material;
   built = false;
+  /** the village houses you can walk into (Interiors furnishes them, Doors hangs their doors), world frame */
+  readonly homes: Home[] = [];
+  /** the highest ground under the last site() checked */
+  private siteHi = 0;
   /** world-space spots for the courtyard market and the notice board (kept for town.ts) */
   readonly spots: { market: THREE.Vector3; board: THREE.Vector3; lanterns: THREE.Vector3[] };
 
@@ -859,7 +865,7 @@ export class Palace {
    * A house of kit walls under an upswept tiled roof: `wT` × `dT` tiles (2 m), front (+z local) with a door, one or
    * two storeys, posts at the corners. Placed at castle-local (x, y, z) turned yaw. `ruin`: broken walls, no roof.
    */
-  private house(b: KitBatch, x: number, y: number, z: number, yaw: number, wT: number, dT: number, floors: number, roofMat: THREE.Material, pal: PaletteId, collide: boolean, ruin = false, rnd = this.rnd) {
+  private house(b: KitBatch, x: number, y: number, z: number, yaw: number, wT: number, dT: number, floors: number, roofMat: THREE.Material, pal: PaletteId, collide: boolean, ruin = false, rnd = this.rnd, walkIn = false) {
     const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(up, yaw), new THREE.Vector3(1, 1, 1));
     const hw = wT, hd = dT; // half extents in m (tiles are 2 m)
     const add = (path: string, lx: number, ly: number, lz: number, lyaw: number, sx = 1, sy = 1, sz = 1) => {
@@ -893,7 +899,11 @@ export class Palace {
             add(W("Window_Wide_Flat1"), lx, fy, lz, s.out);
             if (rnd() < 0.7) add(W(rnd() < 0.6 ? "WindowShutters_Wide_Flat_Open" : "WindowShutters_Wide_Flat_Closed"), lx, fy, lz, s.out);
           }
-          if (isDoor && !ruin) add(W("Door_1_Round"), lx - 0.55, fy, lz - 0.1, s.out + (rnd() < 0.5 ? -1.2 : 0));
+          if (isDoor && !ruin) {
+            const swing = rnd() < 0.5 ? -1.2 : 0;
+            // (a walk-in house's door opens and shuts: world/Doors.ts draws it)
+            if (!walkIn) add(W("Door_1_Round"), lx - 0.55, fy, lz - 0.1, s.out + swing);
+          }
         }
       for (const [cx, cz] of [[hw, -hd], [-hw, -hd], [-hw, hd], [hw, hd]]) if (!ruin || rnd() < 0.5) add(W("Corner_Exterior_Wood"), cx, fy, cz, 0, 1.4, 1, 1.4);
     }
@@ -914,7 +924,29 @@ export class Palace {
       for (let i = 0; i < 4; i++) add(P(i % 2 ? "Vase_Rubble_Medium" : "Crate_Wooden"), (rnd() - 0.5) * hw * 1.6, 0, (rnd() - 0.5) * hd * 1.6, rnd() * 6, 1.2, i % 2 ? 1.4 : 0.6, 1.2);
       add(W("Roof_Log"), (rnd() - 0.5) * hw, -3.6, (rnd() - 0.5) * hd, rnd() * 6, 0.8, 0.8, 0.8);
     }
-    if (collide) this.col.box(x, y, z, hw, ruin ? 0.8 : top / 2 + 0.5, hd, yaw);
+    if (walkIn && !ruin) {
+      // boards inside, hollow walls with a doorway, a plinth and steps where the plot slopes away, and a Home for
+      // the furniture and the door
+      for (let i = 0; i < wT; i++) for (let j = 0; j < dT; j++) add(W("Floor_WoodLight"), -hw + 1 + i * 2, 0.04, -hd + 1 + j * 2, 0);
+      const c = Math.cos(yaw), sn = Math.sin(yaw);
+      const toCastle = (lx: number, lz: number) => [x + lx * c + lz * sn, z - lx * sn + lz * c] as const;
+      const foot = raisedFooting({ w: wT, d: dT }, 0.04, (lx, lz) => {
+        const [px, pz] = toCastle(lx, lz);
+        return y - this.ground(px, pz);
+      });
+      for (const p of foot.pieces) add(p.path, p.pos.x, p.pos.y, p.pos.z, p.yaw, p.scale.x, p.scale.y, p.scale.z);
+      const q = new THREE.Quaternion().setFromAxisAngle(up, yaw);
+      for (const [bx, by, bz, ex, ey, ez] of houseShell({ w: wT, d: dT, floors, floorY: 0.04 })) {
+        const [px, pz] = toCastle(bx, bz);
+        this.col.box(px, y + by - ey, pz, ex, ey, ez, yaw);
+      }
+      for (const bx of foot.boxes) {
+        const [px, pz] = toCastle(bx.c.x, bx.c.z);
+        this.col.list.push({ c: new THREE.Vector3(px, y + bx.c.y, pz), h: bx.h.clone(), q: q.clone().multiply(bx.q) });
+      }
+      const w = this.world(x, y, z);
+      this.homes.push({ key: `${this.spec.id}_h${this.homes.length}`, x: w.x, z: w.z, base: w.y, yaw: this.spec.yaw + yaw, w: wT, d: dT, floors, seed: Math.floor(Math.abs(w.x * 31 + w.z * 17)), floorY: 0.04 });
+    } else if (collide) this.col.box(x, y, z, hw, ruin ? 0.8 : top / 2 + 0.5, hd, yaw);
   }
 
   // ---------------------------------------------------------------- outside the walls
@@ -938,6 +970,7 @@ export class Palace {
       if (this.heightAt(w.x, w.z) < 0.8) return null;
     }
     if (hi - lo > 1.4) return null;
+    this.siteHi = hi;
     return lo;
   }
 
@@ -950,10 +983,12 @@ export class Palace {
     const put = (x: number, z: number, yaw: number) => {
       const wT = 2 + Math.floor(r() * 3), dT = 2 + Math.floor(r() * 2);
       if (!free(x, z, Math.max(wT, dT) * 1.4)) return;
-      const y = this.site(x, z, yaw, wT, dT + 1);
-      if (y === null) return;
+      const lo = this.site(x, z, yaw, wT, dT + 1);
+      if (lo === null) return;
+      // stood level with the highest ground under it (a plinth and steps make up the fall): every house walk-in
+      const y = Math.max(lo, this.siteHi - 0.02);
       placed.push({ x, z, rr: Math.max(wT, dT) * 1.4 });
-      this.house(b, x, y, z, yaw, wT, dT, r() < 0.22 ? 2 : 1, this.tilesTown, "town", true, false, r);
+      this.house(b, x, y, z, yaw, wT, dT, r() < 0.22 ? 2 : 1, this.tilesTown, "town", true, false, r, true);
       // a yard: a tree or bamboo behind, a fence, a cart or barrels in front
       const c = Math.cos(yaw), s = Math.sin(yaw);
       const back = (u: number, v: number) => ({ x: x + u * c + v * s, z: z - u * s + v * c });

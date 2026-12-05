@@ -13,7 +13,7 @@ import { Nature, natureScale } from "./Nature";
 import { HARBOUR, HARBOUR_BOAT_SLOTS, HARBOUR_SPAWN, HARBOUR_SPAWN_YAW } from "../../shared/harbour";
 import type { Station } from "../../shared/items";
 import type { Terrain } from "./Terrain";
-import { composeHouse, DEFAULT_CONV, houseShell, StaticBatch, type HouseSpec, type WallConvention } from "./Builder";
+import { composeHouse, DEFAULT_CONV, houseShell, raisedFooting, StaticBatch, type HouseSpec, type WallConvention } from "./Builder";
 
 /** One garlic plant: a fan of slim leaves around a white neck (vertex-coloured, so a whole field is one draw). */
 function garlicGeometry(): THREE.BufferGeometry {
@@ -273,7 +273,9 @@ export class Dressing {
         hmax = Math.max(hmax, hh);
       }
       if (hmin < 0.8 || hmax - hmin > 1.6) continue;
-      const base = hmin + 0.05;
+      // on a slope the house is raised on a stone plinth until its floor clears the uphill side, so every house
+      // can be walked into (front steps up to the door where the ground falls away: Builder.raisedFooting)
+      const base = Math.max(hmin + 0.05, hmax - 0.26);
       const m = new THREE.Matrix4().compose(new THREE.Vector3(x, base, z), new THREE.Quaternion().setFromAxisAngle(up, yaw), new THREE.Vector3(1, 1, 1));
       // stone foundation under the floor where the ground drops away
       if (hmax - hmin > 0.25) {
@@ -283,22 +285,28 @@ export class Dressing {
             await batch.add("medieval/Floor_UnevenBrick", new THREE.Vector3(lp.x, base - 0.02, lp.z), yaw);
           }
       }
-      // level sites get walk-in houses (open door, hollow walls, furniture by Interiors); sloped ones stay shut
-      const walkIn = hmax - hmin < 0.35;
-      if (walkIn) {
-        s.open = true;
-        s.floorY = Math.max(0, hmax - base) + 0.04;
+      // every house is walk-in: open door, hollow walls, furniture by Interiors
+      s.open = true;
+      s.floorY = Math.max(0, hmax - base) + 0.04;
+      await composeHouse(batch, s, m, this.conv);
+      for (const [bx, by, bz, ex, ey, ez] of houseShell(s)) {
+        const c = new THREE.Vector3(bx, by, bz).applyMatrix4(m);
+        this.box(c.x, c.y, c.z, ex, ey, ez, yaw);
       }
-      const half = await composeHouse(batch, s, m, this.conv);
-      if (walkIn) {
-        for (const [bx, by, bz, ex, ey, ez] of houseShell(s)) {
-          const c = new THREE.Vector3(bx, by, bz).applyMatrix4(m);
-          this.box(c.x, c.y, c.z, ex, ey, ez, yaw);
-        }
-        this.homes.push({ x, z, base, yaw, spec: s });
-      } else this.box(x, base + half.y, z, half.x, half.y, half.z, yaw);
+      const q = new THREE.Quaternion().setFromAxisAngle(up, yaw);
+      const foot = raisedFooting(s, s.floorY, (lx, lz) => {
+        const p = new THREE.Vector3(lx, 0, lz).applyMatrix4(m);
+        return base - this.h(p.x, p.z);
+      });
+      for (const p of foot.pieces) batch.addScaled(p.path, p.pos, p.yaw, p.scale, m);
+      for (const bx of foot.boxes) {
+        const c = bx.c.clone().applyMatrix4(m);
+        this.physics.world.createCollider(R.ColliderDesc.cuboid(bx.h.x, bx.h.y, bx.h.z).setTranslation(c.x, c.y, c.z).setRotation(q.clone().multiply(bx.q)), this.body);
+      }
+      this.homes.push({ x, z, base, yaw, spec: s });
       // a lantern/barrel by the door
-      const door = new THREE.Vector3(1.6, 0, hd + 0.9).applyMatrix4(m);
+      // (to the side of the doorway, clear of any front steps)
+      const door = new THREE.Vector3(-hw + 1 + Math.floor(s.w / 2) * 2 + 1.55, 0, hd + 0.9).applyMatrix4(m);
       await batch.add(rnd() < 0.5 ? "props/Barrel" : "props/Crate_Wooden", new THREE.Vector3(door.x, this.h(door.x, door.z), door.z), rnd() * 6);
       await this.dressYard(batch, s, m, yaw, hw, hd, rnd); // before blocking the house itself, the patch sits against it
       const doorstep = new THREE.Vector3(-hw + 1 + Math.floor(s.w / 2) * 2, 0, hd + 1.3).applyMatrix4(m);

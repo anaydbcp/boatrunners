@@ -39,6 +39,37 @@ function layout(h: Home): Prop[] {
   const W = h.w * 2, D = h.d * 2;
   const bed = rnd() < 0.5 ? "props/Bed_Twin1" : "props/Bed_Twin2";
   const iw = W / 2 - 0.25, id = D / 2 - 0.25; // inner half extents
+  if (h.d <= 2) {
+    // a little one-room house 4 m deep (the castle villages): bed in the back corner away from the door, a chest
+    // at its foot, a cabinet on the far wall; wider ones get a table or a cauldron too. The door (houseDoorX: +1 m,
+    // or the middle for 3 tiles) swings through x ≈ door-0.7..door+0.6, z > 0.8: all of it kept clear.
+    const door = houseDoorX(h.w);
+    const p: Prop[] = [
+      [bed, -iw + 0.95, 0, -id + 1.22, 0, [0.94, 0.4, 1.2]],
+      ["props/Nightstand_Shelf", -iw + 2.3, 0, -id + 0.22, 0, [0.35, 0.6, 0.2]],
+      ["props/CandleStick", -iw + 2.25, 1.21, -id + 0.2, 0.3],
+      ["props/Chest_Wood", -iw + 0.7, 0, id - 0.45, Math.PI, [0.64, 0.35, 0.38]],
+      ["props/Shelf_Simple", -iw - 0.05, 1.55, 0.95, Math.PI / 2],
+      ["props/BookGroup_Small_1", -iw + 0.15, 1.66, 0.95, Math.PI / 2],
+      ["props/Cabinet", iw - 0.2, 0, -0.35, -Math.PI / 2, [0.68, 0.5, 0.18]],
+      ["props/Pot_1", iw - 0.2, 1.0, -0.6, 0.4],
+      ["props/Mug", iw - 0.2, 1.0, -0.05, 1.2],
+    ];
+    if (iw - 0.75 > door + 0.9) p.push(["props/Barrel", iw - 0.4, 0, id - 0.45, rnd() * 6, [0.35, 0.45, 0.35]]);
+    if (h.w >= 4) {
+      p.push(
+        ["props/Table_Large", 0.9, 0, -0.9, 0, [1.42, 0.4, 0.55]],
+        ["props/Chair_1", 0.3, 0, 0.1, Math.PI],
+        ["props/Chair_1", 1.5, 0, 0.1, Math.PI],
+        ["props/Table_Plate", 0.4, 0.815, -0.75, 0],
+        ["props/CandleStick_Triple", 1.3, 0.815, -0.95, 0],
+      );
+    } else if (h.w === 3) {
+      p.push(["props/Cauldron", 1.55, 0, -1.15, rnd() * 6, [0.5, 0.4, 0.47]], ["props/Stool", 0.95, 0, -0.2, rnd() * 6]);
+    } else if (rnd() < 0.6) p.push(["props/Peg_Rack", 0.55, 1.6, -id - 0.05, 0]);
+    if (rnd() < 0.5) p.push(["props/Bag", -iw + 1.6, 0, id - 0.4, rnd() * 6]);
+    return p;
+  }
   if (h.w <= 2) {
     // cottage: door at x = +1 on the front wall
     const p: Prop[] = [
@@ -89,6 +120,8 @@ function layout(h: Home): Prop[] {
 }
 
 interface Built {
+  /** where its wooden chest stands (world; the chest's front faces `yaw`) */
+  chest: { pos: THREE.Vector3; yaw: number } | null;
   group: THREE.Group | null;
   body: ReturnType<Physics["world"]["createRigidBody"]> | null;
   loading: boolean;
@@ -99,6 +132,8 @@ export class Interiors {
   readonly group = new THREE.Group();
   private built = new Map<string, Built>();
   private timer = 0;
+  /** the homes within ~45 m of the player (refreshed with the furniture), for inside() */
+  private close: Home[] = [];
 
   constructor(
     scene: THREE.Scene,
@@ -116,9 +151,11 @@ export class Interiors {
     this.timer = 0.5;
     const homes = this.homes();
     const near: { h: Home; d: number }[] = [];
+    this.close = [];
     for (const h of homes) {
       const d = Math.hypot(h.x - player.x, h.z - player.z);
       if (d < NEAR) near.push({ h, d });
+      if (d < 45) this.close.push(h);
     }
     near.sort((a, b) => a.d - b.d);
     for (const { h } of near.slice(0, MAX_BUILT)) if (!this.built.has(h.key)) void this.build(h);
@@ -129,12 +166,32 @@ export class Interiors {
     }
   }
 
+  /** The chests in the furnished houses round the player, by house. */
+  chests(): { key: string; pos: THREE.Vector3; yaw: number }[] {
+    const out: { key: string; pos: THREE.Vector3; yaw: number }[] = [];
+    for (const [key, b] of this.built) if (b.chest && b.group) out.push({ key, ...b.chest });
+    return out;
+  }
+
+  /** Is (x, z) under the roof of one of the houses near the player (with `y`, also below its eaves)? */
+  inside(x: number, z: number, y?: number) {
+    for (const h of this.close) {
+      const dx = x - h.x, dz = z - h.z;
+      const c = Math.cos(h.yaw), s = Math.sin(h.yaw);
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      if (Math.abs(lx) < h.w + 0.1 && Math.abs(lz) < h.d + 0.1 && (y === undefined || (y > h.base - 1 && y < h.base + h.floors * 3 + 0.5))) return true;
+    }
+    return false;
+  }
+
   private async build(h: Home) {
-    const b: Built = { group: null, body: null, loading: true, gone: false };
+    const b: Built = { chest: null, group: null, body: null, loading: true, gone: false };
     this.built.set(h.key, b);
     const m = new THREE.Matrix4().compose(new THREE.Vector3(h.x, h.base + (h.floorY ?? 0), h.z), new THREE.Quaternion().setFromAxisAngle(up, h.yaw), new THREE.Vector3(1, 1, 1));
     const batch = new StaticBatch(this.assets);
     const props = layout(h);
+    const chest = props.find((p) => p[0] === "props/Chest_Wood");
+    if (chest) b.chest = { pos: new THREE.Vector3(chest[1], chest[2], chest[3]).applyMatrix4(m), yaw: h.yaw + chest[4] };
     const door = houseDoorX(h.w);
     for (const [path, x, y, z, yaw] of props) batch.add(path, new THREE.Vector3(x, y, z), yaw, 1, m);
     // a rug of dark boards in front of the door, so the threshold reads as a way in

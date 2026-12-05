@@ -96,6 +96,8 @@ import { Strangers } from "./Strangers";
 import { TownLife } from "./TownLife";
 import { Horses } from "./Horses";
 import { Interiors, type Home } from "../world/Interiors";
+import { HouseLoot } from "./HouseLoot";
+import { Beachcombing } from "./Beachcombing";
 import { Doors } from "../world/Doors";
 import { SHIP_STATS } from "../../shared/ships";
 import { MainlandNature } from "../world/MainlandNature";
@@ -242,6 +244,10 @@ export class Game {
   horses: Horses | null = null;
   /** furniture in the walk-in houses near you */
   private interiors: Interiors | null = null;
+  /** what's kept in the houses' chests */
+  private houseLoot: HouseLoot | null = null;
+  /** treasure washed up on the beaches */
+  private beach: Beachcombing | null = null;
   /** the walk-in houses' front doors (E opens / shuts them) */
   private doors: Doors | null = null;
   /** the sleep overlay while you're in bed */
@@ -302,8 +308,10 @@ export class Game {
     this.sky.gloom = Math.min(1, w.rain * 0.8 + w.storm * 0.25);
     // storms raise the sea everywhere; far from any coast the swell is bigger anyway
     sea.scale = Math.min(4, (1 + 1.5 * w.storm + 0.15 * w.rain) * swellScale(roughness(camPos.x, camPos.z)));
-    this.rain?.update(t, camPos, w, false);
-    this.audio.setWeather(w.rain, w.storm);
+    // indoors it rains on the roof, not on you; the rain's as lit as the world is (and flashes with the lightning)
+    const indoors = !!this.interiors?.inside(camPos.x, camPos.z, camPos.y);
+    this.rain?.update(t, camPos, w, indoors, 1 - 0.78 * this.sky.night + this.sky.flash * 0.6);
+    this.audio.setWeather(w.rain * (indoors ? 0.55 : 1), w.storm);
     // lightning: now and then in a storm, every few seconds in the worst of one; a near strike flickers (a flash,
     // a dark beat, a second flash) and its thunder cracks almost at once, a far one is a dim glow and a late rumble
     if (w.storm > 0.6 && Math.random() < dt / (w.storm > 0.9 ? 5 : 12)) {
@@ -531,6 +539,29 @@ export class Game {
       wildlife: () => this.wildlife,
       worldId: () => this.session?.welcome.world.id ?? "solo",
     });
+    this.houseLoot = new HouseLoot({
+      scene: this.ctx.scene,
+      audio: this.audio,
+      player: () => this.player,
+      afloat: () => !!(this.myBoat || this.myRide),
+      hud: () => this.hud,
+      inv: () => this.inv,
+      worldId: () => this.session?.welcome.world.id ?? "solo",
+      chests: () => this.interiors?.chests() ?? [],
+    });
+    this.beach = new Beachcombing({
+      scene: this.ctx.scene,
+      assets: this.assets,
+      audio: this.audio,
+      now: () => (this.session ? this.session.net.now() : Date.now()),
+      player: () => this.player,
+      afloat: () => !!(this.myBoat || this.myRide),
+      heightAt: (x, z) => this.world.heightAt(x, z),
+      hud: () => this.hud,
+      inv: () => this.inv,
+      worldId: () => this.session?.welcome.world.id ?? "solo",
+      openBottle: () => this.finds?.openBottle(),
+    });
     this.arenas = new Arenas({
       scene: this.ctx.scene,
       assets: this.assets,
@@ -687,6 +718,17 @@ export class Game {
           this.dressing.blockFootprint(b.s.x, b.s.z, big ? 5.4 : 4);
         }
       }
+      // the castle villages' houses
+      for (const pal of this.castles?.all() ?? [])
+        if (pal.built)
+          for (const h of pal.homes) {
+            homes.push(h);
+            // (no grass growing up through their floorboards either)
+            if (!blockedHomes.has(h.key)) {
+              blockedHomes.add(h.key);
+              this.dressing.blockFootprint(h.x, h.z, Math.hypot(h.w, h.d) * 0.95);
+            }
+          }
       return homes;
     };
     this.interiors = new Interiors(this.ctx.scene, this.assets, this.physics, homesNow);
@@ -797,7 +839,11 @@ export class Game {
     this.mapBoards.build("anhai");
     this.finds?.setWorld(w.world.id);
     this.mapView.marks = () => [...(this.finds?.marks() ?? []), ...(this.perils?.marks() ?? []), ...(this.strangers?.marks() ?? [])];
-    this.rain = new Rain(this.ctx.scene);
+    this.rain = new Rain(this.ctx.scene, (x, z) => {
+      if (this.interiors?.inside(x, z)) return null;
+      const g = this.world.heightAt(x, z);
+      return g > 0.3 ? g : Math.max(g, waveHeight(x, z, waveTime(this.session?.net.now() ?? 0)));
+    });
     this.lanterns = new Lanterns(this.ctx.scene);
     this.lanterns.buildAnVinh(this.world);
     this.weatherSeed = seedFor(w.world.id);
@@ -1714,6 +1760,8 @@ export class Game {
     this.builtSettlements.clear();
     this.horses?.reset();
     this.castles?.reset();
+    this.houseLoot?.reset();
+    this.beach?.reset();
     this.arenas?.reset();
     this.fort?.dispose();
     this.fort = null;
@@ -1952,6 +2000,10 @@ export class Game {
     this.fort?.update(t, (x, z) => waveHeight(x, z, t));
     // far-off landmarks: the fog hides them anyway, so don't draw them
     this.castles?.update(dt, camPos);
+    if (this.mode === "play") {
+      this.houseLoot?.update(camPos);
+      this.beach?.update(dt, camPos);
+    }
     if (this.session && this.player) this.arenas?.update(dt, camPos);
     if (this.fort) this.fort.group.visible = Math.hypot(PIRATE_ISLE.x - camPos.x, PIRATE_ISLE.z - camPos.z) < 1300;
     this.autoQuality(dt);
@@ -2943,6 +2995,8 @@ export class Game {
     if (this.antics?.interact()) return;
     if (this.finds?.interact()) return;
     if (this.castles?.interact()) return;
+    if (this.beach?.interact()) return;
+    if (this.houseLoot?.interact()) return;
     if (this.arenas?.interact()) return;
     if (this.strangers?.interact()) return;
     if (this.deckInteract()) return;
@@ -3028,7 +3082,7 @@ export class Game {
   private updatePrompt() {
     this.hud!.promptExtra = null; // (no "left click — …" hints: left click always uses what you hold, or your hands)
     if (this.fishing || this.placing) return; // fishing / building own the prompt
-    const ap = this.drops?.prompt() ?? this.antics?.prompt() ?? this.finds?.prompt() ?? this.castles?.prompt() ?? this.arenas?.prompt() ?? this.strangers?.prompt();
+    const ap = this.drops?.prompt() ?? this.antics?.prompt() ?? this.finds?.prompt() ?? this.castles?.prompt() ?? this.beach?.prompt() ?? this.houseLoot?.prompt() ?? this.arenas?.prompt() ?? this.strangers?.prompt();
     if (ap) return this.hud!.setPrompt(ap);
     const hp = this.horses?.prompt();
     if (hp) return this.hud!.setPrompt(hp);

@@ -22,6 +22,14 @@ export class StaticBatch {
     void this.assets.model(path).catch(() => {});
   }
 
+  /** Queue a placement with a non-uniform scale. */
+  addScaled(path: string, pos: THREE.Vector3, yaw: number, scale: THREE.Vector3, parent?: THREE.Matrix4): void {
+    const m = new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), scale);
+    if (parent) m.premultiply(parent);
+    this.pending.push({ path, m });
+    void this.assets.model(path).catch(() => {});
+  }
+
   private async resolve() {
     const paths = [...new Set(this.pending.map((p) => p.path))];
     const models = new Map(await Promise.all(paths.map(async (p) => [p, await this.assets.model(p)] as const)));
@@ -152,6 +160,74 @@ export function houseShell(spec: { w: number; d: number; floors: number; floorY?
   ];
   if (spec.floors > 1) out.push([0, 3.05, 0, W / 2, 0.05, D / 2]); // the upper floor (no stairs up yet)
   return out.filter((b) => b[3] > 0.01);
+}
+
+/** A box in some local frame: centre, half extents, rotation. */
+export interface LocalBox {
+  c: THREE.Vector3;
+  h: THREE.Vector3;
+  q: THREE.Quaternion;
+}
+
+/** A sloping slab from (x0, y0, z0) up to (x1, y1, z1), `w` wide, its top along the line (for stairs). */
+export function rampBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, w: number): LocalBox {
+  const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+  const run = Math.hypot(dx, dz), len = Math.hypot(run, dy);
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.atan2(dy, run), Math.atan2(dx, dz), 0, "YXZ"));
+  const n = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+  const c = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2).addScaledVector(n, -0.15);
+  return { c, h: new THREE.Vector3(w / 2, 0.15, len / 2 + 0.2), q };
+}
+
+/**
+ * What a walk-in house on sloping ground stands on (local frame as composeHouse: walls from y = 0, door on +z):
+ * a stone plinth round the footprint from the ground up to y = 0 where the plot falls away, and, when the ground in
+ * front of the door is more than a step below the threshold (`thr`, the floor height), a short flight of stone steps
+ * up to it. `below(lx, lz)`: how far the ground at a local point lies below y = 0. Returns the pieces to draw
+ * (Medieval kit paths, local position, yaw, scale) and colliders: a block under the floor and a ramp up the steps.
+ */
+export function raisedFooting(spec: { w: number; d: number }, thr: number, below: (lx: number, lz: number) => number) {
+  const W = spec.w * 2, D = spec.d * 2;
+  const pieces: { path: string; pos: THREE.Vector3; yaw: number; scale: THREE.Vector3 }[] = [];
+  const boxes: LocalBox[] = [];
+  let drop = 0;
+  for (const [x, z] of [[-W / 2, -D / 2], [W / 2, -D / 2], [-W / 2, D / 2], [W / 2, D / 2], [0, D / 2], [0, -D / 2], [-W / 2, 0], [W / 2, 0]]) drop = Math.max(drop, below(x * 0.98, z * 0.98));
+  if (drop > 0.06) {
+    const sides: { out: number; n: number; at: (k: number) => [number, number] }[] = [
+      { out: 0, n: spec.w, at: (k) => [-W / 2 + 1 + k * 2, D / 2] },
+      { out: Math.PI, n: spec.w, at: (k) => [W / 2 - 1 - k * 2, -D / 2] },
+      { out: Math.PI / 2, n: spec.d, at: (k) => [W / 2, D / 2 - 1 - k * 2] },
+      { out: -Math.PI / 2, n: spec.d, at: (k) => [-W / 2, -D / 2 + 1 + k * 2] },
+    ];
+    for (const sd of sides)
+      for (let k = 0; k < sd.n; k++) {
+        const [x, z] = sd.at(k);
+        // each stretch of plinth only as deep as the ground below it (plus a little, buried)
+        const dd = Math.max(below(x, z), below(x + Math.cos(sd.out) * 0.95, z - Math.sin(sd.out) * 0.95), below(x - Math.cos(sd.out) * 0.95, z + Math.sin(sd.out) * 0.95));
+        if (dd <= 0.03) continue;
+        pieces.push({ path: "medieval/Wall_UnevenBrick_Straight", pos: new THREE.Vector3(x, -dd - 0.12, z), yaw: sd.out, scale: new THREE.Vector3(1, (dd + 0.12) / 3.12, 1) });
+      }
+    if (drop > 0.3) boxes.push({ c: new THREE.Vector3(0, -drop / 2 - 0.2, 0), h: new THREE.Vector3(W / 2, drop / 2, D / 2), q: new THREE.Quaternion() });
+  }
+  // steps up to the door
+  const door = houseDoorX(spec.w);
+  let n = 1, rise = thr + below(door, D / 2 + 2);
+  if (rise > 1.05) {
+    n = 2;
+    rise = Math.max(rise, thr + below(door, D / 2 + 4));
+  }
+  if (rise > 0.32) {
+    const r = rise / n;
+    for (let k = 0; k < n; k++) {
+      const z = D / 2 + 2 * n - 1 - 2 * k, y = thr - rise + k * r;
+      pieces.push({ path: "medieval/Stairs_Exterior_Straight", pos: new THREE.Vector3(door, y, z), yaw: 0, scale: new THREE.Vector3(0.55, r, 1) });
+      for (let j = 0; j < k; j++) pieces.push({ path: "medieval/Stairs_Exterior_Platform", pos: new THREE.Vector3(door, thr - rise + j * r, z), yaw: 0, scale: new THREE.Vector3(0.55, r, 1) });
+      // and solid ground under the bottom step's foot, sunk in
+      if (k === 0) pieces.push({ path: "medieval/Stairs_Exterior_Platform", pos: new THREE.Vector3(door, thr - rise - r, z), yaw: 0, scale: new THREE.Vector3(0.55, r, 1) });
+    }
+    boxes.push(rampBox(door, thr - rise, D / 2 + 2 * n, door, thr, D / 2 - 0.15, 1.2));
+  }
+  return { pieces, boxes, drop };
 }
 
 const ROOFS = new Set(["4x4", "4x6", "4x8", "6x4", "6x6", "6x8", "6x10", "6x12", "6x14", "8x8", "8x10", "8x12", "8x14"]);
