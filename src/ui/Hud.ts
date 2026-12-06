@@ -40,8 +40,7 @@ export class Hud {
       <div class="crosshair"></div>
       <div class="hurt"></div>
       <div class="dodge-flash"></div>
-      <div class="vitals full"><div class="heart">❤</div><div class="health"><div class="health-fill"></div><div class="health-shine"></div></div><div class="hp-num">100</div><div class="fed-tag" title="Well fed: health comes back faster">🍲 well fed</div><div class="breath" title="Strength to keep swimming: get to land or a boat before it runs out"><span>🫧</span><div class="breath-track"><div class="breath-fill"></div></div></div></div>
-      <div class="drown"></div>
+      <div class="vitals full"><div class="heart">❤</div><div class="health"><div class="health-fill"></div><div class="health-shine"></div></div><div class="hp-num">100</div><div class="fed-tag" title="Well fed: health comes back faster">🍲 well fed</div></div>
       <div class="click-to-play">Click or move to look around</div>
       <div class="binoculars"></div>
       <div class="held-compass"><div class="rose">${["N", "E", "S", "W"]
@@ -125,14 +124,6 @@ export class Hud {
     v.classList.toggle("full", hp >= max);
   }
   private fed = false;
-  /** The swimming-strength meter (null: on dry land and fully rested, hidden) and how far under you're going (0..1). */
-  setBreath(v: number | null, under = 0) {
-    const vit = this.el.querySelector<HTMLElement>(".vitals")!;
-    vit.classList.toggle("swimming", v !== null);
-    vit.classList.toggle("tiring", v !== null && v < 0.3);
-    if (v !== null) this.el.querySelector<HTMLElement>(".breath-fill")!.style.width = `${Math.max(0, v * 100).toFixed(1)}%`;
-    this.el.querySelector<HTMLElement>(".drown")!.style.opacity = under.toFixed(3);
-  }
 
   setFed(on: boolean) {
     if (on === this.fed) return;

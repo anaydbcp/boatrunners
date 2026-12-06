@@ -323,16 +323,6 @@ export class GameAudio {
     this.burst("bandpass", 900, 0.9, 0.01, 0.22, 0.28, 1.4);
     this.tone(1560, 2340, 0.004, 0.16, 0.07, "sine", 0.04);
   }
-  /** Going under: a gulp of water and a few bubbles rising. */
-  gurgle() {
-    this.burst("lowpass", 500, 0.9, 0.01, 0.25, 0.3, 0.6);
-    for (let i = 0; i < 4; i++) this.tone(300 + Math.random() * 300, 700 + Math.random() * 500, 0.005, 0.06, 0.06, "sine", 0.08 + i * (0.07 + Math.random() * 0.06));
-  }
-  /** Back on land, gasping for air. */
-  gasp() {
-    this.burst("bandpass", 1400, 0.7, 0.06, 0.35, 0.16, 0.9);
-    this.burst("bandpass", 1000, 0.6, 0.05, 0.4, 0.12, 0.8);
-  }
   /** The arena crowd: a swelling roar, with claps and whoops when `big` (a knockdown, a win). */
   crowd(vol = 1, big = false) {
     if (vol <= 0.02) return;

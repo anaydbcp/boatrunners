@@ -14,13 +14,11 @@ const CENTER = HALF + RADIUS; // feet -> capsule centre
 const WALK = 4.2, SPRINT = 7.4, SWIM = 2.4, SWIM_FAST = 3.6;
 const GRAVITY = -22;
 const JUMP_V = 7.2;
-/** sprinting (on land or in the water) burns stamina: ~6 s from full; it comes back after a short breather */
-const STAMINA_DRAIN = 1 / 6, STAMINA_REGEN = 1 / 4, STAMINA_DELAY = 0.7;
 /**
  * C: a dodge, a quick low slide the way you're moving (or straight back if you're standing still). It surges and
  * eases out smoothly, and for most of it nothing can hit you.
  */
-const SLIDE_T = 0.5, SLIDE_V = 12, SLIDE_COST = 0.12, SLIDE_CD = 0.25, DODGE_SAFE = 0.38;
+const SLIDE_T = 0.5, SLIDE_V = 12, SLIDE_CD = 0.25, DODGE_SAFE = 0.38;
 
 /** Third-person kinematic character: walk / sprint / jump / swim (at the surface); boat mode handled by Boat. */
 export class PlayerController {
@@ -54,10 +52,6 @@ export class PlayerController {
   /** somersaults turned in this fall (Space in mid-air), and time left in the current one */
   flips = 0;
   private flipT = 0;
-  /** 0 … 1: sprint fuel. Run dry and you're winded until it's back to WINDED_OK. */
-  stamina = 1;
-  winded = false;
-  private restT = 0;
   /** sliding (C while running): seconds left, and the direction you're sliding in */
   slideT = 0;
   /** In the safe part of a dodge: blows and bites miss. */
@@ -66,9 +60,6 @@ export class PlayerController {
   }
   private slideDir = { x: 0, z: 0 };
   private slideCd = 0;
-  /** 0 … 1: too tired to keep your head up (drowning, see Game.updateDrowning): you sink and bob under */
-  sinking = 0;
-  private sinkPhase = 0;
   /** 0 … 1: how far the body is down (sliding), for the camera's eye height */
   crouch = 0;
 
@@ -115,17 +106,10 @@ export class PlayerController {
 
   /** Fixed-step update. camYaw = camera heading (radians, 0 = looking -z/north). */
   step(dt: number, input: Input, camYaw: number, t: number) {
-    if (this.mode === "boat") {
-      // sitting in a boat is a rest: get your breath back
-      if ((this.restT += dt) > STAMINA_DELAY) this.stamina = Math.min(1, this.stamina + STAMINA_REGEN * dt);
-      if (this.winded && this.stamina >= 0.35) this.winded = false;
-      return;
-    }
+    if (this.mode === "boat") return;
     this.prevPos.copy(this.pos);
     const ax = input.moveAxis();
-    const wantSprint = input.isDown("ShiftLeft") || input.isDown("ShiftRight") || input.pad.lb;
-    if (this.winded && this.stamina >= 0.35) this.winded = false;
-    const sprint = wantSprint && !this.winded && this.stamina > 0;
+    const sprint = input.isDown("ShiftLeft") || input.isDown("ShiftRight") || input.pad.lb;
     // camera-relative wish direction (forward = -z rotated by camYaw)
     const sin = Math.sin(camYaw), cos = Math.cos(camYaw);
     const wx = ax.x * cos - ax.y * sin;
@@ -171,12 +155,10 @@ export class PlayerController {
       }
       // C: dodge (from a standstill too: then it's a hop back, away from where you're looking)
       this.slideCd -= dt;
-      if (this.grounded && !stunned && this.slideT <= 0 && this.slideCd <= 0 && input.pressed("KeyC") && this.stamina >= SLIDE_COST) {
+      if (this.grounded && !stunned && this.slideT <= 0 && this.slideCd <= 0 && input.pressed("KeyC")) {
         this.slideT = SLIDE_T;
         this.slideCd = SLIDE_T + SLIDE_CD;
         this.slideDir = wlen > 0.05 ? { x: wx / wlen, z: wz / wlen } : { x: sin, z: cos };
-        this.stamina -= SLIDE_COST;
-        this.restT = 0;
       }
       if (this.slideT > 0) {
         this.slideT -= dt;
@@ -209,9 +191,8 @@ export class PlayerController {
       const spd = sprint ? SWIM_FAST : SWIM;
       dx = wx * spd * dt;
       dz = wz * spd * dt;
-      // head just above water (or, worn out, slipping under it and fighting back up)
-      this.sinkPhase += dt * 2.3;
-      const floatY = surface - 1.3 - this.sinking * (0.2 + 0.16 * Math.sin(this.sinkPhase) + 0.08 * Math.sin(this.sinkPhase * 2.7));
+      // head just above water
+      const floatY = surface - 1.3;
       // swimming into a bank no higher than your chest above the water (a moat wall, a rocky ledge): haul out onto it
       if (wlen > 0.1) {
         const lx = this.pos.x + (wx / wlen) * 1.4, lz = this.pos.z + (wz / wlen) * 1.4;
@@ -230,7 +211,7 @@ export class PlayerController {
           return;
         }
       }
-      if ((input.isDown("Space") || input.pad.a) && this.sinking < 0.5) this.vy = Math.min(3, (floatY + 0.35 - this.pos.y) * 4 + 1);
+      if ((input.isDown("Space") || input.pad.a)) this.vy = Math.min(3, (floatY + 0.35 - this.pos.y) * 4 + 1);
       else this.vy = THREE.MathUtils.clamp((floatY - this.pos.y) * 3, -2.5, 2.5);
       dy = this.vy * dt;
     }
@@ -280,12 +261,6 @@ export class PlayerController {
     // duck down quickly into a dodge, rise back up gently (the first-person view follows this)
     const duck = this.slideT > 0 ? 1 : 0;
     this.crouch += (duck - this.crouch) * Math.min(1, dt * (duck > this.crouch ? 16 : 7));
-    // stamina: sprinting while actually moving burns it; resting (a moment after) brings it back
-    if (sprint && wlen > 0.05 && this.slideT <= 0) {
-      this.stamina = Math.max(0, this.stamina - STAMINA_DRAIN * dt);
-      this.restT = 0;
-      if (this.stamina <= 0) this.winded = true;
-    } else if ((this.restT += dt) > STAMINA_DELAY) this.stamina = Math.min(1, this.stamina + STAMINA_REGEN * dt);
 
 
     // animation state (brief air time from stepping off a kerb or a bump keeps the ground pose)
