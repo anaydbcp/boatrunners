@@ -214,7 +214,7 @@ export class CharacterView {
    * Paddling a small boat: show a paddle stroking with the inputs (null: put it away). The empty-handed rowing pose
    * goes with it, so a held tool is hidden while paddling.
    */
-  setPaddle(input: { throttle: number; turn: number } | null, dt: number) {
+  setPaddle(input: { throttle: number; turn: number; stroke?: { side: number; dir: number; phase: number | null } } | null, dt: number) {
     if (!input) {
       if (this.paddle) {
         this.paddle.obj.removeFromParent();
@@ -228,7 +228,7 @@ export class CharacterView {
       this.root.add(this.paddle.obj);
     }
     if (this.heldObj) this.heldObj.visible = false;
-    this.paddle.update(dt, input.throttle, input.turn);
+    this.paddle.update(dt, input.throttle, input.turn, input.stroke);
   }
 
   /** how long one swing lasts (s); the game sets it per tool, remote players use the default */

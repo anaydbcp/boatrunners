@@ -14,7 +14,7 @@ import { roughness, swellScale } from "../world/seaState";
 import { PlayerController } from "../player/PlayerController";
 import { ThirdPersonCamera } from "../player/ThirdPersonCamera";
 import { CharacterView } from "../player/CharacterView";
-import { BENCHES, Boat, PADDLED, readOars, type Oars } from "../boats/Boat";
+import { BENCHES, Boat, HELM_PULL, PADDLED, Rower, STROKE_T } from "../boats/Boat";
 import { rowboatSpec } from "../boats/Rowboat";
 import { thungChaiSpec } from "../boats/ThungChai";
 import { junkSpec, sailboatSpec, sloopSpec, warJunkSpec } from "../boats/KitBoats";
@@ -265,7 +265,6 @@ export class Game {
   }
   private stepDist = 0;
   private emoting: { anim: "wave" | "dance" | "talk"; until: number } | null = null;
-  private oarTimer = 0;
   private lastCoins = 0;
   private notice: Notice | null = null;
   private remotes: RemotePlayers | null = null;
@@ -1043,30 +1042,46 @@ export class Game {
     p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
   }
 
-  /** my own oars while I crew someone else's boat (sent to her helmsman) */
-  private crewOars: Oars = { port: 0, stbd: 0 };
-  private crewSent = { key: "0,0", at: 0 };
+  /** my oars (at the helm or crewing): one stroke per press, alternating sides to go straight */
+  private rower = new Rower();
 
-  /** Tell the helmsman what my oars are doing: on every change, and every second while I'm pulling. */
-  private sendCrewOars(boat: Boat) {
-    if (!boat.driver || boat.driver === this.myId) return;
-    const key = `${this.crewOars.port},${this.crewOars.stbd}`;
-    const now = performance.now();
-    if (key === this.crewSent.key && (key === "0,0" || now - this.crewSent.at < 1000)) return;
-    this.crewSent = { key, at: now };
-    this.session!.net.send({ t: "ev", k: "oar", a: [this.crewOars.port, this.crewOars.stbd], s: boat.id, to: boat.driver });
+  /** The boat I'm rowing: at her helm, or crewing for her helmsman (my strokes are sent to them). */
+  private rowing(): { boat: Boat; helm: boolean } | null {
+    if (this.deck) return null;
+    if (this.myBoat) return { boat: this.myBoat, helm: true };
+    const r = this.myRide;
+    return r?.driver && r.driver !== this.myId ? { boat: r, helm: false } : null;
+  }
+
+  /** Each frame: key presses become strokes (one at a time); a stroke that starts goes in my boat or to her helmsman. */
+  private row(dt: number, input: Input) {
+    const r = this.rowing();
+    if (!r) return this.rower.reset();
+    const cmd = input.suspended ? null : this.rower.read(input);
+    const fumbles = this.rower.fumbledAt;
+    const now = cmd ? this.rower.press(cmd) : null;
+    if (r.helm && this.rower.fumbledAt !== fumbles) r.boat.catchCrab(cmd === "clash" ? 0 : (cmd?.side ?? 0));
+    const queued = this.rower.tick(dt);
+    const go = now ?? queued;
+    if (!go) return;
+    this.audio.oar();
+    if (r.helm) r.boat.addStroke(go, r.boat.spec.deck ? HELM_PULL : 1);
+    else this.session!.net.send({ t: "ev", k: "oar", a: [go.side, go.dir], s: r.boat.id, to: r.boat.driver! });
   }
 
   private updateOarGauge() {
     const g = this.hud?.oars;
     if (!g) return;
-    const helm = this.myBoat && !this.deck ? this.myBoat : null;
-    if (helm) {
-      const crew = helm.crew().length;
-      const benches = BENCHES[helm.spec.kind] ?? 1;
-      g.update(helm.power, crew ? `${crew + 1} rowing` : benches > 1 ? `alone · ${benches} benches` : "rowing");
-    } else if (this.myRide && !this.deck && this.myRide.driver) g.update(this.crewOars, "crewing");
-    else g.update(null);
+    const r = this.rowing();
+    if (r?.helm) {
+      const crew = r.boat.crewRowing();
+      const benches = BENCHES[r.boat.spec.kind] ?? 1;
+      const fumbled = performance.now() - this.rower.fumbledAt < 700;
+      g.update(r.boat.power, fumbled ? "too early!" : crew ? `${crew + 1} rowing` : benches > 1 ? `alone · ${benches} benches` : "A · D · A · D");
+    } else if (r) {
+      const f = this.rower.t < STROKE_T ? Math.sin((Math.PI * this.rower.t) / STROKE_T) : 0;
+      g.update({ port: this.rower.side < 0 ? f : 0, stbd: this.rower.side > 0 ? f : 0 }, performance.now() - this.rower.fumbledAt < 700 ? "too early!" : "crewing");
+    } else g.update(null);
   }
 
   private nearHelm() {
@@ -1175,7 +1190,7 @@ export class Game {
       if (waveHeight(x, z, t, 1) - this.world.heightAt(x, z) > 0.35) {
         this.session!.net.send({ t: "launch", x, z, yaw: yaw + Math.PI, kind });
         this.audio.splash();
-        return this.hud?.toast(kind === "sailboat" ? "⛵ You launch your sailboat. E to climb aboard; Shift for a gust." : "🧺 You set your thúng chai in the water. E to climb in. (It spins: A and D paddle on the left and right, both together to go straight.)");
+        return this.hud?.toast(kind === "sailboat" ? "⛵ You launch your sailboat. E to climb aboard; Shift for a gust." : "🧺 You set your thúng chai in the water. E to climb in. (It spins: tap A and D to paddle left and right, alternating to go straight.)");
       }
     }
     this.hud?.toast("Face the water from its edge to launch your basket boat.");
@@ -1419,7 +1434,7 @@ export class Game {
         this.strangers?.onEvent(m.from, m.k, m.a ?? []);
         this.arenas?.onEvent(m.from, m.k, m.a ?? [], m.s);
         if (m.k === "door" && m.s) this.doors?.set(m.s, !!m.a?.[0]);
-        if (m.k === "oar" && m.s && m.a) this.boats.get(m.s)?.setCrewOars(m.from, m.a[0] ?? 0, m.a[1] ?? 0);
+        if (m.k === "oar" && m.s && m.a) this.boats.get(m.s)?.crewStroke(m.from, m.a[0] ?? 1, m.a[1] ?? 1);
         break;
       case "engage":
         if (this.wildlife?.host) this.naval?.onEngage(m.ship, m.from, m.mode);
@@ -1525,8 +1540,8 @@ export class Game {
     const benches = BENCHES[boat.spec.kind] ?? 1;
     this.hud?.toast(
       boat.spec.deck
-        ? `A pulls the port oars, D the starboard: both to go ahead, one to turn. S backs water. She has ${benches} benches a side: alone at the helm she crawls, so bring a crew (they row with A/D too). E to walk the deck, Space to step off.`
-        : `A pulls the port (left) oar, D the starboard (right): both together to go straight, one alone turns you. S backs water, Shift pulls hard. Friends aboard row too. Space (or E) to step out.`,
+        ? `Tap A for a stroke of the port oars, D the starboard: alternate A, D, A, D to go ahead, the same side again to turn. Hold S while you stroke to back water. She has ${benches} benches a side: alone at the helm she crawls, so bring a crew (they stroke with A/D too). E to walk the deck, Space to step off.`
+        : `Tap A for a stroke of the left oar, D the right: alternate A, D, A, D in rhythm to go straight, the same side again to turn. Hold S while you stroke to back water, Shift pulls hard. Friends aboard row too. Space (or E) to step out.`,
     );
     this.quests?.flag("boat");
   }
@@ -1844,6 +1859,7 @@ export class Game {
       this.handleUiKeys();
       const p = this.player;
       const camYaw = this.cam!.yaw;
+      this.row(dt, input);
       const alpha = this.physics.step(dt, (fdt) => {
         p.step(fdt, input, camYaw, t);
         for (const b of this.boats.values()) b.step(fdt, t, b === this.myBoat && !this.deck ? input : null);
@@ -1857,16 +1873,14 @@ export class Game {
         this.myBoat.seatWorld(p.pos);
         p.renderPos.copy(p.pos);
         p.yaw = this.myBoat.yaw;
-        p.anim = Math.abs(this.myBoat.throttle) + Math.abs(this.myBoat.turn) > 0.1 ? "paddle" : "sit";
+        p.anim = this.rower.rigPhase !== null ? "paddle" : "sit";
         p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
       } else if (this.myRide) {
         this.myRide.passengerSeatWorld(this.myId, p.pos);
         p.renderPos.copy(p.pos);
         p.yaw = this.myRide.yaw;
-        // crewing: your oars go to her helmsman, who rows her
-        this.crewOars = input.suspended ? { port: 0, stbd: 0 } : readOars(input);
-        this.sendCrewOars(this.myRide);
-        p.anim = this.crewOars.port || this.crewOars.stbd ? "paddle" : "sit";
+        // crewing: your strokes go to her helmsman (row), who rows her
+        p.anim = this.rowing() && this.rower.rigPhase !== null ? "paddle" : "sit";
         p.body.setNextKinematicTranslation({ x: p.pos.x, y: p.pos.y + 0.85, z: p.pos.z });
       }
       this.horses?.update(dt, input); // on horseback: rides, and carries the rider in the saddle
@@ -1894,14 +1908,9 @@ export class Game {
       if (this.swinging > 0 && !this.myBoat && !this.myRide) p.anim = "attack";
       const shownAnim = this.gathering?.anim ?? (this.fishing && !this.myBoat && !this.myRide ? "fish" : p.anim);
       this.view!.setAnim(shownAnim, p.mode === "walk" && shownAnim === p.anim ? p.speed : undefined);
-      const paddling = this.myBoat && PADDLED.has(this.myBoat.spec.kind) ? this.myBoat : null;
-      const crewing = !paddling && this.myRide?.paddled && !this.deck ? this.crewOars : null;
+      const rowingNow = this.rowing();
       this.view!.setPaddle(
-        paddling
-          ? { throttle: paddling.throttle, turn: paddling.turn }
-          : crewing
-            ? { throttle: (crewing.port + crewing.stbd) / 2, turn: (crewing.stbd - crewing.port) * 0.8 }
-            : null,
+        rowingNow && PADDLED.has(rowingNow.boat.spec.kind) ? { throttle: 0, turn: 0, stroke: { side: this.rower.side, dir: this.rower.dir, phase: this.rower.rigPhase } } : null,
         dt,
       );
       this.updateOarGauge();
@@ -2809,13 +2818,6 @@ export class Game {
         this.audio.footstep(surface, p.speed > 5.6 ? 1.3 : 1);
       }
     }
-    if (this.myBoat && Math.abs(this.myBoat.throttle) + Math.abs(this.myBoat.turn) > 0.1) {
-      this.oarTimer -= dt;
-      if (this.oarTimer <= 0) {
-        this.oarTimer = this.input.isDown("ShiftLeft") ? 0.8 : 1.1;
-        this.audio.oar();
-      }
-    } else this.oarTimer = 0.2;
   }
 
   /** A held lantern is a warm point light at hand height, strong at night and faint by day. */

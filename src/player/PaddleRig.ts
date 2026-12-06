@@ -1,5 +1,6 @@
-// A single-bladed paddle held at the chest of a seated character, stroked procedurally: forward paddling alternates
-// sides; steering paddles on the side that turns the bow (A → right side, D → left side). The side eases across
+// A single-bladed paddle held at the chest of a seated character, stroked procedurally. My own: each stroke (A left,
+// D right) is drawn exactly as it happens. Others': forward paddling alternates sides, steering paddles on the side
+// that turns the bow. The side eases across
 // the body, so switching quickly between A and D swings the paddle over smoothly instead of snapping.
 import * as THREE from "three";
 
@@ -31,10 +32,14 @@ export class PaddleRig {
   /**
    * @param throttle forward (+) / back (-) input, @param turn +1 turning left (A) … -1 right (D)
    */
-  update(dt: number, throttle: number, turn: number) {
-    const working = Math.abs(throttle) > 0.1 || Math.abs(turn) > 0.1;
+  update(dt: number, throttle: number, turn: number, stroke?: { side: number; dir: number; phase: number | null }) {
+    const working = stroke ? stroke.phase !== null : Math.abs(throttle) > 0.1 || Math.abs(turn) > 0.1;
     this.active += ((working ? 1 : 0) - this.active) * (1 - Math.exp(-dt * 5));
-    if (working) {
+    if (stroke) {
+      // my own oars: the blade follows each stroke exactly, on the side I pulled
+      if (stroke.phase !== null) this.phase = stroke.phase;
+      this.sideTarget = stroke.side < 0 ? -1 : 1;
+    } else if (working) {
       const before = this.phase;
       this.phase = (this.phase + dt / STROKE) % 1;
       const wrapped = this.phase < before;
@@ -43,7 +48,7 @@ export class PaddleRig {
       else if (wrapped) this.sideTarget = -this.sideTarget;
     }
     this.side += (this.sideTarget - this.side) * (1 - Math.exp(-dt * 7));
-    const back = throttle < -0.1 && Math.abs(turn) < 0.1 ? -1 : 1; // backing water: sweep the other way
+    const back = (stroke ? stroke.dir < 0 : throttle < -0.1 && Math.abs(turn) < 0.1) ? -1 : 1; // backing water: sweep the other way
     // stroke: 0–0.6 blade in the water sweeping aft, 0.6–1 lifted and carried forward again
     const p = this.phase;
     const pull = p < 0.6 ? p / 0.6 : 1 - (p - 0.6) / 0.4;
